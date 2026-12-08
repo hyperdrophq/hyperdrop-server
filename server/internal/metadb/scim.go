@@ -99,9 +99,10 @@ var (
 // SCIMUserInput is what a push says of a person. A create reads every value
 // and Active nil as true. An update writes only the attributes in Sent, the
 // ones the request carried (scim.User's Sent); every other keeps its stored
-// value.
+// value. EmailType is the type Email was pushed with, written with it.
 type SCIMUserInput struct {
 	UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
+	EmailType                                                                  string
 	Active                                                                     *bool
 	Sent                                                                       scim.Attrs
 }
@@ -111,9 +112,11 @@ type SCIMUserInput struct {
 // ConflictReason why a conflict was raised (SCIMConflictMatch or
 // SCIMConflictReturned, "" in any other state), Username the account bound
 // at the login to Subject ("" none), read by join and never stored on the
-// row, and InactiveSince when Active last turned false (nil while active).
+// row, InactiveSince when Active last turned false (nil while active), and
+// EmailType the type Email was pushed with ("" none).
 type SCIMUser struct {
 	ID, UserName, ExternalID, DisplayName, GivenName, FamilyName, Formatted, Email string
+	EmailType                                                                      string
 	Subject, State, ConflictReason, Username                                       string
 	Active                                                                         bool
 	InactiveSince                                                                  *time.Time
@@ -125,7 +128,8 @@ type SCIMUser struct {
 func (u SCIMUser) input() SCIMUserInput {
 	active := u.Active
 	return SCIMUserInput{UserName: u.UserName, ExternalID: u.ExternalID, DisplayName: u.DisplayName,
-		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email, Active: &active}
+		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email, EmailType: u.EmailType,
+		Active: &active}
 }
 
 // SCIMGroupInput is what a push says of a group. Members are SCIM user ids.
@@ -342,7 +346,7 @@ func (db *DB) TouchSCIM(providerID string, now time.Time) error {
 const scimUserCols = `s.id, coalesce(s.external_id, ''), s.user_name, coalesce(s.display_name, ''),
 	coalesce(s.given_name, ''), coalesce(s.family_name, ''), coalesce(s.formatted, ''), coalesce(s.email, ''),
 	s.active, coalesce(s.subject, ''), coalesce(s.state, ''), coalesce(s.conflict_reason, ''), s.inactive_since,
-	s.created_at, s.modified_at, coalesce(i.username, '')`
+	s.created_at, s.modified_at, coalesce(i.username, ''), coalesce(s.email_type, '')`
 
 // scimUserFrom is the FROM clause scimUserCols read: each row with the
 // identity bound at its login to its subject.
@@ -366,7 +370,8 @@ func scanSCIMUser(row interface{ Scan(...any) error }, extra ...any) (SCIMUser, 
 	var inactive sql.NullInt64
 	var created, modified int64
 	dest := append([]any{&u.ID, &u.ExternalID, &u.UserName, &u.DisplayName, &u.GivenName, &u.FamilyName, &u.Formatted,
-		&u.Email, &active, &u.Subject, &u.State, &u.ConflictReason, &inactive, &created, &modified, &u.Username}, extra...)
+		&u.Email, &active, &u.Subject, &u.State, &u.ConflictReason, &inactive, &created, &modified, &u.Username,
+		&u.EmailType}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return SCIMUser{}, err
 	}
@@ -443,12 +448,14 @@ func scimUserTaken(tx *sql.Tx, l scimLogin, providerID, except string, in SCIMUs
 func sentOnto(prev SCIMUser, in SCIMUserInput) SCIMUserInput {
 	toSCIM := func(in SCIMUserInput) scim.User {
 		return scim.User{UserName: in.UserName, ExternalID: in.ExternalID, DisplayName: in.DisplayName, GivenName: in.GivenName,
-			FamilyName: in.FamilyName, Formatted: in.Formatted, Email: in.Email, Active: in.Active, Sent: in.Sent}
+			FamilyName: in.FamilyName, Formatted: in.Formatted, Email: in.Email, EmailType: in.EmailType, Active: in.Active,
+			Sent: in.Sent}
 	}
 	cur := toSCIM(prev.input())
 	cur.Merge(toSCIM(in))
 	return SCIMUserInput{UserName: cur.UserName, ExternalID: cur.ExternalID, DisplayName: cur.DisplayName,
-		GivenName: cur.GivenName, FamilyName: cur.FamilyName, Formatted: cur.Formatted, Email: cur.Email, Active: cur.Active}
+		GivenName: cur.GivenName, FamilyName: cur.FamilyName, Formatted: cur.Formatted, Email: cur.Email, EmailType: cur.EmailType,
+		Active: cur.Active}
 }
 
 // settleSCIMUser is the row in makes of prev (nil on a create) at now under
@@ -464,6 +471,7 @@ func settleSCIMUser(l scimLogin, prev *SCIMUser, in SCIMUserInput, now time.Time
 	}
 	next.UserName, next.ExternalID, next.DisplayName = in.UserName, in.ExternalID, in.DisplayName
 	next.GivenName, next.FamilyName, next.Formatted, next.Email = in.GivenName, in.FamilyName, in.Formatted, in.Email
+	next.EmailType = in.EmailType
 	next.Active = wasActive
 	if in.Active != nil {
 		next.Active = *in.Active
@@ -562,16 +570,16 @@ func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error
 	args := []any{nullIfEmpty(u.ExternalID), u.UserName, scimFold(u.UserName), nullIfEmpty(u.DisplayName),
 		nullIfEmpty(u.GivenName), nullIfEmpty(u.FamilyName), nullIfEmpty(u.Formatted), nullIfEmpty(u.Email), u.Active,
 		nullIfEmpty(u.Subject), nullIfEmpty(u.State), nullIfEmpty(u.ConflictReason), toNSPtr(u.InactiveSince),
-		toNS(u.ModifiedAt), providerID, u.ID}
+		toNS(u.ModifiedAt), nullIfEmpty(u.EmailType), providerID, u.ID}
 	if insert {
 		_, err := tx.Exec(`INSERT INTO scim_users(external_id, user_name, user_name_fold, display_name, given_name,
-			family_name, formatted, email, active, subject, state, conflict_reason, inactive_since, modified_at, provider_id,
-			id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, toNS(u.CreatedAt))...)
+			family_name, formatted, email, active, subject, state, conflict_reason, inactive_since, modified_at, email_type,
+			provider_id, id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, append(args, toNS(u.CreatedAt))...)
 		return err
 	}
 	_, err := tx.Exec(`UPDATE scim_users SET external_id = ?, user_name = ?, user_name_fold = ?, display_name = ?,
 		given_name = ?, family_name = ?, formatted = ?, email = ?, active = ?, subject = ?, state = ?, conflict_reason = ?,
-		inactive_since = ?, modified_at = ? WHERE provider_id = ? AND id = ?`, args...)
+		inactive_since = ?, modified_at = ?, email_type = ? WHERE provider_id = ? AND id = ?`, args...)
 	return err
 }
 

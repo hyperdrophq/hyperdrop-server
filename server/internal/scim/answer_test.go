@@ -219,3 +219,45 @@ func TestWriteListReadsAsListJSON(t *testing.T) {
 		t.Fatalf("a failed item = %v, body %q", err, rec.Body)
 	}
 }
+
+// The kept email is answered with the type it was sent with, "work" when it
+// came with none, so a client comparing its own user with the answer finds
+// them equal.
+func TestTheEmailTypeIsAnsweredAsSent(t *testing.T) {
+	t.Parallel()
+	typeOf := func(u User) any {
+		emails, _ := roundTrip(t, UserJSON(u, Meta{}))["emails"].([]any)
+		if len(emails) != 1 {
+			t.Fatalf("emails = %v", emails)
+		}
+		return emails[0].(map[string]any)["type"]
+	}
+	for body, want := range map[string]string{
+		`{"userName":"a","emails":[{"value":"a@x","type":"other","primary":true}]}`:                               "other",
+		`{"userName":"a","emails":[{"value":"a@x","type":"work"}]}`:                                               "work",
+		`{"userName":"a","emails":[{"value":"a@x"}]}`:                                                             "work",
+		`{"userName":"a","emails":[{"value":"h@x","type":"home"},{"value":"a@x","type":"Other","primary":true}]}`: "Other",
+		`{"userName":"a","emails":[{"value":"a@x","type":7}]}`:                                                    "work",
+	} {
+		u, err := DecodeUser([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if got := typeOf(u); got != want {
+			t.Errorf("%s: type %v, want %q", body, got, want)
+		}
+	}
+	u, err := patchUser(t, User{UserName: "a", Email: "a@x", EmailType: "other", Sent: 0}, patchOf(`{"op":"replace","path":"emails[type eq \"work\"].value","value":"w@x"}`))
+	if err != nil || u.Email != "w@x" || u.EmailType != "work" || typeOf(u) != "work" {
+		t.Fatalf("the work email by its path: %+v %v", u, err)
+	}
+	u, err = patchUser(t, User{UserName: "a", Email: "a@x", EmailType: "other"}, patchOf(`{"op":"remove","path":"emails"}`))
+	if err != nil || u.Email != "" || u.EmailType != "" {
+		t.Fatalf("emails removed: %+v %v", u, err)
+	}
+	var merged User
+	merged.Merge(User{Email: "a@x", EmailType: "other", Sent: AttrEmail})
+	if merged.EmailType != "other" {
+		t.Fatalf("merge: %+v", merged)
+	}
+}

@@ -126,6 +126,10 @@ func setUserAttr(u *User, op, path string, value json.RawMessage) *Error {
 	if p.filtered {
 		if equalFold(p.attr, "emails") && equalFold(p.fAttr, "type") && equalFold(p.fValue, "work") && equalFold(p.sub, "value") {
 			if setOptional(&u.Email, MaxEmail, op, value) {
+				u.EmailType = "work"
+				if u.Email == "" {
+					u.EmailType = ""
+				}
 				u.Sent |= AttrEmail
 			}
 		}
@@ -196,24 +200,25 @@ func setNamePart(u *User, op, part string, value json.RawMessage) {
 	}
 }
 
-// setEmails applies an operation on emails as a whole. The address kept is
-// chosen from the value as a create chooses it; a replace by a list with no
-// address clears the email, unless an entry was dropped as unusable, which
-// leaves it as it was, as does an add with no usable address. The email is
-// marked sent when the operation set or cleared it.
+// setEmails applies an operation on emails as a whole. The address kept,
+// and its type, are chosen from the value as a create chooses them; a
+// replace by a list with no address clears the email, unless an entry was
+// dropped as unusable, which leaves it as it was, as does an add with no
+// usable address. The email is marked sent when the operation set or
+// cleared it.
 func setEmails(u *User, op string, value json.RawMessage) {
 	if op == "remove" || isNull(value) {
-		u.Email = ""
+		u.Email, u.EmailType = "", ""
 		u.Sent |= AttrEmail
 		return
 	}
-	email, dropped := pickEmail(value)
+	email, emailType, dropped := pickEmail(value)
 	switch {
 	case email != "":
-		u.Email = email
+		u.Email, u.EmailType = email, emailType
 		u.Sent |= AttrEmail
 	case op == "replace" && !dropped:
-		u.Email = ""
+		u.Email, u.EmailType = "", ""
 		u.Sent |= AttrEmail
 	}
 }

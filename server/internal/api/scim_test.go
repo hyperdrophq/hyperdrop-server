@@ -747,3 +747,35 @@ func TestEveryVendorScenePlaysAgainstTheEndpoint(t *testing.T) {
 		})
 	}
 }
+
+// The email type a provider sends is kept and answered on every read, and
+// a PUT that changes nothing else changes it with the address.
+func TestTheEmailTypeIsKept(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	body := strings.Replace(userBody("ann@example.com", "s-ann", "Ann", true), `"type":"work"`, `"type":"other"`, 1)
+	created := wantSCIM(t, "the create", x.req(t, "POST", "/scim/v2/Users", body), 201)
+	id, _ := created["id"].(string)
+	emailType := func(what string, u map[string]any) any {
+		t.Helper()
+		emails, _ := u["emails"].([]any)
+		if len(emails) != 1 {
+			t.Fatalf("%s: emails %v", what, u["emails"])
+		}
+		return emails[0].(map[string]any)["type"]
+	}
+	if got := emailType("the create's answer", created); got != "other" {
+		t.Fatalf("the create answered type %v", got)
+	}
+	if got := emailType("the read", wantSCIM(t, "the read", x.req(t, "GET", "/scim/v2/Users/"+id, ""), 200)); got != "other" {
+		t.Fatalf("the read answered type %v", got)
+	}
+	list := wantSCIM(t, "the list", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	if got := emailType("the list", list["Resources"].([]any)[0].(map[string]any)); got != "other" {
+		t.Fatalf("the list answered type %v", got)
+	}
+	put := wantSCIM(t, "the put", x.req(t, "PUT", "/scim/v2/Users/"+id, userBody("ann@example.com", "s-ann", "Ann", true)), 200)
+	if got := emailType("the put", put); got != "work" {
+		t.Fatalf("the put answered type %v", got)
+	}
+}

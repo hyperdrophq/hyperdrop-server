@@ -33,7 +33,7 @@ func (m Meta) json(resourceType string) map[string]any {
 
 // UserJSON is u as a SCIM client reads it. active is always a boolean, true
 // for a user whose active was never sent; an empty string attribute is left
-// out.
+// out; the email's type is the one it was sent with, "work" when none was.
 func UserJSON(u User, m Meta) map[string]any {
 	out := map[string]any{
 		"schemas":  []string{SchemaUser},
@@ -58,7 +58,11 @@ func UserJSON(u User, m Meta) map[string]any {
 		out["name"] = name
 	}
 	if u.Email != "" {
-		out["emails"] = []map[string]any{{"value": u.Email, "type": "work", "primary": true}}
+		emailType := u.EmailType
+		if emailType == "" {
+			emailType = "work"
+		}
+		out["emails"] = []map[string]any{{"value": u.Email, "type": emailType, "primary": true}}
 	}
 	return out
 }

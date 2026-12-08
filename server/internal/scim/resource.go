@@ -28,6 +28,7 @@ const (
 	MaxFilter    = 1024    // bytes of a filter
 	MaxString    = 256     // bytes of a string attribute other than the email
 	MaxEmail     = 320     // bytes of an email address
+	MaxEmailType = 64      // bytes of an email's type; a longer one is not kept
 	MaxOps       = 1000    // operations in one PATCH
 	MaxMembers   = 100_000 // entries in one members list
 )
@@ -45,10 +46,13 @@ const (
 )
 
 // User is what this server keeps of a SCIM user. ID is the id this server
-// assigned; a body's own id is never read into it. Sent is the attributes
-// the request carried: a body's as sent, a patch's as it touched them.
+// assigned; a body's own id is never read into it. EmailType is the type
+// Email was sent with ("" when it came with none), set and sent with it
+// (AttrEmail). Sent is the attributes the request carried: a body's as
+// sent, a patch's as it touched them.
 type User struct {
 	ID, ExternalID, UserName, DisplayName, GivenName, FamilyName, Formatted, Email string
+	EmailType                                                                      string
 	Active                                                                         *bool // nil: not sent
 	Sent                                                                           Attrs
 }
@@ -95,7 +99,7 @@ func (u *User) Merge(next User) {
 		{AttrUserName, &u.UserName, &next.UserName}, {AttrExternalID, &u.ExternalID, &next.ExternalID},
 		{AttrDisplayName, &u.DisplayName, &next.DisplayName}, {AttrGivenName, &u.GivenName, &next.GivenName},
 		{AttrFamilyName, &u.FamilyName, &next.FamilyName}, {AttrFormatted, &u.Formatted, &next.Formatted},
-		{AttrEmail, &u.Email, &next.Email},
+		{AttrEmail, &u.Email, &next.Email}, {AttrEmail, &u.EmailType, &next.EmailType},
 	} {
 		if next.Sent.Has(f.a) {
 			*f.dst = *f.src

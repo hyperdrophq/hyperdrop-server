@@ -33,6 +33,8 @@ const (
 type createBucket struct {
 	tokens float64
 	last   time.Time
+	// waiting is the reservations whose wait has not ended (reserve).
+	waiting int
 }
 
 type createLimiter struct {
@@ -110,6 +112,63 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 	return 0, true
 }
 
+// reserve spends one token for key, taking it ahead of the refill when the
+// bucket is empty: wait is how long until the token taken is due (0 when
+// one was there), never more than maxWait, with at most maxWaiting
+// reservations of the key waiting at once. A reservation that waits holds
+// its place until settle. ok=false spends nothing and retryAfter is how long
+// until a token is back (at least a second). A key past the limiter's
+// tracked keys is admitted with no wait, as allow admits it.
+func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration, maxWaiting int) (wait, retryAfter time.Duration, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(now)
+
+	b := l.byUser[key]
+	if b == nil {
+		if len(l.byUser) >= l.maxKeys {
+			l.lastPrune = time.Time{}
+			l.pruneLocked(now)
+			if len(l.byUser) >= l.maxKeys {
+				return 0, 0, true
+			}
+		}
+		b = &createBucket{tokens: l.burst, last: now}
+		l.byUser[key] = b
+	}
+	perSecond := l.perHour / 3600
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens = min(b.tokens+elapsed*perSecond, l.burst)
+		b.last = now
+	}
+	if b.tokens >= 1 {
+		b.tokens--
+		return 0, 0, true
+	}
+	due := time.Duration((1 - b.tokens) / perSecond * float64(time.Second))
+	if due > maxWait || b.waiting >= maxWaiting {
+		return 0, max(due, time.Second), false
+	}
+	b.tokens--
+	b.waiting++
+	return due, 0, true
+}
+
+// settle ends a reservation of key that waited: served=false gives its
+// token back.
+func (l *createLimiter) settle(key string, served bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.byUser[key]
+	if b == nil {
+		return
+	}
+	b.waiting = max(b.waiting-1, 0)
+	if !served {
+		b.tokens = min(b.tokens+1, l.burst)
+	}
+}
+
 // pruneLocked shares buckets that have refilled completely: they carry no
 // information a fresh bucket wouldn't.
 func (l *createLimiter) pruneLocked(now time.Time) {
@@ -119,6 +178,9 @@ func (l *createLimiter) pruneLocked(now time.Time) {
 	l.lastPrune = now
 	full := l.burst / (l.perHour / 3600) // seconds to refill from empty
 	for user, b := range l.byUser {
+		if b.waiting > 0 {
+			continue
+		}
 		if b.tokens >= l.burst || now.Sub(b.last).Seconds() > full {
 			delete(l.byUser, user)
 		}

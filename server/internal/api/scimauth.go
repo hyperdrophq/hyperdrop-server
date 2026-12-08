@@ -38,6 +38,9 @@ const (
 	// scimRateDefault is the requests a second one login's token is served
 	// (h.scimRate), and the burst it may spend at once.
 	scimRateDefault = 20
+	// scimWaitersMax is the requests that may wait for one login's token at
+	// once (scimAuth); the next is refused at once.
+	scimWaitersMax = 20
 	// scimTokenPrefix starts every SCIM token the server mints; a bare
 	// Authorization value (Okta's Header mode, which sends what the
 	// administrator pasted with no scheme) is read as a token only when it
@@ -90,11 +93,32 @@ func (h *handler) scimNow() time.Time {
 	return time.Now()
 }
 
+// scimWaitMax is the longest a request waits for its login's token
+// (scimAuth) before it is refused.
+const scimWaitMax = time.Second
+
 // newSCIMLimiter is h.scimRate: each login's token served
-// scimRatePerSecond requests a second, with a burst of as many.
+// scimRatePerSecond requests a second, with a burst of as many and never
+// less than one.
 func newSCIMLimiter() *createLimiter {
 	r := scimRatePerSecond()
-	return newTokenLimiter(r, r*3600)
+	return newTokenLimiter(max(r, 1), r*3600)
+}
+
+// waitSCIM waits d for a request's token, or until ctx ends, which it
+// answers: h.scimWait when a test set one, else the wall clock.
+func (h *handler) waitSCIM(ctx context.Context, d time.Duration) error {
+	if h.scimWait != nil {
+		return h.scimWait(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // scimTokenHash is how the server keeps a SCIM token: its SHA-256, in hex.
@@ -130,8 +154,13 @@ func scimUnauthorized(w http.ResponseWriter) {
 // (scimPresented), whose SHA-256 is compared in constant time with the one a
 // login holds (SCIMTokenHolder), a missing, wrong or overlong
 // (scimTokenMax) one being 401 and a guess counted on the address's key
-// (scimGuessPrefix) unless the key is already locked; the login's bucket on h.scimRate (429 with Retry-After,
-// in whole seconds rounded up); the body, read up to scim.MaxBody (413);
+// (scimGuessPrefix) unless the key is already locked; the login's bucket on
+// h.scimRate, where a request with no token left waits for the next one
+// (h.scimRate.reserve) up to scimWaitMax, at most scimWaitersMax at once, and
+// one that would wait longer or past that cap is 429 with Retry-After (in
+// whole seconds rounded up) at once, while one whose context ends while it
+// waits is answered nothing and gives its token back; the body, read up to
+// scim.MaxBody (413), only once the wait is over;
 // and the login's last request stamped (TouchSCIM). The request's context
 // carries the hash of the token it was admitted under (scimHeld), which
 // every write passes on so that it commits only while the login still
@@ -157,12 +186,21 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 			scimUnauthorized(w)
 			return
 		}
-		if retry, ok := h.scimRate.allow(providerID, now); !ok {
+		wait, retry, ok := h.scimRate.reserve(providerID, now, scimWaitMax, scimWaitersMax)
+		if !ok {
 			seconds := int((retry + time.Second - 1) / time.Second)
 			w.Header().Set("Retry-After", strconv.Itoa(max(seconds, 1)))
 			scim.WriteError(w, &scim.Error{Status: http.StatusTooManyRequests,
 				Detail: "too many requests: wait as Retry-After says and send it again"})
 			return
+		}
+		if wait > 0 {
+			err := h.waitSCIM(r.Context(), wait)
+			h.scimRate.settle(providerID, err == nil)
+			if err != nil {
+				return
+			}
+			now = h.scimNow()
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, scim.MaxBody))
 		if err != nil {

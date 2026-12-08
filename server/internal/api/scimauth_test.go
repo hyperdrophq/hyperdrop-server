@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -184,24 +185,112 @@ func TestRetryAfterRoundsUp(t *testing.T) {
 	}
 }
 
-// A token is served 20 requests at one instant, the 21st is 429 with
-// Retry-After: 1, and a second later it is served again.
+// A token is served 20 requests at one instant; past them each request
+// waits for its token, the 21st 50 ms, the 40th a second, and the 41st,
+// which would wait longer than a second, is 429 with Retry-After at once.
+// A second later the bucket serves again.
 func TestTheRate(t *testing.T) {
 	t.Parallel()
 	f := newWebFixture(t, true)
 	served := f.hd.scimRate
 	x := scimFixOn(t, f.h, f.hd, f.db, f.host())
 	f.hd.scimRate = served
-	for i := range scimRateDefault {
-		wantSCIM(t, "request "+strconv.Itoa(i), x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	var waits []time.Duration
+	f.hd.scimWait = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	for i := range 2 * scimRateDefault {
+		wantSCIM(t, "request "+strconv.Itoa(i+1), x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	}
+	if len(waits) != scimRateDefault || waits[0] != 50*time.Millisecond || waits[len(waits)-1] != time.Second {
+		t.Fatalf("waits %v, want %d from 50ms to 1s", waits, scimRateDefault)
 	}
 	rec := x.req(t, "GET", "/scim/v2/Users", "")
-	wantSCIMError(t, "the 21st", rec, 429, "")
-	if got := rec.Header().Get("Retry-After"); got != "1" {
+	wantSCIMError(t, "the 41st", rec, 429, "")
+	if got := rec.Header().Get("Retry-After"); got != "2" {
 		t.Fatalf("Retry-After %q", got)
 	}
-	x.clock.add(time.Second)
-	wantSCIM(t, "a second later", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	if len(waits) != scimRateDefault {
+		t.Fatalf("the refused request waited: %v", waits)
+	}
+	x.clock.add(3 * time.Second)
+	wantSCIM(t, "later", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+}
+
+// A provider that sends one request at a time, as fast as it is answered,
+// is paced at the rate and never refused: 60 requests back to back are 60
+// answers, the last 40 each after a wait of 50 ms.
+func TestASerialClientIsPacedNotRefused(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, true)
+	served := f.hd.scimRate
+	x := scimFixOn(t, f.h, f.hd, f.db, f.host())
+	f.hd.scimRate = served
+	start := x.clock.now()
+	f.hd.scimWait = func(_ context.Context, d time.Duration) error {
+		x.clock.add(d)
+		return nil
+	}
+	for i := range 60 {
+		wantSCIM(t, "request "+strconv.Itoa(i+1), x.req(t, "GET", "/scim/v2/Users", ""), 200)
+	}
+	if took := x.clock.now().Sub(start); took < 1900*time.Millisecond || took > 2100*time.Millisecond {
+		t.Fatalf("60 requests took %v, want about 2s", took)
+	}
+}
+
+// At most scimWaitersMax requests wait for one login's token at a time: the
+// next is 429 at once, and every waiter is served once its token is due.
+// A waiter whose request ends stops waiting, is not served, and gives its
+// place and its token back.
+func TestTheWaitersAreBounded(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	// One token at once, refilled every millisecond: the cap on waiters,
+	// not the second, is what refuses here.
+	x.hd.scimRate = newTokenLimiter(1, 1000*3600)
+	release := make(chan struct{})
+	waiting := make(chan struct{}, 64)
+	x.hd.scimWait = func(ctx context.Context, d time.Duration) error {
+		waiting <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	wantSCIM(t, "the burst", x.req(t, "GET", "/scim/v2/Users", ""), 200)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	gone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		gone <- x.req(t, "GET", "/scim/v2/Users", "", func(r *http.Request) { *r = *r.WithContext(ctx) })
+	}()
+	<-waiting
+	cancel()
+	rec := <-gone
+	if rec.Body.Len() != 0 {
+		t.Fatalf("the cancelled request was answered %d %s", rec.Code, rec.Body)
+	}
+
+	answers := make(chan *httptest.ResponseRecorder, scimWaitersMax)
+	for range scimWaitersMax {
+		go func() { answers <- x.req(t, "GET", "/scim/v2/Users", "") }()
+	}
+	for range scimWaitersMax {
+		<-waiting
+	}
+	refused := x.req(t, "GET", "/scim/v2/Users", "")
+	wantSCIMError(t, "a waiter past the cap", refused, 429, "")
+	if refused.Header().Get("Retry-After") == "" {
+		t.Fatal("no Retry-After")
+	}
+	close(release)
+	for i := range scimWaitersMax {
+		wantSCIM(t, "waiter "+strconv.Itoa(i+1), <-answers, 200)
+	}
 }
 
 // A body past scim.MaxBody is 413 in SCIM's shape and writes nothing.

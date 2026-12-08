@@ -114,7 +114,8 @@ func scimListArgs(w http.ResponseWriter, r *http.Request, res scim.Resource) (me
 func scimUserOf(u metadb.SCIMUser) scim.User {
 	active := u.Active
 	return scim.User{ID: u.ID, ExternalID: u.ExternalID, UserName: u.UserName, DisplayName: u.DisplayName,
-		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email, Active: &active}
+		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email, EmailType: u.EmailType,
+		Active: &active}
 }
 
 // scimUserInputOf is what the decoded user u says, with what it carried
@@ -122,14 +123,15 @@ func scimUserOf(u metadb.SCIMUser) scim.User {
 func scimUserInputOf(u scim.User) metadb.SCIMUserInput {
 	return metadb.SCIMUserInput{UserName: u.UserName, ExternalID: u.ExternalID, DisplayName: u.DisplayName,
 		GivenName: u.GivenName, FamilyName: u.FamilyName, Formatted: u.Formatted, Email: u.Email,
-		Active: u.Active, Sent: u.Sent}
+		EmailType: u.EmailType, Active: u.Active, Sent: u.Sent}
 }
 
 // scimUserFromInput is an update's current values as a scim.User, nothing
 // marked sent.
 func scimUserFromInput(in metadb.SCIMUserInput) scim.User {
 	return scim.User{UserName: in.UserName, ExternalID: in.ExternalID, DisplayName: in.DisplayName,
-		GivenName: in.GivenName, FamilyName: in.FamilyName, Formatted: in.Formatted, Email: in.Email, Active: in.Active}
+		GivenName: in.GivenName, FamilyName: in.FamilyName, Formatted: in.Formatted, Email: in.Email,
+		EmailType: in.EmailType, Active: in.Active}
 }
 
 func (h *handler) scimUserJSON(r *http.Request, u metadb.SCIMUser) map[string]any {

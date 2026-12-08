@@ -12,10 +12,10 @@ import (
 // rehearsal can watch a provider meet 429.
 const devSCIMRateEnv = "HYPERDROP_DEV_SCIM_RATE"
 
-// scimRatePerSecond is the requests a second h.scimRate serves one login's token,
-// and the burst it may spend at once: in this development build (tag
-// hyperdrop_devscim) the positive number devSCIMRateEnv names, else
-// scimRateDefault. No release build sets the tag.
+// scimRatePerSecond is the requests a second h.scimRate serves one login's
+// token, and the burst it may spend at once (newSCIMLimiter): in this
+// development build (tag hyperdrop_devscim) the positive number
+// devSCIMRateEnv names, else scimRateDefault. No release build sets the tag.
 func scimRatePerSecond() float64 {
 	return devSCIMRate(os.Getenv(devSCIMRateEnv))
 }

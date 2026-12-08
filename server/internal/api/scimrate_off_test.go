@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// A release build ignores HYPERDROP_DEV_SCIM_RATE: a login's token is served
+// a burst of scimRateDefault, the next scimRateDefault each wait for their
+// token up to a second, and the one after is refused.
 func TestAReleaseBuildServesTheDefaultSCIMRate(t *testing.T) {
 	t.Setenv("HYPERDROP_DEV_SCIM_RATE", "1")
 	if got := scimRatePerSecond(); got != scimRateDefault {
@@ -14,12 +17,13 @@ func TestAReleaseBuildServesTheDefaultSCIMRate(t *testing.T) {
 	}
 	l := newSCIMLimiter()
 	now := time.Now()
-	for i := range scimRateDefault {
-		if _, ok := l.allow("p", now); !ok {
-			t.Fatalf("request %d of a burst of %d refused", i+1, scimRateDefault)
+	for i := range 2 * scimRateDefault {
+		wait, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax)
+		if !ok || (i < scimRateDefault) != (wait == 0) {
+			t.Fatalf("request %d: wait %v, ok %v", i+1, wait, ok)
 		}
 	}
-	if _, ok := l.allow("p", now); ok {
-		t.Fatalf("request %d of a burst of %d served", scimRateDefault+1, scimRateDefault)
+	if _, _, ok := l.reserve("p", now, scimWaitMax, scimWaitersMax); ok {
+		t.Fatalf("request %d served", 2*scimRateDefault+1)
 	}
 }

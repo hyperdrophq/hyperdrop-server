@@ -601,9 +601,13 @@ server keeps the token's SHA-256 alone and compares it in constant time. In orde
 missing or wrong token (any value over 256 bytes being wrong) is `401` with `WWW-Authenticate: Bearer realm="scim"` and counts a guess
 on its address key (`scim:`): 10 in an hour lock the address out for 12 hours, after which a
 missing or wrong token from it is `401` uncounted, and the right token is still compared and
-served, since a provider sends from addresses its other tenants share; past 20 requests at once
-(refilled at 20 a second) the login is `429` with `Retry-After` in whole seconds, rounded up; a
-body past 1 MiB is `413`. Every answer is `application/scim+json` with
+served, since a provider sends from addresses its other tenants share; a login is served 20
+requests at once, refilled at 20 a second, and a request past them waits for the login's next
+one, at most a second and at most 20 waiting at once, before its body is read: a provider that
+sends one request at a time is paced at 20 a second and never refused, while a request that
+would wait longer, or past those 20 waiting, is `429` at once with `Retry-After` in whole seconds,
+rounded up, and one whose client goes away while it waits is answered nothing; a body past
+1 MiB is `413`. Every answer is `application/scim+json` with
 `Cache-Control: no-store`, and every error is SCIM's error shape (`status`, `scimType`,
 `detail`). An `{id}` not in the shape the server mints is `404` before any lookup;
 one of another login is `404` from a lookup that reads this login's rows alone.

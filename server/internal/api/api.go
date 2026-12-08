@@ -196,12 +196,14 @@ type handler struct {
 	// or the group pass claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
-	// scimRate holds each company login's SCIM token to scimRateDefault
-	// requests a second, keyed by the login's id (scimauth.go).
+	// scimRate holds each company login's SCIM token to its rate, keyed by
+	// the login's id (newSCIMLimiter, scimauth.go).
 	scimRate *createLimiter
-	// scimClock and scimStore, when set, are the SCIM endpoint's clock and
-	// storage in place of the wall clock and the database: the tests' seams.
+	// scimClock, scimStore and scimWait, when set, are the SCIM endpoint's
+	// clock, storage and wait for a token in place of the wall clock, the
+	// database and a timer: the tests' seams.
 	scimClock func() time.Time
+	scimWait  func(ctx context.Context, d time.Duration) error
 	scimStore scimStore
 	// auditLog is the audit log's writer (audit.go, auditswitch.go); never
 	// nil, and off unless its switch is on.

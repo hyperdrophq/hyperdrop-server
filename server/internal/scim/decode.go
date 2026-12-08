@@ -71,6 +71,7 @@ func decodeObject(body []byte, dst any) *Error {
 
 type emailBody struct {
 	Value   json.RawMessage `json:"value"`
+	Type    json.RawMessage `json:"type"`
 	Primary json.RawMessage `json:"primary"`
 }
 
@@ -144,24 +145,26 @@ func DecodeUser(body []byte) (User, error) {
 }
 
 // pickEmail is the address kept of an emails value, a list of entries or one
-// entry: of the usable addresses, the last one marked primary, else the
-// first. An address is usable when it is a non-empty string within MaxEmail
-// bytes that passes checkString. dropped reports an entry or a list that was
-// not readable or held an address that was not usable, as against a list
-// that is empty or holds only empty values.
-func pickEmail(raw json.RawMessage) (email string, dropped bool) {
+// entry, and the type it was sent with: of the usable addresses, the last
+// one marked primary, else the first. An address is usable when it is a
+// non-empty string within MaxEmail bytes that passes checkString; its type
+// is kept when it is a string within MaxEmailType bytes that passes
+// checkString, and is "" otherwise. dropped reports an entry or a list that
+// was not readable or held an address that was not usable, as against a
+// list that is empty or holds only empty values.
+func pickEmail(raw json.RawMessage) (email, emailType string, dropped bool) {
 	s := bytes.TrimSpace(raw)
 	if len(s) == 0 || isNull(s) {
-		return "", false
+		return "", "", false
 	}
 	var list []json.RawMessage
 	if s[0] == '{' {
 		list = []json.RawMessage{s}
 	} else if decodeTolerant(s, &list) != nil {
-		return "", true
+		return "", "", true
 	}
 	first, primary := -1, -1
-	values := make([]string, len(list))
+	values, types := make([]string, len(list)), make([]string, len(list))
 	for i, item := range list {
 		var e emailBody
 		if decodeTolerant(item, &e) != nil {
@@ -181,6 +184,10 @@ func pickEmail(raw json.RawMessage) (email string, dropped bool) {
 			continue
 		}
 		values[i] = v
+		var typ string
+		if len(e.Type) > 0 && decodeTolerant(e.Type, &typ) == nil && checkString("emails", typ, MaxEmailType) == nil {
+			types[i] = typ
+		}
 		if first < 0 {
 			first = i
 		}
@@ -190,11 +197,11 @@ func pickEmail(raw json.RawMessage) (email string, dropped bool) {
 	}
 	switch {
 	case primary >= 0:
-		return values[primary], dropped
+		return values[primary], types[primary], dropped
 	case first >= 0:
-		return values[first], dropped
+		return values[first], types[first], dropped
 	}
-	return "", dropped
+	return "", "", dropped
 }
 
 // ParseActive reads a boolean attribute in either shape a provider sends: the
