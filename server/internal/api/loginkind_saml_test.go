@@ -490,7 +490,7 @@ func TestASAMLPasteLink(t *testing.T) {
 	unmarshal(t, rec, &link)
 	base := "https://" + webAppHost + "/login/" + id
 	for _, want := range []string{"SAML 2.0 app", "Entity ID (Audience) " + base + "/metadata", "ACS (Single sign-on) URL " + base + "/acs",
-		"the sign-on URL " + base + "/start", "Persistent", "here: " + link.URL} {
+		"the sign-on URL " + base + "/start", "a value that never changes for a person", "here: " + link.URL} {
 		if !strings.Contains(link.Request, want) {
 			t.Fatalf("the request %q does not say %q", link.Request, want)
 		}

@@ -113,7 +113,8 @@ func noSCIMToken() error {
 // postSCIMToken is POST /api/login-providers/{id}/scim-token
 // {"currentPassword", "totp"}, answered with Cache-Control: no-store. An
 // unknown login is 404, one whose kind takes no SCIM directory 400 invalid;
-// then the unlock code (requireLoginUnlock) and the step-up. A new token
+// then the unlock code (requireLoginUnlock), waiting details that would
+// change the SCIM match 409 conflict (matchWaiting), and the step-up. A new token
 // replaces any the login holds, so the one before it stops working at once;
 // the server keeps its SHA-256 alone, a login with no directory goes to
 // connecting and any other keeps its state, and every address the SCIM
@@ -131,6 +132,10 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.requireLoginUnlock(); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if err := h.matchWaiting(p); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -154,6 +159,28 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 		Token    string      `json:"token"`
 		Provider providerOut `json:"provider"`
 	}{h.scimURL(), token, out})
+}
+
+// matchWaiting refuses, as 409 conflict, minting a SCIM token for the login
+// p while the details waiting in its pending slot carry another SCIM match
+// than its live ones: adopting them would change how the pushed people are
+// tied to sign-ins under the token, which a save is refused for
+// (samlMatchFixed).
+func (h *handler) matchWaiting(p metadb.LoginProvider) error {
+	if !p.HasPending {
+		return nil
+	}
+	pc, err := h.db.PendingCredentials(p.ID)
+	switch {
+	case errors.Is(err, metadb.ErrLoginExpired):
+		return nil
+	case err != nil:
+		return err
+	}
+	if pc.Settings.SCIMMatch != p.Settings.SCIMMatch {
+		return refuse(http.StatusConflict, "conflict", samlMatchWaiting)
+	}
+	return nil
 }
 
 // deleteSCIMToken is DELETE /api/login-providers/{id}/scim-token

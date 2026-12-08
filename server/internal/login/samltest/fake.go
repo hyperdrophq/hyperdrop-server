@@ -124,6 +124,8 @@ type Fake struct {
 	keyInfo  string
 	tamper   string
 	down     bool
+	served   []byte // served at /metadata in place of Metadata; nil serves Metadata
+	reads    int    // the reads of /metadata
 	now      func() time.Time
 	requests []AuthnRequest
 	lastSP   string
@@ -363,6 +365,23 @@ func (f *Fake) Down(down bool) {
 	f.down = down
 }
 
+// ServeMetadata makes /metadata answer doc in place of the fake's own
+// metadata, such as another provider's or a document that is not metadata;
+// nil makes it answer Metadata again. Answers stay signed by the fake's key.
+func (f *Fake) ServeMetadata(doc []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = bytes.Clone(doc)
+}
+
+// MetadataReads answers how many requests have reached /metadata, those
+// answered while the fake is down included.
+func (f *Fake) MetadataReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
 // Clock sets the instant the answers are stamped from; nil is time.Now. now
 // runs while the fake holds its lock, so it must not call the fake.
 func (f *Fake) Clock(now func() time.Time) {
@@ -507,8 +526,14 @@ var page = template.Must(template.New("sso").Parse(`<!DOCTYPE html>
 func (f *Fake) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /metadata", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		doc := f.served
+		f.mu.Unlock()
+		if doc == nil {
+			doc = f.Metadata()
+		}
 		w.Header().Set("Content-Type", "application/samlmetadata+xml")
-		w.Write(f.Metadata())
+		w.Write(doc)
 	})
 	mux.HandleFunc("GET /sso", func(w http.ResponseWriter, r *http.Request) {
 		out, acs, err := f.serveRequest(r.URL.Query())
@@ -523,6 +548,9 @@ func (f *Fake) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		down := f.down
+		if r.URL.Path == "/metadata" {
+			f.reads++
+		}
 		f.mu.Unlock()
 		if down {
 			w.Header().Set("Content-Type", "text/html")

@@ -37,6 +37,10 @@ var (
 	// ErrNoTenants is credentials stored or adopted with no tenant: a
 	// company login needs at least one.
 	ErrNoTenants = errors.New("metadb: a company login needs at least one tenant")
+	// ErrEmptyMetadataRead is a read of a saml login's metadata handed to
+	// RefreshSAMLMetadata with no sign-in address or no certificate: a
+	// failed read hands back the stored ones.
+	ErrEmptyMetadataRead = errors.New("metadb: a metadata read needs a sign-in address and a certificate")
 )
 
 // providerKinds maps each provider kind to the issuer a new row of it starts
@@ -856,10 +860,12 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 // RefreshSAMLMetadata writes a read of a saml login's metadata, in one
 // transaction: it refuses ErrLoginExpired unless the login's verified_at is
 // still verifiedAt and its issuer still entityID (the details the read was
-// made for), and unless it holds SAML details. It replaces only the
-// metadata fields (SSOURL, Certificates, FetchedAt, FailedAt, FailingSince
-// and Failure) from s; every other setting, the MetadataURL and the
-// attribute names stay as stored, and the pending slot is not touched.
+// made for), and unless it holds SAML details; then ErrEmptyMetadataRead
+// when s has no SSOURL or no certificate, so a refresh never empties the
+// last good details. It replaces only the metadata fields (SSOURL,
+// Certificates, FetchedAt, FailedAt, FailingSince and Failure) from s;
+// every other setting, the MetadataURL and the attribute names stay as
+// stored, and the pending slot is not touched.
 func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID string, s SAMLSettings) error {
 	return db.write(func(tx *sql.Tx) error {
 		var issuer string
@@ -882,6 +888,9 @@ func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID stri
 		}
 		if cur.SAML == nil {
 			return ErrLoginExpired
+		}
+		if s.SSOURL == "" || len(s.Certificates) == 0 {
+			return ErrEmptyMetadataRead
 		}
 		saml := *cur.SAML
 		saml.SSOURL, saml.Certificates, saml.FetchedAt = s.SSOURL, s.Certificates, s.FetchedAt

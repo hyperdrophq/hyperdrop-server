@@ -647,12 +647,12 @@ type credentialsRequest struct {
 	// metadata, by its address or as the document; EmailAttribute and
 	// NameAttribute the attributes its email and name are read from; and
 	// SCIMMatch the pushed attribute its SCIM directory's people are tied
-	// to sign-ins by.
-	MetadataURL    string `json:"metadataUrl"`
-	MetadataXML    string `json:"metadataXml"`
-	EmailAttribute string `json:"emailAttribute"`
-	NameAttribute  string `json:"nameAttribute"`
-	SCIMMatch      string `json:"scimMatch"`
+	// to sign-ins by, nil when the request names none.
+	MetadataURL    string  `json:"metadataUrl"`
+	MetadataXML    string  `json:"metadataXml"`
+	EmailAttribute string  `json:"emailAttribute"`
+	NameAttribute  string  `json:"nameAttribute"`
+	SCIMMatch      *string `json:"scimMatch"`
 	// Test asks a kind whose credentials are proven by test to start the
 	// test sign-in of the credentials it saves, in the same request.
 	Test bool `json:"test"`
@@ -663,7 +663,7 @@ type credentialsRequest struct {
 // takes.
 func samlFieldsIn(req credentialsRequest) bool {
 	return req.MetadataURL != "" || req.MetadataXML != "" || req.EmailAttribute != "" || req.NameAttribute != "" ||
-		req.SCIMMatch != ""
+		(req.SCIMMatch != nil && *req.SCIMMatch != "")
 }
 
 // postProviderCredentials is POST /api/login-providers/{id}/credentials,
@@ -793,7 +793,8 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 // postSetupLink is POST /api/login-providers/{id}/setup-link
 // {"currentPassword", "totp"}: with the server unlocked (requireLoginUnlock),
 // the login's kind taking a paste link (loginKind.paste; provider-not-ready
-// otherwise) and the server able to host the login (setupAddresses), and
+// otherwise) and the server able to host the login (setupAddresses, and the
+// kind's text able to name the login's addresses: pasteSetup.request), and
 // after the step-up, a new paste link, valid 7 days and replacing the
 // previous one → {"url": "https://<domain>/app/login-setup/<link>",
 // "request": "<the text to send whoever creates the app>"}, the text the
@@ -824,6 +825,15 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	text := func(link string) (string, error) {
+		return k.paste.request(p, serverName(base), redirect, startURL(base, id), link)
+	}
+	// The kind's text is composed once before anything is minted, so a
+	// redirect address it cannot name its addresses from mints no link.
+	if _, err := text(""); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
@@ -834,6 +844,10 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditLogin(r, auditlog.ActLoginSetupLink, p, nil)
 	link := base + webPath("/login-setup/"+raw)
-	writeJSON(w, http.StatusOK, map[string]string{"url": link,
-		"request": k.paste.request(p, serverName(base), redirect, startURL(base, id), link)})
+	request, err := text(link)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": link, "request": request})
 }

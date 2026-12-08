@@ -37,10 +37,10 @@ type Server struct {
 
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also stops the pusher,
-// after any send in flight, the membership recheck, the daily sync and the
-// group pass, ending their calls to a directory, writes every visit still
-// pending, so a shutdown loses none, and stops the duplicates' copies
-// (duplicate.go).
+// after any send in flight, the membership recheck, the daily sync, the
+// group pass and the setup refresh, ending their calls to a directory or a
+// provider, writes every visit still pending, so a shutdown loses none, and
+// stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
@@ -48,6 +48,7 @@ func (s *Server) Drain() {
 	s.h.stopRechecks()
 	s.h.stopSyncs()
 	s.h.stopGroupPasses()
+	s.h.stopSetupRefreshes()
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
@@ -180,8 +181,8 @@ type Deployment struct {
 
 // NewServer is New plus the install-side settings dep carries. It starts the
 // visit-flusher goroutine, the company logins' membership recheck
-// (rostercheck.go), daily sync (rostersync.go) and group pass
-// (grouppass.go) and, with push on, the pusher, so it is the constructor for
+// (rostercheck.go), daily sync (rostersync.go), group pass (grouppass.go)
+// and setup refresh (loginrefresh.go) and, with push on, the pusher, so it is the constructor for
 // a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
@@ -190,6 +191,7 @@ func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater
 	h.startRechecks()
 	h.startSyncs()
 	h.startGroupPasses()
+	h.startSetupRefreshes()
 	if h.push != nil {
 		h.push.start()
 	}

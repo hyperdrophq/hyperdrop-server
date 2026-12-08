@@ -163,11 +163,11 @@ type setupRequest struct {
 	RequiredClaim string   `json:"requiredClaim"`
 	RequiredValue string   `json:"requiredValue"`
 	// The SAML details (credentialsRequest).
-	MetadataURL    string `json:"metadataUrl"`
-	MetadataXML    string `json:"metadataXml"`
-	EmailAttribute string `json:"emailAttribute"`
-	NameAttribute  string `json:"nameAttribute"`
-	SCIMMatch      string `json:"scimMatch"`
+	MetadataURL    string  `json:"metadataUrl"`
+	MetadataXML    string  `json:"metadataXml"`
+	EmailAttribute string  `json:"emailAttribute"`
+	NameAttribute  string  `json:"nameAttribute"`
+	SCIMMatch      *string `json:"scimMatch"`
 }
 
 // credentials is the paste as a credentials request, carrying no
@@ -286,12 +286,12 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 // address's paste-page lockout; nothing is fetched before. For a kind whose
 // read fetches an address the paste names (pasteSetup.spaced), a link whose
 // read runs now, or failed less than pasteReadSpacing ago, is 429 locked-out
-// with Retry-After, fetching nothing and counting no guess (pasteReadBook). The kind then reads the paste with its provider
-// (pasteSetup.read: 400 invalid when the provider refuses it, 503
-// provider-unavailable when it does not answer, neither counted), and the
-// credentials are stored, sealed, in the login's
-// pending slot, replacing whatever waited there, which spends the link →
-// 200 with the kind's answer. The login's live credentials, verification,
+// with Retry-After, fetching nothing and counting no guess (pasteReadBook).
+// The kind then reads the paste with its provider (pasteSetup.read: 400
+// invalid when the provider refuses it, 503 provider-unavailable when it
+// does not answer, neither counted), and the credentials are stored,
+// sealed, in the login's pending slot, replacing whatever waited there,
+// which spends the link → 200 with the kind's answer. The login's live credentials, verification,
 // on or off and built provider are untouched: the pasted credentials wait
 // for an administrator, who confirms them or proves them by a test sign-in
 // as the kind takes them. A refused paste leaves the link unspent, and no

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -875,6 +876,60 @@ func TestRefreshSAMLMetadata(t *testing.T) {
 	pend, again, err := db.PendingSlot(p.ID)
 	if err != nil || again != slot || !pendingEqual(pend, waiting) {
 		t.Fatalf("the waiting slot after the refresh = %+v, %q, %v; want the same save %q", pend, again, err, slot)
+	}
+}
+
+// A read with no sign-in address or no certificate is refused, so no refresh
+// ever empties the last good details.
+func TestRefreshSAMLMetadataKeepsTheLastGood(t *testing.T) {
+	db := openTest(t)
+	p := adoptedSAML(t, db)
+	before := rowState(t, db, p.ID)
+	good := *samlPending().Settings.SAML
+	for _, c := range []struct {
+		what string
+		edit func(*SAMLSettings)
+	}{
+		{"no sign-in address", func(s *SAMLSettings) { s.SSOURL = "" }},
+		{"no certificate", func(s *SAMLSettings) { s.Certificates = nil }},
+		{"an empty certificate list", func(s *SAMLSettings) { s.Certificates = []string{} }},
+	} {
+		read := good
+		read.Certificates = slices.Clone(good.Certificates)
+		read.FailedAt, read.FailingSince, read.Failure = 1795090000, 1795090000, "The metadata address did not answer."
+		c.edit(&read)
+		if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read); !errors.Is(err, ErrEmptyMetadataRead) {
+			t.Fatalf("%s: err = %v, want ErrEmptyMetadataRead", c.what, err)
+		}
+		if after := rowState(t, db, p.ID); after != before {
+			t.Fatalf("%s: a refused refresh wrote:\nbefore %s\nafter  %s", c.what, before, after)
+		}
+	}
+}
+
+// A good read handed after failing ones clears what the failures recorded.
+func TestAGoodReadClearsTheFailure(t *testing.T) {
+	db := openTest(t)
+	p := adoptedSAML(t, db)
+	failing := *samlPending().Settings.SAML
+	failing.FailedAt, failing.FailingSince, failing.Failure = 1795090000, 1795080000, "The metadata address did not answer."
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, failing); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil || got.Settings.SAML.FailingSince != 1795080000 || got.Settings.SAML.Failure == "" {
+		t.Fatalf("after a failure = %+v, %v", got.Settings.SAML, err)
+	}
+	good := *samlPending().Settings.SAML
+	good.FetchedAt = 1795100000
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, good); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = db.LoginProvider(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if s := got.Settings.SAML; s.FailedAt != 0 || s.FailingSince != 0 || s.Failure != "" || s.FetchedAt != 1795100000 {
+		t.Fatalf("after a good read = %+v, want the failure cleared", s)
 	}
 }
 

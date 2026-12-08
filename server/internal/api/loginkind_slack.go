@@ -104,12 +104,12 @@ func slackPublish(_ *handler, _ metadb.LoginProvider, base, redirect string, out
 // slackSetupRequest is the text an administrator sends whoever creates the
 // Slack app of the login p on server: the link that creates it from its
 // manifest, and the paste link its credentials come back through.
-func slackSetupRequest(p metadb.LoginProvider, server, redirect, _, paste string) string {
+func slackSetupRequest(p metadb.LoginProvider, server, redirect, _, paste string) (string, error) {
 	return "I'm setting up sign-in with " + kindName(p) + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
 		"1. Open this link, choose our workspace and create the app: " + slackCreateAppURL(slackManifest(server, redirect)) + "\n" +
 		"2. Install the app to the workspace.\n" +
 		"3. Paste its Client ID, Client Secret and Bot User OAuth Token here: " + paste + "\n\n" +
-		"The paste link works once, for 7 days."
+		"The paste link works once, for 7 days.", nil
 }
 
 // slackPasteRead verifies a pasted client id, secret and bot token by the

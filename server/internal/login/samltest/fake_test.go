@@ -75,6 +75,50 @@ func TestTheFakesMetadataParses(t *testing.T) {
 	}
 }
 
+// MetadataReads counts every read of /metadata, one answered while the fake
+// is down included, and none of Metadata; ServeMetadata serves another
+// document at the same address until it is given nil.
+func TestTheFakeCountsAndReplacesItsMetadata(t *testing.T) {
+	f := samltest.New(t)
+	f.Metadata()
+	if n := f.MetadataReads(); n != 0 {
+		t.Fatalf("reads before any fetch = %d", n)
+	}
+	read := func() (int, []byte) {
+		t.Helper()
+		resp, err := f.HTTP().Get(f.MetadataURL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, body
+	}
+	if code, body := read(); code != http.StatusOK || !bytes.Equal(body, f.Metadata()) {
+		t.Fatalf("the fake's own metadata = %d %s", code, body)
+	}
+	other := []byte(`<other/>`)
+	f.ServeMetadata(other)
+	if code, body := read(); code != http.StatusOK || !bytes.Equal(body, other) {
+		t.Fatalf("the document served instead = %d %s", code, body)
+	}
+	f.Down(true)
+	if code, _ := read(); code != http.StatusServiceUnavailable {
+		t.Fatalf("a fake that is down answers %d", code)
+	}
+	f.Down(false)
+	f.ServeMetadata(nil)
+	if code, body := read(); code != http.StatusOK || !bytes.Equal(body, f.Metadata()) {
+		t.Fatalf("the fake's own metadata again = %d %s", code, body)
+	}
+	if n := f.MetadataReads(); n != 4 {
+		t.Fatalf("reads = %d, want 4", n)
+	}
+}
+
 // authnRequest builds the address a service provider sends a browser to, by
 // hand: an AuthnRequest of id issued by spEntity, deflated, with relayState.
 // extra goes into the request element, after its Issuer.

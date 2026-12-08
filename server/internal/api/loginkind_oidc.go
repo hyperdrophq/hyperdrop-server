@@ -719,8 +719,8 @@ var oidcAppSteps = map[string]string{
 // provider's app of a login of kind, its profile pr: the kind's steps
 // (oidcAppSteps), naming the product (pr.row.vendor), else the login
 // (kindName), else "OpenID Connect".
-func oidcSetupRequest(kind string, pr oidcProfile) func(p metadb.LoginProvider, server, redirect, start, paste string) string {
-	return func(p metadb.LoginProvider, server, redirect, start, paste string) string {
+func oidcSetupRequest(kind string, pr oidcProfile) func(p metadb.LoginProvider, server, redirect, start, paste string) (string, error) {
+	return func(p metadb.LoginProvider, server, redirect, start, paste string) (string, error) {
 		name := pr.row.vendor
 		if name == "" {
 			name = kindName(p)
@@ -730,7 +730,7 @@ func oidcSetupRequest(kind string, pr oidcProfile) func(p metadb.LoginProvider, 
 		}
 		return "I'm setting up sign-in with " + name + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
 			fmt.Sprintf(oidcAppSteps[kind], redirect, start, paste) +
-			"\nThe paste link works once, for 7 days."
+			"\nThe paste link works once, for 7 days.", nil
 	}
 }
 
@@ -776,21 +776,25 @@ func (h *handler) discoverIssuer(ctx context.Context, issuer string, pr oidcProf
 	return issuer, nil
 }
 
-// quotedIssuer is reported as a refusal quotes it: without control, format
-// or line and paragraph separator characters or invalid UTF-8, and cut at a
-// character boundary to at most setupValueMax bytes, an ellipsis marking a
-// cut.
-func quotedIssuer(reported string) string {
+// quotedIssuer is reported as a refusal quotes it: quotedCut at
+// setupValueMax bytes.
+func quotedIssuer(reported string) string { return quotedCut(reported, setupValueMax) }
+
+// quotedCut is s as a sentence the server composes quotes it: without
+// control, format or line and paragraph separator characters or invalid
+// UTF-8, and cut at a character boundary to at most max bytes, an ellipsis
+// marking a cut.
+func quotedCut(s string, max int) string {
 	clean := strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return -1
 		}
 		return r
-	}, reported)
-	if len(clean) <= setupValueMax {
+	}, s)
+	if len(clean) <= max {
 		return clean
 	}
-	cut := setupValueMax
+	cut := max
 	for cut > 0 && !utf8.RuneStart(clean[cut]) {
 		cut--
 	}

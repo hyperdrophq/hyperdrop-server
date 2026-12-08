@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/outbound"
 	"hyperdrop/server/internal/login/saml"
@@ -43,6 +46,9 @@ const (
 // The refusals of metadata HyperDrop cannot sign in with that an
 // administrator acts on in the provider's own app.
 const (
+	// samlMatchWaiting refuses a SCIM token while the details waiting in
+	// the pending slot carry another SCIM match than the live ones.
+	samlMatchWaiting   = "Test or discard the waiting details first: they change how people are matched."
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
@@ -56,7 +62,8 @@ const (
 // the start address and %[4]s the paste link.
 const samlAppSteps = "1. In our identity provider, create a SAML 2.0 app with Entity ID (Audience) %[1]s, " +
 	"ACS (Single sign-on) URL %[2]s and, if it asks, the sign-on URL %[3]s. " +
-	"Set its NameID to the person's permanent user id, format Persistent, and assign it to the people who sign in.\n" +
+	"Set its NameID to a value that never changes for a person (Entra: user.objectid; Okta: the Okta username; " +
+	"Google: the primary email), and assign it to the people who sign in.\n" +
 	"2. Paste its metadata address, or its metadata file, here: %[4]s\n"
 
 // samlKind is the saml kind's entry in loginKinds.
@@ -72,6 +79,7 @@ func samlKind() loginKind {
 		describe:    samlDescribe,
 		publish:     samlPublish,
 		spMetadata:  samlSPMetadata,
+		refresh:     samlRefresh,
 		paste: &pasteSetup{request: samlSetupRequest, addresses: true, values: samlValues,
 			read: oidcPasteRead(samlPending), spaced: true},
 	}
@@ -117,10 +125,12 @@ func samlBuild(r *loginRegistry, _ context.Context, c kindConfig) (companylogin.
 // only on a development server) and the metadata document (metadataXml, at
 // most saml.MetadataMaxBody bytes); the email and name attributes, each at
 // most saml.AttributeNameMax bytes on one line; a required attribute with
-// its value, both or neither; and the SCIM match, externalId (or none) or
-// userName, kept as the pending slot stores it ("" for externalId). "test"
-// is taken. Every field another kind takes is refused, naming it. Each value
-// but the document is kept trimmed of surrounding spaces.
+// its value, both or neither; and the SCIM match when it is present,
+// externalId (or "") or userName, kept as the pending slot stores it (""
+// for externalId); an absent one stays absent (samlPending keeps the
+// stored match). "test" is taken. Every field another kind takes is
+// refused, naming it. Each value but the document is kept trimmed of
+// surrounding spaces.
 func samlShape(h *handler, req *credentialsRequest) error {
 	for _, f := range []struct {
 		name string
@@ -131,7 +141,7 @@ func samlShape(h *handler, req *credentialsRequest) error {
 		{"tenantId", req.TenantID != ""}, {"domains", req.Domains != nil}, {"confirmPending", req.ConfirmPending},
 	} {
 		if f.set {
-			return invalid("A SAML login takes no " + f.name + ": it reads its identity provider's metadata.")
+			return invalid("A SAML login takes no " + f.name + ".")
 		}
 	}
 	req.Label = strings.TrimSpace(req.Label)
@@ -172,9 +182,12 @@ func samlShape(h *handler, req *credentialsRequest) error {
 		len(req.RequiredValue) > setupValueMax || hasControl(req.RequiredValue):
 		return invalid("Enter a required attribute of at most 128 characters and its value on one line.")
 	}
-	switch req.SCIMMatch {
+	if req.SCIMMatch == nil {
+		return nil
+	}
+	switch *req.SCIMMatch {
 	case "", metadb.SCIMMatchExternalID:
-		req.SCIMMatch = ""
+		req.SCIMMatch = new(string)
 	case metadb.SCIMMatchUserName:
 	default:
 		return invalid(`scimMatch is "externalId" or "userName".`)
@@ -204,11 +217,12 @@ func (h *handler) metadataAddress(raw string) error {
 
 // samlPending answers the pending details of a SAML login p from the
 // request req, shaped (samlShape), whether an administrator typed it or a
-// paste link brought it. In order: the server unable to host the login is
-// provider-not-ready (setupAddresses); a SCIM match other than the login's
-// own while it holds a SCIM token is 409 conflict, since the match ties
-// the pushed people to their sign-ins; the metadata is parsed, or fetched
-// through the login client (503 provider-unavailable when it does not
+// paste link brought it. Its SCIM match is the request's, or when the
+// request has none the login's stored one (storedMatch). In order: the
+// server unable to host the login is provider-not-ready (setupAddresses); a
+// SCIM match other than the login's own while it holds a SCIM token is 409
+// conflict, since the match ties the pushed people to their sign-ins; the
+// metadata is parsed, or fetched through the login client (503 provider-unavailable when it does not
 // answer); metadata asking for signed requests, a service provider's
 // metadata, a sign-in address that is not an http or https address or that
 // the login client's scheme rule refuses (one sentence, samlRefusedAddress,
@@ -222,17 +236,23 @@ func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 	if _, _, err := h.setupAddresses(p.ID); err != nil {
 		return metadb.PendingCredentials{}, err
 	}
-	if p.SCIMTokenAt != nil && req.SCIMMatch != p.Settings.SCIMMatch {
+	match, err := h.storedMatch(p)
+	if err != nil {
+		return metadb.PendingCredentials{}, err
+	}
+	if req.SCIMMatch != nil {
+		match = *req.SCIMMatch
+	}
+	if p.SCIMTokenAt != nil && match != p.Settings.SCIMMatch {
 		return metadb.PendingCredentials{}, refuse(http.StatusConflict, "conflict", samlMatchFixed)
 	}
 	var (
 		idp     saml.IdP
-		err     error
 		fetched int64
 	)
 	if req.MetadataURL != "" {
 		idp, err = saml.FetchMetadata(ctx, h.logins.outbound, req.MetadataURL)
-		fetched = time.Now().Unix()
+		fetched = h.logins.timeNow().Unix()
 	} else {
 		idp, err = saml.ParseMetadata([]byte(req.MetadataXML))
 	}
@@ -250,15 +270,29 @@ func samlPending(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 	case !outbound.SchemeAllowed(h.logins.outbound, idp.SSOURL):
 		return metadb.PendingCredentials{}, invalid(samlRefusedAddress)
 	}
-	certs := make([]string, 0, len(idp.Certificates))
-	for _, der := range idp.Certificates {
-		certs = append(certs, base64.StdEncoding.EncodeToString(der))
-	}
+	certs := certificatesOf(idp)
 	return metadb.PendingCredentials{Issuer: idp.EntityID, Label: req.Label,
 		Tenants: []metadb.LoginTenant{{ID: idp.EntityID, Label: req.Label}},
 		Settings: metadb.ProviderSettings{RequiredClaim: req.RequiredClaim, RequiredValue: req.RequiredValue,
-			SCIMMatch: req.SCIMMatch, SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
+			SCIMMatch: match, SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
 				Certificates: certs, EmailAttribute: req.EmailAttribute, NameAttribute: req.NameAttribute, FetchedAt: fetched}}}, nil
+}
+
+// storedMatch is the SCIM match a save or a paste of the login p keeps when
+// it names none: the waiting details' when some wait, else the live ones'
+// ("" for externalId).
+func (h *handler) storedMatch(p metadb.LoginProvider) (string, error) {
+	if !p.HasPending {
+		return p.Settings.SCIMMatch, nil
+	}
+	pc, err := h.db.PendingCredentials(p.ID)
+	switch {
+	case errors.Is(err, metadb.ErrLoginExpired):
+		return p.Settings.SCIMMatch, nil
+	case err != nil:
+		return "", err
+	}
+	return pc.Settings.SCIMMatch, nil
 }
 
 // metadataRefusal is the sentence refusing metadata the parser refused with
@@ -274,8 +308,9 @@ func metadataRefusal(err error) string {
 // where its metadata is read ("" for a pasted document), its sign-in
 // address, the attributes named for the email and the name, the last good
 // read of the metadata address, the first failure since and what the last
-// failure was, and its signing certificates by their SHA-256 fingerprints
-// (hex) and when each expires.
+// failure was, its signing certificates by their SHA-256 fingerprints (hex)
+// and when each expires, and the SCIM match the details carry (externalId
+// or userName, always answered).
 type samlOut struct {
 	MetadataURL    string           `json:"metadataUrl,omitempty"`
 	SSOURL         string           `json:"ssoUrl"`
@@ -285,6 +320,7 @@ type samlOut struct {
 	FailingSince   *time.Time       `json:"failingSince,omitempty"`
 	Failure        string           `json:"failure,omitempty"`
 	Certificates   []certificateOut `json:"certificates"`
+	SCIMMatch      string           `json:"scimMatch"`
 }
 
 // certificateOut is one signing certificate: its SHA-256 fingerprint in hex
@@ -294,21 +330,26 @@ type certificateOut struct {
 	NotAfter *time.Time `json:"notAfter,omitempty"`
 }
 
-// samlOutOf answers s as samlOut; nil for nil.
-func samlOutOf(s *metadb.SAMLSettings) *samlOut {
+// samlOutOf answers the SAML details of the settings ps as samlOut; nil
+// when they hold none.
+func samlOutOf(ps metadb.ProviderSettings) *samlOut {
+	s := ps.SAML
 	if s == nil {
 		return nil
 	}
+	match := metadb.SCIMMatchExternalID
+	if ps.SCIMMatch == metadb.SCIMMatchUserName {
+		match = metadb.SCIMMatchUserName
+	}
 	out := &samlOut{MetadataURL: s.MetadataURL, SSOURL: s.SSOURL, EmailAttribute: s.EmailAttribute,
 		NameAttribute: s.NameAttribute, FetchedAt: unixTime(s.FetchedAt), FailingSince: unixTime(s.FailingSince),
-		Failure: s.Failure, Certificates: []certificateOut{}}
+		Failure: s.Failure, Certificates: []certificateOut{}, SCIMMatch: match}
 	for _, b64 := range s.Certificates {
 		der, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
 			continue
 		}
-		sum := sha256.Sum256(der)
-		c := certificateOut{SHA256: hex.EncodeToString(sum[:])}
+		c := certificateOut{SHA256: fingerprint(der)}
 		if cert, err := x509.ParseCertificate(der); err == nil {
 			at := cert.NotAfter.UTC()
 			c.NotAfter = &at
@@ -332,12 +373,12 @@ func unixTime(s int64) *time.Time {
 // slot pc (nil for nothing) with the same fields of its own.
 func samlDescribe(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
 	out.RequiredClaim, out.RequiredValue = p.Settings.RequiredClaim, p.Settings.RequiredValue
-	out.SAML = samlOutOf(p.Settings.SAML)
+	out.SAML = samlOutOf(p.Settings)
 	if pc == nil {
 		return
 	}
 	out.Pending = &pendingLoginOut{Issuer: pc.Issuer, Label: pc.Label, Pasted: pc.Pasted,
-		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue, SAML: samlOutOf(pc.Settings.SAML)}
+		RequiredClaim: pc.Settings.RequiredClaim, RequiredValue: pc.Settings.RequiredValue, SAML: samlOutOf(pc.Settings)}
 }
 
 // samlPublish adds to out the addresses the identity provider's app is
@@ -378,14 +419,155 @@ func samlSPMetadata(h *handler, p metadb.LoginProvider) ([]byte, error) {
 
 // samlSetupRequest is the text an administrator sends whoever creates the
 // identity provider's app of the login p: samlAppSteps, naming the login by
-// its label, else "SAML".
-func samlSetupRequest(p metadb.LoginProvider, server, redirect, start, paste string) string {
+// its label, else "SAML". A redirect address the entity id and the ACS
+// cannot be derived from (saml.SPAddresses) is the provider-not-ready
+// refusal a server with no domain gets (setupNotReady).
+func samlSetupRequest(p metadb.LoginProvider, server, redirect, start, paste string) (string, error) {
 	name := kindName(p)
 	if name == "" {
 		name = "SAML"
 	}
-	entityID, acs, _ := saml.SPAddresses(redirect)
+	entityID, acs, err := saml.SPAddresses(redirect)
+	if err != nil {
+		return "", setupNotReady(notReadyDomain)
+	}
 	return "I'm setting up sign-in with " + name + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
 		fmt.Sprintf(samlAppSteps, entityID, acs, start, paste) +
-		"\nThe paste link works once, for 7 days."
+		"\nThe paste link works once, for 7 days.", nil
+}
+
+// samlEntityIDQuoted bounds the entity id a refresh failure quotes, in
+// bytes.
+const samlEntityIDQuoted = 128
+
+// samlFailureMax bounds a refresh failure's sentence, in bytes.
+const samlFailureMax = 240
+
+// samlRefresh reads the metadata of the SAML login p again at now, when it
+// is due: the login holds verified details read from a metadata address,
+// its last good read is older than metadataRefreshAge and its last failed
+// one older than metadataRetryAfter (refreshTimes). The read goes through
+// the login client, bounded by its own timeout and the metadata's 2 MiB.
+// A read naming the login's entity id, with a sign-in address the login
+// client's scheme rule takes, is written with now as its time, clearing any
+// failure; when it names other certificates or another sign-in address the
+// built provider is forgotten (loginRegistry.forget) and one login-setting
+// entry is written by the server (field metadata, the certificates'
+// fingerprints and the sign-in address before and after), and it answers
+// true. Any failure (no answer, a document HyperDrop cannot sign in with,
+// another entity id, a refused sign-in address) keeps the stored
+// certificates and sign-in address and records when it failed, the first
+// failure since the last good read and a sentence the server composed
+// (samlRefreshFailure, or the other entity id cut to samlEntityIDQuoted
+// bytes), never the document itself. A login adopted anew since it was read (metadb.ErrLoginExpired), or
+// deleted, is left as it is, and a read the server's stop cut short
+// records nothing.
+func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now time.Time) (bool, error) {
+	s := p.Settings.SAML
+	if s == nil || s.MetadataURL == "" || p.VerifiedAt == nil || !p.HasCredentials {
+		return false, nil
+	}
+	_, age, retry := h.refreshTimes()
+	if s.FetchedAt != 0 && !now.After(time.Unix(s.FetchedAt, 0).Add(age)) {
+		return false, nil
+	}
+	if s.FailedAt != 0 && !now.After(time.Unix(s.FailedAt, 0).Add(retry)) {
+		return false, nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, outbound.Timeout)
+	idp, err := saml.FetchMetadata(rctx, h.logins.outbound, s.MetadataURL)
+	cancel()
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	failure := ""
+	switch {
+	case err != nil:
+		failure = samlRefreshFailure(err)
+	case idp.EntityID != p.Issuer:
+		failure = "The metadata address now names another identity provider, " +
+			quotedCut(idp.EntityID, samlEntityIDQuoted) + ". The last good details are kept."
+	case !outbound.SchemeAllowed(h.logins.outbound, idp.SSOURL):
+		failure = samlRefusedAddress
+	}
+	if h.metadataReadHook != nil {
+		h.metadataReadHook(p.ID)
+	}
+	read := *s
+	if failure != "" {
+		read.FailedAt, read.Failure = now.Unix(), failure
+		if read.FailingSince == 0 {
+			read.FailingSince = now.Unix()
+		}
+	} else {
+		read.SSOURL, read.Certificates = idp.SSOURL, certificatesOf(idp)
+		read.FetchedAt, read.FailedAt, read.FailingSince, read.Failure = now.Unix(), 0, 0, ""
+	}
+	switch err := h.db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, p.Issuer, read); {
+	case errors.Is(err, metadb.ErrLoginExpired), errors.Is(err, metadb.ErrNoSuchProvider):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	if failure != "" {
+		if s.FailingSince == 0 {
+			log.Printf("company login %s: reading its metadata failed: %s", p.ID, failure)
+		}
+		return false, nil
+	}
+	if read.SSOURL == s.SSOURL && slices.Equal(read.Certificates, s.Certificates) {
+		return false, nil
+	}
+	h.logins.forget(p.ID)
+	h.auditBy(auditlog.KindSystem, auditlog.ActLoginSetting, auditWhat{Target: loginName(p),
+		Detail: auditlog.FieldChanged{Field: "metadata", Old: metadataSummary(s), New: metadataSummary(&read)}})
+	return true, nil
+}
+
+// samlRefreshFailure is the sentence a refresh records for the read that
+// failed with err, at most samlFailureMax bytes: a fixed sentence for an
+// address that does not answer, signed requests, a service provider's
+// metadata and a refused sign-in address, and the parser's own sentence
+// (metadataRefusal) for any other document.
+func samlRefreshFailure(err error) string {
+	switch {
+	case errors.Is(err, companylogin.ErrUnreachable):
+		return "The metadata address did not answer."
+	case errors.Is(err, saml.ErrSignedRequests):
+		return samlSignedRequests
+	case errors.Is(err, saml.ErrNotAnIdP):
+		return "The metadata address now serves a service provider's metadata, not an identity provider's."
+	case errors.Is(err, saml.ErrSignInAddress):
+		return samlRefusedAddress
+	}
+	return quotedCut(metadataRefusal(err), samlFailureMax)
+}
+
+// certificatesOf answers the signing certificates of idp, base64 DER.
+func certificatesOf(idp saml.IdP) []string {
+	certs := make([]string, 0, len(idp.Certificates))
+	for _, der := range idp.Certificates {
+		certs = append(certs, base64.StdEncoding.EncodeToString(der))
+	}
+	return certs
+}
+
+// fingerprint answers the SHA-256 fingerprint, hex, of the certificate der.
+func fingerprint(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
+}
+
+// metadataSummary is what an audit entry records of the metadata s: its
+// certificates' fingerprints, comma-separated (one that does not decode
+// left out), then a space and the sign-in address, cut as a refusal quotes
+// a value (quotedIssuer).
+func metadataSummary(s *metadb.SAMLSettings) string {
+	fps := make([]string, 0, len(s.Certificates))
+	for _, c := range s.Certificates {
+		if der, err := base64.StdEncoding.DecodeString(c); err == nil {
+			fps = append(fps, fingerprint(der))
+		}
+	}
+	return strings.Join(fps, ",") + " " + quotedIssuer(s.SSOURL)
 }

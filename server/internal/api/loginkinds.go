@@ -105,8 +105,10 @@ type pasteSetup struct {
 	// request is the text an administrator sends whoever creates the
 	// provider's app for the login p on server: what to create it with (the
 	// redirect address redirect, the start address start) and the paste
-	// link paste its details come back through.
-	request func(p metadb.LoginProvider, server, redirect, start, paste string) string
+	// link paste its details come back through. An error is a redirect
+	// address the kind cannot name its own addresses from, which the server
+	// cannot host the login on; the text does not depend on paste for it.
+	request func(p metadb.LoginProvider, server, redirect, start, paste string) (string, error)
 	// refusal is what a paste the kind's shape refuses is answered with,
 	// as 400 invalid, when the shape's own message names what only the
 	// administrator's route takes; "" answers the shape's own.

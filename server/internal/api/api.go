@@ -189,6 +189,13 @@ type handler struct {
 	syncBudget time.Duration
 	// groupPasses is the group pass's loop (grouppass.go).
 	groupPasses passLoop
+	// setupRefreshes is the loop that reads again what the company logins'
+	// details were read from (loginrefresh.go).
+	setupRefreshes passLoop
+	// metadataReadHook, when set, is called with a login's id between a
+	// refresh's read of its metadata and the write of what it read, a test's
+	// seam into that moment.
+	metadataReadHook func(id string)
 	// groupPassBudget bounds one group pass; zero is groupPassLimit.
 	groupPassBudget time.Duration
 	// groupCallBudget bounds what an admin request about user groups asks
