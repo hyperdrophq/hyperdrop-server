@@ -42,6 +42,10 @@ const (
 	// administrator pasted with no scheme) is read as a token only when it
 	// starts with it.
 	scimTokenPrefix = "hdscim_"
+	// scimTokenMax is the longest token value the endpoint reads; a longer
+	// one is a wrong guess, refused before it is hashed. A minted token is
+	// far shorter.
+	scimTokenMax = 256
 	// scimGuessTarget is what a wrong token is recorded as aimed at.
 	scimGuessTarget = "scim-token"
 )
@@ -113,9 +117,9 @@ func scimUnauthorized(w http.ResponseWriter) {
 // scimAuth admits a request to the SCIM endpoint and hands it to next with
 // the login whose token it carries, in this order: the token
 // (scimPresented), whose SHA-256 is compared in constant time with the one a
-// login holds (SCIMTokenHolder), a missing or wrong one being 401 and a
-// guess counted on the address's key (scimGuessPrefix) unless the key is
-// already locked; the login's bucket on h.scimRate (429 with Retry-After,
+// login holds (SCIMTokenHolder), a missing, wrong or overlong
+// (scimTokenMax) one being 401 and a guess counted on the address's key
+// (scimGuessPrefix) unless the key is already locked; the login's bucket on h.scimRate (429 with Retry-After,
 // in whole seconds rounded up); the body, read up to scim.MaxBody (413);
 // and the login's last request stamped (TouchSCIM). The right token never
 // takes a guess, so no number of requests carrying it at once refuses one.
@@ -170,11 +174,12 @@ func (h *handler) scimAuth(next func(w http.ResponseWriter, r *http.Request, pro
 }
 
 // scimMatch reports whether r carries the SCIM token a login holds, and
-// which login: a request with no token reads nothing; err is a failure to
-// read the token held, a login holding none being no match.
+// which login: a request with no token, or one longer than scimTokenMax,
+// reads nothing; err is a failure to read the token held, a login holding
+// none being no match.
 func scimMatch(db scimStore, r *http.Request) (providerID string, match bool, err error) {
 	token, ok := scimPresented(r)
-	if !ok {
+	if !ok || len(token) > scimTokenMax {
 		return "", false, nil
 	}
 	providerID, hash, err := db.SCIMTokenHolder()

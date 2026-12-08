@@ -590,7 +590,7 @@ SCIM 2.0 (RFC 7643, RFC 7644) at `https://<domain>/scim/v2`, on the app origin o
 takes the login's SCIM token, as `Authorization: Bearer <token>` (the scheme in any case) or the
 bare `hdscim_` value; no HyperDrop token, web session or `X-HyperDrop-Client` header is read. The
 server keeps the token's SHA-256 alone and compares it in constant time. In order: a
-missing or wrong token is `401` with `WWW-Authenticate: Bearer realm="scim"` and counts a guess
+missing or wrong token (any value over 256 bytes being wrong) is `401` with `WWW-Authenticate: Bearer realm="scim"` and counts a guess
 on its address key (`scim:`): 10 in an hour lock the address out for 12 hours, after which a
 missing or wrong token from it is `401` uncounted, and the right token is still compared and
 served, since a provider sends from addresses its other tenants share; past 20 requests at once

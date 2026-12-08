@@ -216,3 +216,25 @@ func TestABodyPastTheLimit(t *testing.T) {
 	}
 	wantSCIM(t, "a body at the limit", x.req(t, "POST", "/scim/v2/Users", body[:scim.MaxBody]), 201)
 }
+
+// A presented token longer than scimTokenMax bytes, as a bearer token or
+// bare, is 401 and a wrong guess, refused before the token held is read;
+// one of exactly scimTokenMax bytes is compared.
+func TestAnOverlongTokenIsAWrongGuess(t *testing.T) {
+	t.Parallel()
+	x := newSCIMFix(t)
+	long := scimTokenPrefix + strings.Repeat("a", scimTokenMax+1-len(scimTokenPrefix))
+	read := x.store.named("holder")
+	wantSCIMError(t, "an overlong bearer token", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+long)), 401, "")
+	wantSCIMError(t, "an overlong bare token", x.req(t, "GET", "/scim/v2/Users", "", authorization(long)), 401, "")
+	if got := x.store.named("holder"); got != read {
+		t.Fatalf("an overlong token read the token held %d times", got-read)
+	}
+	if left := x.hd.limits.login.left(scimKey(scimAddr), x.clock.now()); left != pwFailLimit-2 {
+		t.Fatalf("%d guesses left after two overlong tokens, want %d", left, pwFailLimit-2)
+	}
+	wantSCIMError(t, "a token at the bound", x.req(t, "GET", "/scim/v2/Users", "", authorization("Bearer "+long[:scimTokenMax])), 401, "")
+	if got := x.store.named("holder"); got != read+1 {
+		t.Fatalf("a token at the bound read the token held %d times, want 1", got-read)
+	}
+}
