@@ -76,8 +76,11 @@ func fuzzCheckSentPatch(t *testing.T, before, after User) {
 // fuzzCheckUser fails t unless u is a user this package may accept.
 func fuzzCheckUser(t *testing.T, u User) {
 	t.Helper()
-	if u.UserName == "" || len(u.UserName) > MaxString {
+	if u.UserName == "" || len(u.UserName) > MaxString || invisible(u.UserName) {
 		t.Fatalf("an accepted user's userName is %q", u.UserName)
+	}
+	if u.DisplayName != "" && invisible(u.DisplayName) {
+		t.Fatalf("an accepted user's displayName is %q", u.DisplayName)
 	}
 	for _, s := range []string{u.ExternalID, u.DisplayName, u.GivenName, u.FamilyName, u.Formatted} {
 		if checkString("field", s, MaxString) != nil {
@@ -133,7 +136,7 @@ func FuzzDecodeGroup(f *testing.F) {
 			fuzzRefusal(t, err)
 			return
 		}
-		if g.DisplayName == "" || checkString("displayName", g.DisplayName, MaxString) != nil || checkString("externalId", g.ExternalID, MaxString) != nil {
+		if invisible(g.DisplayName) || checkString("displayName", g.DisplayName, MaxString) != nil || checkString("externalId", g.ExternalID, MaxString) != nil {
 			t.Fatalf("an accepted group: %+v", g)
 		}
 		checkMembers(t, g.Members)
@@ -216,7 +219,7 @@ func FuzzPatch(f *testing.F) {
 			if g.ID != gBefore.ID || g.DisplayName != gBefore.DisplayName || g.ExternalID != gBefore.ExternalID || !slices.Equal(g.Members, gBefore.Members) {
 				t.Fatalf("a refused patch changed the group: %+v", g)
 			}
-		} else if g.DisplayName == "" || checkString("displayName", g.DisplayName, MaxString) != nil {
+		} else if invisible(g.DisplayName) || checkString("displayName", g.DisplayName, MaxString) != nil {
 			t.Fatalf("an accepted group patch left %+v", g)
 		} else if (g.DisplayName != gBefore.DisplayName && !g.Sent.Has(AttrDisplayName)) ||
 			(g.ExternalID != gBefore.ExternalID && !g.Sent.Has(AttrExternalID)) ||

@@ -730,24 +730,57 @@ func createBoundAccountTx(tx *sql.Tx, a NewBoundAccount, base string, now time.T
 	return u, rawSession, err
 }
 
-// freeUsername answers base, or the first of base-2, base-3… no account
-// holds, cutting base so the name stays within usernameMax.
+// freeUsername answers base, or the first of base-2 … base-20 no account
+// holds, else base with a random suffix of six hex digits (firstFree),
+// cutting base so the name stays within usernameMax.
 func freeUsername(tx *sql.Tx, base string) (string, error) {
-	for n := 1; ; n++ {
+	suffixed := func(suffix string) string {
 		name := base
-		if n > 1 {
-			suffix := "-" + strconv.Itoa(n)
-			if len(name) > usernameMax-len(suffix) {
-				name = name[:usernameMax-len(suffix)]
-			}
-			name += suffix
+		if len(name) > usernameMax-len(suffix) {
+			name = name[:usernameMax-len(suffix)]
 		}
+		return name + suffix
+	}
+	return firstFree(func(n int) string {
+		if n == 1 {
+			return base
+		}
+		return suffixed("-" + strconv.Itoa(n))
+	}, func() string { return suffixed("-" + randomHex(3)) }, func(name string) (bool, error) {
 		err := newNameRefusal(tx, name)
-		if err == nil {
-			return name, nil
+		if errors.Is(err, ErrExists) {
+			return false, nil
 		}
-		if !errors.Is(err, ErrExists) {
+		return err == nil, err
+	})
+}
+
+// The bounds of a free-name search: numberedProbes numbered names, then
+// randomProbes random ones. Each probe is one read inside the write, so a
+// name held a thousand times still costs a create numberedProbes reads, not
+// a thousand.
+const (
+	numberedProbes = 20
+	randomProbes   = 8
+)
+
+// firstFree answers the first name free says is free among numbered(1) …
+// numbered(numberedProbes), then randomProbes names random answers; an
+// error from free ends the search with it, and a search that finds no free
+// name answers an error.
+func firstFree(numbered func(n int) string, random func() string, free func(name string) (bool, error)) (string, error) {
+	for i := 1; i <= numberedProbes+randomProbes; i++ {
+		name := random()
+		if i <= numberedProbes {
+			name = numbered(i)
+		}
+		ok, err := free(name)
+		if err != nil {
 			return "", err
 		}
+		if ok {
+			return name, nil
+		}
 	}
+	return "", errors.New("metadb: no free name after every probe")
 }

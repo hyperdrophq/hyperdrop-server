@@ -215,13 +215,20 @@ func checkString(field, s string, max int) *Error {
 	return nil
 }
 
-// checkUser refuses a user missing its userName, or whose userName,
-// externalId or displayName is out of bounds. With active, these are the only
+// checkUser refuses a user missing its userName, whose userName or
+// non-empty displayName has no visible character (invisible), or whose
+// userName, externalId or displayName is out of bounds. With active, these are the only
 // attributes a request is refused for: tolerant means ignored, not refused,
 // so a bad value of any other kept attribute is dropped where it is read.
 func checkUser(u *User) *Error {
 	if isBlank(u.UserName) {
 		return invalidValue("userName is required")
+	}
+	if invisible(u.UserName) {
+		return invalidValue("userName has no visible character")
+	}
+	if u.DisplayName != "" && invisible(u.DisplayName) {
+		return invalidValue("displayName has no visible character")
 	}
 	for _, f := range []struct {
 		name, value string
@@ -238,11 +245,15 @@ func checkUser(u *User) *Error {
 	return nil
 }
 
-// checkGroup refuses a group missing its displayName, holding a string out
-// of bounds, or listing more than MaxMembers members.
+// checkGroup refuses a group missing its displayName, whose displayName has
+// no visible character (invisible), holding a string out of bounds, or
+// listing more than MaxMembers members.
 func checkGroup(g *Group) *Error {
 	if isBlank(g.DisplayName) {
 		return invalidValue("displayName is required")
+	}
+	if invisible(g.DisplayName) {
+		return invalidValue("displayName has no visible character")
 	}
 	if e := checkString("displayName", g.DisplayName, MaxString); e != nil {
 		return e
@@ -254,6 +265,23 @@ func checkGroup(g *Group) *Error {
 		return invalidValue("members lists more than %d members", MaxMembers)
 	}
 	return nil
+}
+
+// invisible reports whether s shows nothing: every character in it is
+// white space, a control or format character, or one of the fillers that
+// render empty (U+115F and U+1160, U+3164 and U+FFA0 HANGUL FILLER, U+2800
+// BRAILLE PATTERN BLANK). A name like that renders blank wherever an
+// administrator reads it.
+func invisible(s string) bool {
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r), unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+		case r == '\u115f', r == '\u1160', r == '\u3164', r == '\uffa0', r == '\u2800':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func isBlank(s string) bool {

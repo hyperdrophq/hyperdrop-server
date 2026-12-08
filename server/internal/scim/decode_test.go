@@ -310,3 +310,42 @@ func TestNamesKeepTheJoinersAndRefuseTheOverrides(t *testing.T) {
 		}
 	}
 }
+
+// A name with no visible character, of nothing but blanks, joiners and the
+// Hangul and Braille fillers that render empty, is refused; one with any
+// visible character among them is kept.
+func TestANameNeedsAVisibleCharacter(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"ㅤ", "ᅟᅠ", "ﾠ", "⠀⠀", " ㅤ ", "‍⠀", " ⠀"} {
+		for _, attr := range []string{"userName", "displayName"} {
+			body, _ := json.Marshal(map[string]any{"userName": "ann", attr: name})
+			_, err := DecodeUser(body)
+			wantError(t, err, 400, "invalidValue")
+			_, err = patchUser(t, User{UserName: "ann"}, patchOf(`{"op":"replace","path":"`+attr+`","value":`+string(mustJSON(t, name))+`}`))
+			wantError(t, err, 400, "invalidValue")
+		}
+		body, _ := json.Marshal(map[string]any{"displayName": name})
+		_, err := DecodeGroup(body)
+		wantError(t, err, 400, "invalidValue")
+		_, err = patchGroup(t, Group{DisplayName: "Sales"}, patchOf(`{"op":"replace","path":"displayName","value":`+string(mustJSON(t, name))+`}`))
+		wantError(t, err, 400, "invalidValue")
+	}
+	for _, name := range []string{"Annㅤ", "⠀A", "ᄀ"} {
+		body, _ := json.Marshal(map[string]any{"userName": name, "displayName": name})
+		if u, err := DecodeUser(body); err != nil || u.UserName != name || u.DisplayName != name {
+			t.Errorf("%q: %+v %v", name, u, err)
+		}
+	}
+	if u, err := DecodeUser([]byte(`{"userName":"ann","displayName":""}`)); err != nil || u.DisplayName != "" {
+		t.Errorf("an empty displayName: %+v %v", u, err)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

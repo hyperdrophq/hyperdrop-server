@@ -424,30 +424,36 @@ func cutRunes(s string, n int) string {
 	return strings.TrimSpace(string([]rune(s)[:n]))
 }
 
-// freeGroupName answers base, or the first of "base 2", "base 3"… that no
+// freeGroupName answers base, or the first of "base 2" … "base 20" that no
 // group other than except holds, ignoring case, nor the Everyone group's
-// name (nameHeld); base is cut so a numbered name stays within groupNameMax
-// characters. A group name has no extension, so the number always ends it.
+// name (nameHeld), else base with a random suffix of six hex digits
+// (firstFree); base is cut so a suffixed name stays within groupNameMax
+// characters. A group name has no extension, so the suffix always ends it.
 // Runs inside tx.
 func freeGroupName(tx *sql.Tx, base, except string) (string, error) {
-	for n := 1; ; n++ {
-		c := base
-		if n > 1 {
-			suffix := " " + strconv.Itoa(n)
-			c = cutRunes(base, groupNameMax-len(suffix)) + suffix
+	suffixed := func(suffix string) string { return cutRunes(base, groupNameMax-len(suffix)) + suffix }
+	var name string
+	_, err := firstFree(func(n int) string {
+		if n == 1 {
+			return base
 		}
-		name, fold, err := groupName(c)
+		return suffixed(" " + strconv.Itoa(n))
+	}, func() string { return suffixed(" " + randomHex(3)) }, func(c string) (bool, error) {
+		n, fold, err := groupName(c)
 		if err != nil {
-			return "", err
+			return false, err
 		}
 		err = nameHeld(tx, fold, except)
-		if err == nil {
-			return name, nil
+		if errors.Is(err, ErrGroupExists) {
+			return false, nil
 		}
-		if !errors.Is(err, ErrGroupExists) {
-			return "", err
-		}
+		name = n
+		return err == nil, err
+	})
+	if err != nil {
+		return "", err
 	}
+	return name, nil
 }
 
 // scimSignOut is one account an activation signs out: its username, the

@@ -639,6 +639,18 @@ func TestThePeopleList(t *testing.T) {
 		all.People[0].Email != "amy@acme.example" || all.People[0].DisplayName != "Amy" || !all.People[0].Active {
 		t.Fatalf("every person = %+v", all.People)
 	}
+	for i, u := range all.People {
+		if conflict := u.State == "conflict"; conflict != (u.TiedID != "" || u.SentID != "") {
+			t.Fatalf("person %d answers the ids %q and %q in state %s", i, u.TiedID, u.SentID, u.State)
+		}
+	}
+	if eve := all.People[5]; eve.TiedID != "s-eve" || eve.SentID != "s-eve-2" {
+		t.Fatalf("eve in conflict = %+v, want tied by s-eve and sent s-eve-2", eve)
+	}
+	if body := x.admin(t, "GET", providerPath(x.id, "/scim-people")+"?state=member", "").Body.String(); strings.Contains(body, "tiedId") ||
+		strings.Contains(body, "sentId") {
+		t.Fatalf("a member's row names the ids: %s", body)
+	}
 	for _, q := range []string{"?state=gone", "?limit=0", "?limit=x", "?after=../x", "?after=" + scimNotAnID} {
 		wantRefusal(t, q, x.admin(t, "GET", providerPath(x.id, "/scim-people")+q, ""), http.StatusBadRequest, "invalid")
 	}

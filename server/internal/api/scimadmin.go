@@ -158,10 +158,13 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 // deleteSCIMToken is DELETE /api/login-providers/{id}/scim-token
 // {"currentPassword", "totp"}, answered with Cache-Control: no-store. An
 // unknown login is 404, one holding no SCIM token 400 invalid; then the
-// step-up, and no unlock code: it narrows nobody's access. The token stops
-// working at once and the directory goes to none, the sign-ins the login
-// made ending on a schedule again; the pushed people and groups stay
-// (metadb.RevokeSCIMToken) → 200 {"provider": <login>}.
+// step-up, and no unlock code. The token stops working at once and the
+// directory goes to none, the sign-ins the login made ending on a schedule
+// again; the pushed people and groups stay (metadb.RevokeSCIMToken) → 200
+// {"provider": <login>}. It signs nobody out, and it widens access: with no
+// directory to ask, a sign-in admits whoever the provider proves, so the
+// people the directory turned away sign in again while the provider still
+// lets them.
 func (h *handler) deleteSCIMToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req stepUpCreds
@@ -318,8 +321,10 @@ func (h *handler) auditActivation(r *http.Request, p metadb.LoginProvider, old s
 // stay (the groups keep following, frozen), sign-in goes back to having no
 // active directory and the sign-ins the login made end on a schedule from
 // now (metadb.DeactivateSCIM). A directory that is not active is 400
-// invalid; then the step-up, and no unlock code, since it narrows nobody's
-// access → 200 {"provider": <login>}.
+// invalid; then the step-up, and no unlock code → 200 {"provider": <login>}.
+// It signs nobody out, and it widens access: with no active directory a
+// sign-in admits whoever the provider proves, so the people the directory
+// turned away sign in again while the provider still lets them.
 func (h *handler) deactivateSCIM(w http.ResponseWriter, r *http.Request, p metadb.LoginProvider, req directoryRequest) {
 	old := h.directoryOf(p).State
 	if old != dirStateActive {
@@ -342,7 +347,10 @@ func (h *handler) deactivateSCIM(w http.ResponseWriter, r *http.Request, p metad
 // SCIM id, userName, displayName and email as pushed, whether the directory
 // calls them active, the one state the list filters them by
 // (metadb.SCIMListState) and the account bound to them at the login (""
-// for none).
+// for none). A person in conflict also carries the two values the
+// administrator decides between: TiedID, the subject their account is bound
+// by now, and SentID, the match value the directory sends now, which Same
+// person binds that account to. Both are absent in every other state.
 type scimPersonOut struct {
 	ID          string `json:"id"`
 	UserName    string `json:"userName"`
@@ -351,11 +359,22 @@ type scimPersonOut struct {
 	Active      bool   `json:"active"`
 	State       string `json:"state"`
 	Account     string `json:"account"`
+	TiedID      string `json:"tiedId,omitempty"`
+	SentID      string `json:"sentId,omitempty"`
 }
 
-func scimPerson(u metadb.SCIMUser) scimPersonOut {
-	return scimPersonOut{ID: u.ID, UserName: u.UserName, DisplayName: u.DisplayName, Email: u.Email,
+// scimPerson is u as the list answers it, its sent id read by the login
+// p's match (scimMatchOf).
+func scimPerson(p metadb.LoginProvider, u metadb.SCIMUser) scimPersonOut {
+	out := scimPersonOut{ID: u.ID, UserName: u.UserName, DisplayName: u.DisplayName, Email: u.Email,
 		Active: u.Active, State: metadb.SCIMListState(u), Account: u.Username}
+	if out.State == metadb.SCIMListConflict {
+		out.TiedID, out.SentID = u.Subject, u.ExternalID
+		if scimMatchOf(p) == metadb.SCIMMatchUserName {
+			out.SentID = u.UserName
+		}
+	}
+	return out
 }
 
 // listSCIMPeople is GET /api/login-providers/{id}/scim-people
@@ -417,7 +436,7 @@ func (h *handler) listSCIMPeople(w http.ResponseWriter, r *http.Request) {
 		Next   string          `json:"next,omitempty"`
 	}{People: []scimPersonOut{}}
 	for _, u := range people {
-		out.People = append(out.People, scimPerson(u))
+		out.People = append(out.People, scimPerson(p, u))
 	}
 	if more != "" && len(people) > 0 {
 		out.Next = people[len(people)-1].ID
@@ -484,7 +503,7 @@ func (h *handler) resolveSCIMPerson(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"person": scimPerson(u)})
+	writeJSON(w, http.StatusOK, map[string]any{"person": scimPerson(p, u)})
 }
 
 // resolveRefusal is how a resolve refused by metadb.ResolveSCIMConflict
