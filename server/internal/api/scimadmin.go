@@ -297,17 +297,20 @@ func activationRefusal(p metadb.LoginProvider, err error) error {
 // auditActivation records what activating the directory of the login p
 // did (a), p as it was read before the activation and old its directory's
 // state then, from what the activation answered and committed: each account
-// it signed out (member-left) and made (account-provisioned) and each
-// HyperDrop group it changed, as the directory's own effect from this
-// request's address (auditDirectory); then, as the administrator's, the
-// directory's state, now active, and the login's auto-create, now off, when
-// they changed.
+// it signed out (member-left), let back in (member-returned) and made
+// (account-provisioned) and each HyperDrop group it changed, as the
+// directory's own effect from this request's address (auditDirectory); then,
+// as the administrator's, the directory's state, now active, and the login's
+// auto-create, now off, when they changed.
 func (h *handler) auditActivation(r *http.Request, p metadb.LoginProvider, old string, a metadb.SCIMActivation) {
 	if !h.auditLog.On() {
 		return
 	}
 	for _, name := range a.SignedOutNames {
 		h.auditDirectory(r, p, auditlog.ActMemberLeft, auditWhat{Target: name, Detail: auditlog.MemberChange{By: "scim"}})
+	}
+	for _, name := range a.ReturnedNames {
+		h.auditDirectory(r, p, auditlog.ActMemberReturned, auditWhat{Target: name, Detail: auditlog.MemberChange{By: "scim"}})
 	}
 	for _, name := range a.MadeNames {
 		h.auditDirectory(r, p, auditlog.ActAccountProvisioned, auditWhat{Target: name})

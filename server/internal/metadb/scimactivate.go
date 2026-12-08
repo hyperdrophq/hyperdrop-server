@@ -99,12 +99,13 @@ func (e *SCIMSignOutChanged) Error() string {
 
 // SCIMActivation is what an activation did: SignedOut accounts it signed out
 // and Made accounts it made, each named by username in SignedOutNames and
-// MadeNames, every one of them; Groups HyperDrop groups it made or changed,
-// each a GroupChanges entry.
+// MadeNames, every one of them; ReturnedNames the bound accounts it let back
+// in, by username (scimReturnsTx); Groups HyperDrop groups it made or
+// changed, each a GroupChanges entry.
 type SCIMActivation struct {
-	SignedOut, Made, Groups   int
-	SignedOutNames, MadeNames []string
-	GroupChanges              []SCIMGroupChange
+	SignedOut, Made, Groups                  int
+	SignedOutNames, MadeNames, ReturnedNames []string
+	GroupChanges                             []SCIMGroupChange
 }
 
 // scimBy is who a SCIM write records as making a change: the login, as a
@@ -597,7 +598,10 @@ func (db *DB) SCIMPreview(providerID, admin string) (pv SCIMPreview, err error) 
 // signOut accounts (SCIMSignOutChanged). A directory already active writes
 // nothing. Otherwise, in one write and in this order: every account the
 // preview counts in SignOut is recorded not in the tenant and signed out
-// (pushCheckTx); every active row in SCIMStateOK whose subject is not
+// (pushCheckTx); every active row in SCIMStateOK lets its person in as a
+// push does (scimAdmitTx, by folded userName): the account bound to its
+// subject is recorded a member, named in ReturnedNames when its last
+// recorded answer said it was no member (scimReturnsTx), and a subject not
 // bound gets an account (provisionAccountTx); every pushed group gets its
 // HyperDrop group and members (keepSCIMGroupTx), after every HyperDrop group
 // still following a pushed group the directory deleted while it was not
@@ -641,16 +645,25 @@ func (db *DB) ActivateSCIM(providerID, admin string, signOut int, now time.Time)
 				a.SignedOutNames = append(a.SignedOutNames, o.username)
 			}
 		}
-		toMake, err := scimRowsTx(tx, providerID, `s.active = 1 AND s.state IS NULL AND s.subject IS NOT NULL AND i.username IS NULL`)
+		admitted, err := scimRowsTx(tx, providerID, `s.active = 1 AND s.state IS NULL AND s.subject IS NOT NULL`)
 		if err != nil {
 			return err
 		}
-		for _, u := range toMake {
-			name, err := provisionAccountTx(tx, providerID, u, now)
+		for _, u := range admitted {
+			returned, err := scimReturnsTx(tx, providerID, u.Subject)
 			if err != nil {
 				return err
 			}
-			a.MadeNames = append(a.MadeNames, name)
+			made, err := scimAdmitTx(tx, providerID, u, now)
+			if err != nil {
+				return err
+			}
+			switch {
+			case made != "":
+				a.MadeNames = append(a.MadeNames, made)
+			case returned:
+				a.ReturnedNames = append(a.ReturnedNames, u.Username)
+			}
 		}
 		if a.GroupChanges, err = dropOrphanSCIMGroupsTx(tx, providerID, now); err != nil {
 			return err

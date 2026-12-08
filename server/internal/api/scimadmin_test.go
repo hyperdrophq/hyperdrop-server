@@ -842,6 +842,56 @@ func TestSCIMAdminEntries(t *testing.T) {
 	}
 }
 
+// An activation records, as the directory's, each bound person it lets back
+// in: one a deactivation push signed out, pushed active again while the
+// directory was back to connecting, is a member-returned entry of the
+// activation, beside its other entries.
+func TestAnActivationRecordsWhoReturns(t *testing.T) {
+	t.Parallel()
+	r := newRowFix(t, true)
+	x := &scimAdminFix{f: r.f, id: readySCIMLogin(t, r.f)}
+	x.mint(t)
+	x.bound(t, "ann", "s-ann", "Ann")
+	x.push(t, "boss@acme.example", scimAdminSubject, "Boss")
+	ann := x.push(t, "ann@acme.example", "s-ann", "Ann")
+	x.matched(t)
+	activate := `{"active":true,"signOut":0}`
+	must(t, "activate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, activate)), 200)
+	setActive := func(active bool) {
+		t.Helper()
+		if _, _, err := x.f.db.SCIMUpdateUser(x.id, ann.ID, func(in *metadb.SCIMUserInput) error {
+			in.Active, in.Sent = &active, scim.AttrActive
+			return nil
+		}, time.Now(), metadb.AnySCIMToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setActive(false)
+	must(t, "deactivate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":false}`)), 200)
+	setActive(true)
+	r.next()
+	must(t, "activate again", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, activate)), 200)
+
+	admin, dir := metadb.DefaultAdminName, providerLabel
+	want := []scimEntry{
+		{auditlog.KindDirectory, dir, auditlog.ActMemberReturned, "ann", auditlog.MemberChange{By: "scim"}},
+		{auditlog.KindUser, admin, auditlog.ActLoginSetting, dir, field("directory", "connecting", "active")},
+	}
+	var got []scimEntry
+	for _, e := range r.entries() {
+		if auditlog.Group(e.Action) == auditlog.GroupSecurity {
+			continue // the step-up's recovery code
+		}
+		got = append(got, scimEntry{e.ActorKind, e.Actor, e.Action, e.Target, anyTime(e.Detail)})
+	}
+	if !equalEntries(got, want) {
+		t.Fatalf("entries:\n got %+v\nwant %+v", got, want)
+	}
+	if id, err := x.f.db.IdentityBySubject(x.id, "s-ann"); err != nil || id.LastCheck != "member" {
+		t.Fatalf("ann's answer after the activation = %+v, %v", id, err)
+	}
+}
+
 func equalEntries(got, want []scimEntry) bool {
 	if len(got) != len(want) {
 		return false

@@ -1459,3 +1459,49 @@ func TestALatePushOwesTheMatchAgain(t *testing.T) {
 		t.Fatalf("the activation after the step passed again = %v", err)
 	}
 }
+
+// An activation lets each bound person in as a push does: a person an
+// earlier activation or a deactivation push signed out, pushed active again
+// while the directory was back to connecting, is recorded a member and named
+// in ReturnedNames; a person pushed for the first time is made an account
+// and is no return, and a bound person never answered about is no return.
+func TestAnActivationRecordsWhoReturns(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	mustUser(t, f.db, "ann")
+	f.bind(t, "ann", "s-ann", "Ann")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	f.member(t, "dee", "s-dee", "Dee")
+	if a := f.activate(t, 1); !slices.Equal(a.SignedOutNames, []string{"dee"}) || len(a.ReturnedNames) != 0 {
+		t.Fatalf("the first activation = %+v", a)
+	}
+	at := f.now.Add(time.Minute)
+	if eff := f.setActive(t, ann.ID, false, at); !eff.Left {
+		t.Fatalf("ann's deactivation = %+v", eff)
+	}
+	if err := f.db.DeactivateSCIM(f.p.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if eff := f.setActive(t, ann.ID, true, at); eff.Returned || eff.Made != "" {
+		t.Fatalf("ann pushed active while connecting = %+v", eff)
+	}
+	f.push(t, "dee@acme.example", "s-dee", "Dee")
+	f.push(t, "kim@acme.example", "s-kim", "Kim")
+	if got := f.identity(t, "s-ann").LastCheck; got != scimCheckDeactivated {
+		t.Fatalf("ann's answer before the activation = %q", got)
+	}
+	if got := f.identity(t, "s-dee").LastCheck; got != scimCheckNotInTenant {
+		t.Fatalf("dee's answer before the activation = %q", got)
+	}
+
+	a := f.activate(t, 0)
+	if !slices.Equal(a.ReturnedNames, []string{"ann", "dee"}) || len(a.MadeNames) != 1 || a.Made != 1 {
+		t.Fatalf("the activation again = %+v", a)
+	}
+	for _, s := range []string{"s-ann", "s-dee", "s-admin", "s-kim"} {
+		if id := f.identity(t, s); id.LastCheck != scimCheckMember || id.LastCheckAt == nil {
+			t.Fatalf("%s's answer after the activation = %q at %v", s, id.LastCheck, id.LastCheckAt)
+		}
+	}
+}

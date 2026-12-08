@@ -723,8 +723,9 @@ conflict) takes the step back in the same write while the server holds an accoun
 reads absent again. Then, in one transaction: every account tied at the login holding a sign-in the
 login made, whose person the directory does not send active, with a usable id and not in conflict,
 is signed out of those sign-ins (the account, its
-shares and an administrator's password stay); every active person with a usable id and no account
-gets one; every pushed group gets its HyperDrop group and members; the directory becomes `active`,
+shares and an administrator's password stay); every active person with a usable id is let in as a
+push lets them in: the account tied to them is recorded a member, and one with none gets an account;
+every pushed group gets its HyperDrop group and members; the directory becomes `active`,
 so the sign-ins the login made stop ending on a schedule; and `autoCreate` turns off, since people
 come from the directory's assignments. `{"active":false}` takes the directory back to `connecting`
 (*step-up*, no unlock code): nobody is signed out or made, the pushed groups keep their members and
@@ -743,7 +744,9 @@ provider knows by `sentId`, so it is right only when that id is the same person'
 on, records it. A mint writes `scim-token-minted` and a revoke `scim-token-revoked` (dropping the
 credentials of a login holding a token too), never the token. Activating writes, as the directory's
 (actor kind `directory`, `via` `scim`, the administrator's address), one `member-left` per account it
-signed out, one `account-provisioned` per account it made and the entries of the groups it changed,
+signed out, one `member-returned` per account it let back in (one the directory signed out, sent
+active again while it was not active), one `account-provisioned` per account it made and the
+entries of the groups it changed,
 then, as the administrator's, `login-setting` for `directory` and for `autoCreate`; deactivating,
 revoking and dropping the credentials write `login-setting` `directory` when its state changes, and
 passing the match step `login-setting` `directoryMatchDone`. A resolve writes `identity-linked` or `identity-unlinked`,
