@@ -17,13 +17,14 @@ import (
 const sentDomainChangeKeys = 16
 
 const (
-	// movePaceAfter is how many messages one address change sends to the
-	// accounts that are not admins before it paces itself, and movePaceEvery
+	// movePaceAfter is how many messages one address change sends, to
+	// admins and to everyone else together, before it paces itself, and
+	// movePaceEvery
 	// the pause between messages after that. The relay takes a burst of 60
 	// messages from one server address and one a second after it
 	// (names.PushSendPerAddress); a server with hundreds of devices stays
-	// under it, and the first movePaceAfter leave room in the burst for the
-	// admins' messages and for the other kinds.
+	// under it, and the first movePaceAfter, admins' messages among them,
+	// leave room in the burst for the other kinds.
 	movePaceAfter = 50
 	movePaceEvery = time.Second
 )
@@ -75,15 +76,7 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 	if len(fresh) == 0 {
 		return true
 	}
-	for _, a := range admins {
-		if ctx.Err() != nil {
-			return true
-		}
-		for _, n := range fresh {
-			p.deliver(ctx, a, pushKindDomainChanged, domainChangeCollapse(n.Key), domainChangeMessage(n))
-		}
-	}
-	p.tellMove(ctx, fresh, admins)
+	p.tellChanges(ctx, fresh, admins)
 	return true
 }
 
@@ -93,47 +86,69 @@ func domainChangeMessage(n domainconn.ChangeNotice) pushseal.Message {
 	return pushseal.Message{Title: n.Title, Body: n.Body, Thread: "domain-changed", From: n.From, To: n.To}
 }
 
-// tellMove sends each change in fresh to every account the pass evaluated
-// that is not in admins, in the move's words. The first movePaceAfter
-// messages go out inside the pass; the accounts after them are told on a
+// moveJob is one change told to one account: the message and its collapse
+// id.
+type moveJob struct {
+	user, collapse string
+	message        pushseal.Message
+}
+
+// tellChanges sends each change in fresh to every account the pass
+// evaluated: the admins first, in the alarm's words, then every other
+// account in the move's. Every message of the pass, an admin's included,
+// counts against one budget: the first movePaceAfter go out inside the
+// pass, and from the device the budget ends at the rest are sent on a
 // goroutine of their own, a message every movePaceEvery, so a large server
 // neither outruns the relay's limit nor holds the pass. The changes are
 // already recorded as sent: a stop mid-way drops the rest, and those phones
 // follow the server at their next status instead.
-func (p *pusher) tellMove(ctx context.Context, fresh []domainconn.ChangeNotice, admins []string) {
-	var moves []domainconn.ChangeNotice
-	for _, n := range fresh {
-		moves = append(moves, domainconn.MoveNoticeOf(domainconn.Change{From: n.From, To: n.To, At: n.At}))
-	}
-	var others []string
-	for _, u := range p.users {
-		if !slices.Contains(admins, u) {
-			others = append(others, u)
+func (p *pusher) tellChanges(ctx context.Context, fresh []domainconn.ChangeNotice, admins []string) {
+	var jobs []moveJob
+	for _, a := range admins {
+		for _, n := range fresh {
+			jobs = append(jobs, moveJob{a, domainChangeCollapse(n.Key), domainChangeMessage(n)})
 		}
 	}
-	sent := 0
-	for i, u := range others {
+	for _, u := range p.users {
+		if slices.Contains(admins, u) {
+			continue
+		}
+		for _, n := range fresh {
+			move := domainconn.MoveNoticeOf(domainconn.Change{From: n.From, To: n.To, At: n.At})
+			jobs = append(jobs, moveJob{u, domainChangeCollapse(n.Key), domainChangeMessage(move)})
+		}
+	}
+	sent, spent := 0, false
+	budget := func(context.Context) bool {
+		if sent >= movePaceAfter {
+			spent = true
+			return false
+		}
+		sent++
+		return true
+	}
+	for i, j := range jobs {
 		if ctx.Err() != nil {
 			return
 		}
-		if sent >= movePaceAfter {
-			rest := others[i:]
-			p.sendSoon(func(ctx context.Context) {
-				paced := func(ctx context.Context) bool { return p.pause(ctx, movePaceEvery) }
-				for _, u := range rest {
-					for _, n := range moves {
-						if _, _, _ = p.deliverEach(ctx, u, nil, pushKindDomainChanged, domainChangeCollapse(n.Key), domainChangeMessage(n), paced); ctx.Err() != nil {
-							return
-						}
-					}
+		answered, _, _ := p.deliverEach(ctx, j.user, nil, pushKindDomainChanged, j.collapse, j.message, budget)
+		if !spent {
+			continue
+		}
+		// The budget ended inside this account: its devices already
+		// answered about are skipped, and the rest of it goes first.
+		rest := jobs[i:]
+		p.sendSoon(func(ctx context.Context) {
+			paced := func(ctx context.Context) bool { return p.pause(ctx, movePaceEvery) }
+			skip := answered
+			for _, j := range rest {
+				if p.deliverEach(ctx, j.user, skip, pushKindDomainChanged, j.collapse, j.message, paced); ctx.Err() != nil {
+					return
 				}
-			})
-			return
-		}
-		for _, n := range moves {
-			_, _, sends := p.deliverEach(ctx, u, nil, pushKindDomainChanged, domainChangeCollapse(n.Key), domainChangeMessage(n), nil)
-			sent += sends
-		}
+				skip = nil
+			}
+		})
+		return
 	}
 }
 

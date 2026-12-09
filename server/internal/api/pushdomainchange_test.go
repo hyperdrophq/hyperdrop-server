@@ -176,13 +176,16 @@ func TestAMoveToManyDevicesIsPaced(t *testing.T) {
 	notices = []domainconn.ChangeNotice{aChange("new.example")}
 	inPass := r.pass()
 	const users = extra + 1 // and alice
-	if got, want := len(inPass), 2+movePaceAfter; got != want {
-		t.Fatalf("the pass itself sent %d, want the two admins and the first %d", got, want)
+	if got := len(inPass); got != movePaceAfter {
+		t.Fatalf("the pass itself sent %d, want %d, the two admins' among them", got, movePaceAfter)
+	}
+	if admins, _ := adminPushes(r, inPass); len(admins) != 2 {
+		t.Fatalf("%d admin devices were told inside the pass, want both first", len(admins))
 	}
 	close(release)
 	r.hd.push.settle()
 	rest := r.relay.take()
-	if got, want := len(rest), users-movePaceAfter; got != want || pauses != want {
+	if got, want := len(rest), 2+users-movePaceAfter; got != want || pauses != want {
 		t.Fatalf("paced %d messages with %d pauses, want %d of each", got, pauses, want)
 	}
 	for i, n := range sentAtPause {
@@ -325,5 +328,73 @@ func TestADomainChangeToALongNameHasACollapseIDTheRelayTakes(t *testing.T) {
 	}
 	if other := domainChangeCollapse(aChange(long + "x").Key); other == id {
 		t.Fatal("two changes share a collapse id")
+	}
+}
+
+// Admins' messages count against the same budget as everyone else's: a
+// server with many admin devices and many others never hands the relay more
+// than movePaceAfter messages before it paces, whichever account the budget
+// ends in, and no device is told twice or left out.
+func TestAdminsAndOthersShareOnePacingBudget(t *testing.T) {
+	const relayBurst = 60 // names.PushSendPerAddress's burst
+	for _, c := range []struct{ adminDevices, others int }{{45, 20}, {70, 5}, {3, 0}, {movePaceAfter, 1}} {
+		r := domainChangeRig(t)
+		register := func(user, tag string, i int) {
+			tok, err := r.hd.db.MintToken(user, "phone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.hd.db.SetPush(metadb.TokenHash(tok), metadb.PushRegistration{Relay: testRelay,
+				Handle: tag[:1] + strings.Repeat("0", 28) + strconv.Itoa(100+i), PublicKey: r.phone.PublicKey().Bytes(), Tag: tag + strconv.Itoa(i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The rig's two admins hold one device each; the rest are more
+		// devices of the second admin, so the budget can end inside one
+		// account.
+		for i := 2; i < c.adminDevices; i++ {
+			register("root2", "admin-", i)
+		}
+		for i := range c.others {
+			name := "user" + strconv.Itoa(i)
+			seedUser(t, r.hd.db, name)
+			register(name, "other-", i)
+		}
+		var notices []domainconn.ChangeNotice
+		r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return notices }
+		r.pass()
+		var mu sync.Mutex
+		pauses := 0
+		release := make(chan struct{})
+		r.hd.push.pause = func(context.Context, time.Duration) bool {
+			<-release
+			mu.Lock()
+			pauses++
+			mu.Unlock()
+			return true
+		}
+		notices = []domainconn.ChangeNotice{aChange("new.example")}
+		inPass := r.pass()
+		total := max(c.adminDevices, 2) + c.others + 1 // and alice
+		if got, want := len(inPass), min(total, movePaceAfter); got != want || got > relayBurst {
+			t.Fatalf("%+v: the pass sent %d before pacing, want %d", c, got, want)
+		}
+		close(release)
+		r.hd.push.settle()
+		rest := r.relay.take()
+		if got, want := len(rest), total-len(inPass); got != want || pauses != want {
+			t.Fatalf("%+v: paced %d messages with %d pauses, want %d of each", c, got, pauses, want)
+		}
+		seen := map[string]bool{}
+		for _, m := range append(inPass, rest...) {
+			tag := r.open(m).Tag
+			if seen[tag] {
+				t.Fatalf("%+v: %s was told twice", c, tag)
+			}
+			seen[tag] = true
+		}
+		if len(seen) != total {
+			t.Fatalf("%+v: %d devices were told, want %d", c, len(seen), total)
+		}
 	}
 }
