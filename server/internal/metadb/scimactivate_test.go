@@ -1040,6 +1040,144 @@ func TestAGroupDeletedWhileConnectingGoesAtActivation(t *testing.T) {
 	}
 }
 
+// pushedGroupID answers the HyperDrop group the pushed group sg names.
+func (f actFixture) pushedGroupID(t *testing.T, sg SCIMGroup) string {
+	t.Helper()
+	got, err := f.db.SCIMGroup(f.p.ID, sg.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got.GroupID
+}
+
+// Revoking the token releases the groups the login's directory pushed: in the
+// revoke's own write each becomes an ordinary group, its members kept, that
+// administrators edit by hand. Deactivating keeps them managed; another
+// login's pushed group and a group following one of the login's user groups
+// stay as they are. A later token's activation gives each pushed group a new
+// managed group, the released one keeping its name (the new one numbered when
+// the name is taken).
+func TestARevokeReleasesThePushedGroups(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	sales, _ := f.pushGroup(t, "Sales", ann.ID)
+	design, _ := f.pushGroup(t, "Design", ann.ID)
+	f.activate(t, 0)
+	salesID, designID := f.pushedGroupID(t, sales), f.pushedGroupID(t, design)
+
+	hand, err := f.db.CreateGroup("Hand", "boss", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.FollowUserGroup(hand.ID, f.p.ID, "T1/G1", "g"); err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, f.db, `INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES('other', 'okta', '', '', 0, 1)`)
+	theirs, err := f.db.CreateGroup("Theirs", "boss", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, f.db, `UPDATE groups SET provider_id = 'other', external_id = ? WHERE id = ?`, SCIMGroupPrefix+newSCIMID(), theirs.ID)
+
+	if err := f.db.RenameGroup(salesID, "Mine"); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("RenameGroup before the revoke = %v", err)
+	}
+	if err := f.db.DeactivateSCIM(f.p.ID, f.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{salesID, designID} {
+		if g := mustGroupRow(t, f.db, id); !IsSCIMGroup(g) {
+			t.Fatalf("a pushed group after the deactivation = %+v, want managed", g)
+		}
+	}
+	if err := f.db.RenameGroup(salesID, "Mine"); !errors.Is(err, ErrGroupManaged) {
+		t.Fatalf("RenameGroup after the deactivation = %v", err)
+	}
+
+	if err := f.db.RevokeSCIMToken(f.p.ID, f.now); err != nil {
+		t.Fatal(err)
+	}
+	for id, name := range map[string]string{salesID: "Sales", designID: "Design"} {
+		g := mustGroupRow(t, f.db, id)
+		if IsSCIMGroup(g) || g.ProviderID != "" || g.ExternalID != "" || g.ExternalLabel != "" || g.Name != name {
+			t.Fatalf("a pushed group after the revoke = %+v, want the ordinary group %s", g, name)
+		}
+		if got := f.members(t, id); !slices.Equal(got, []string{"ann"}) {
+			t.Fatalf("%s's members after the revoke = %q", name, got)
+		}
+	}
+	for _, sg := range []SCIMGroup{sales, design} {
+		if id := f.pushedGroupID(t, sg); id != "" {
+			t.Fatalf("the pushed group %s names the released group %s", sg.DisplayName, id)
+		}
+	}
+	if g := mustGroupRow(t, f.db, hand.ID); g.ProviderID != f.p.ID || g.ExternalID != "T1/G1" {
+		t.Fatalf("the group following a user group after the revoke = %+v", g)
+	}
+	if g := mustGroupRow(t, f.db, theirs.ID); !IsSCIMGroup(g) || g.ProviderID != "other" {
+		t.Fatalf("another login's pushed group after the revoke = %+v", g)
+	}
+
+	if err := f.db.RenameGroup(salesID, "Mine"); err != nil {
+		t.Fatalf("RenameGroup after the revoke = %v", err)
+	}
+	if err := f.db.AddGroupMember(salesID, "boss", "boss", f.now); err != nil {
+		t.Fatalf("AddGroupMember after the revoke = %v", err)
+	}
+
+	if err := f.db.SetSCIMToken(f.p.ID, "hash-2", f.now); err != nil {
+		t.Fatal(err)
+	}
+	a := f.activate(t, 0)
+	created := map[string]string{}
+	for _, c := range a.GroupChanges {
+		if c.Created {
+			created[c.Name] = c.GroupID
+		}
+	}
+	for name, sg := range map[string]SCIMGroup{"Sales": sales, "Design 2": design} {
+		id := created[name]
+		if id == "" || id != f.pushedGroupID(t, sg) || id == salesID || id == designID {
+			t.Fatalf("the activation's new groups = %+v, want %s following %s", a.GroupChanges, name, sg.DisplayName)
+		}
+		if g := mustGroupRow(t, f.db, id); !IsSCIMGroup(g) || !slices.Equal(f.members(t, id), []string{"ann"}) {
+			t.Fatalf("%s after the activation = %+v with %q, want managed with ann", name, g, f.members(t, id))
+		}
+	}
+	if g := mustGroupRow(t, f.db, salesID); IsSCIMGroup(g) || g.Name != "Mine" || !slices.Equal(f.members(t, salesID), []string{"ann", "boss"}) {
+		t.Fatalf("the released Sales after the activation = %+v with %q", g, f.members(t, salesID))
+	}
+	if g := mustGroupRow(t, f.db, designID); IsSCIMGroup(g) || g.Name != "Design" {
+		t.Fatalf("the released Design after the activation = %+v", g)
+	}
+}
+
+// Dropping the login's credentials ends its SCIM token as a revoke does, and
+// releases its pushed groups in the same write.
+func TestDroppingTheCredentialsReleasesThePushedGroups(t *testing.T) {
+	t.Parallel()
+	f := newActFixture(t)
+	f.member(t, "ann", "s-ann", "Ann")
+	f.push(t, "boss@acme.example", "s-admin", "Boss")
+	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
+	sales, _ := f.pushGroup(t, "Sales", ann.ID)
+	f.activate(t, 0)
+	id := f.pushedGroupID(t, sales)
+	if _, err := f.db.ClearProviderCredentials(f.p.ID, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if g := mustGroupRow(t, f.db, id); IsSCIMGroup(g) || g.ProviderID != "" || !slices.Equal(f.members(t, id), []string{"ann"}) {
+		t.Fatalf("the pushed group after dropping the credentials = %+v with %q", g, f.members(t, id))
+	}
+	if got := f.pushedGroupID(t, sales); got != "" {
+		t.Fatalf("the pushed group names the released group %s", got)
+	}
+}
+
 // Resolving as another person unbinds the old subject at this login alone:
 // the account's identity at another login and its sign-ins stay. An account
 // bound nowhere else is signed out as an unbind signs out.

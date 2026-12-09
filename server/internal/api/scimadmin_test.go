@@ -604,6 +604,79 @@ func TestDeactivatingAndRevoking(t *testing.T) {
 	}
 }
 
+// Revoking the token turns the groups the directory pushed into ordinary
+// groups, members kept, that an administrator edits; deactivating leaves
+// them managed. The revoke records what it recorded before, and nothing for
+// the groups.
+func TestARevokeReleasesThePushedGroups(t *testing.T) {
+	t.Parallel()
+	r := newRowFix(t, true)
+	x := &scimAdminFix{f: r.f, id: readySCIMLogin(t, r.f)}
+	x.mint(t)
+	x.push(t, "boss@acme.example", scimAdminSubject, "Boss")
+	ann := x.push(t, "ann@acme.example", "s-ann", "Ann")
+	x.member(t, "ann", "s-ann", "Ann")
+	pushed, _, err := x.f.db.SCIMCreateGroup(x.id, metadb.SCIMGroupInput{DisplayName: "Sales", Members: []string{ann.ID}},
+		time.Now(), metadb.AnySCIMToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.matched(t)
+	must(t, "activate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":true,"signOut":0}`)), 200)
+	if pushed, err = x.f.db.SCIMGroup(x.id, pushed.ID, false); err != nil || pushed.GroupID == "" {
+		t.Fatalf("the pushed group = %+v, %v", pushed, err)
+	}
+	gid := pushed.GroupID
+	managed := func() bool {
+		t.Helper()
+		rec := x.admin(t, "GET", "/api/groups/"+gid, "")
+		var out struct {
+			Follows map[string]any `json:"follows"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("the group = %d %s", rec.Code, rec.Body)
+		}
+		return out.Follows["managed"] == true
+	}
+	rename := func(name string) *httptest.ResponseRecorder {
+		return x.admin(t, "PATCH", "/api/groups/"+gid, `{"name":"`+name+`"}`)
+	}
+
+	wantRefusal(t, "a rename while active", rename("Mine"), http.StatusConflict, "not-allowed")
+	must(t, "deactivate", x.admin(t, "POST", directoryPath(x.id), withStepUpIn(t, `{"active":false}`)), 200)
+	if !managed() {
+		t.Fatal("the pushed group after the deactivation is not managed")
+	}
+	wantRefusal(t, "a rename while connecting", rename("Mine"), http.StatusConflict, "not-allowed")
+
+	r.next()
+	must(t, "revoke", x.admin(t, "DELETE", providerPath(x.id, "/scim-token"), withStepUpIn(t, "{}")), 200)
+	want := []scimEntry{
+		{auditlog.KindUser, metadb.DefaultAdminName, auditlog.ActSCIMTokenRevoked, providerLabel, nil},
+		{auditlog.KindUser, metadb.DefaultAdminName, auditlog.ActLoginSetting, providerLabel, field("directory", "connecting", "none")},
+	}
+	var got []scimEntry
+	for _, e := range r.entries() {
+		if auditlog.Group(e.Action) != auditlog.GroupSecurity {
+			got = append(got, scimEntry{e.ActorKind, e.Actor, e.Action, e.Target, anyTime(e.Detail)})
+		}
+	}
+	if !equalEntries(got, want) {
+		t.Fatalf("the revoke's entries:\n got %+v\nwant %+v", got, want)
+	}
+	if managed() {
+		t.Fatal("the pushed group after the revoke is still managed")
+	}
+	if g, err := x.f.db.Group(gid); err != nil || metadb.IsSCIMGroup(g) || g.ProviderID != "" || g.Members != 1 {
+		t.Fatalf("the released group = %+v, %v; want an ordinary group holding ann", g, err)
+	}
+	must(t, "a rename after the revoke", rename("Mine"), 200)
+	must(t, "a member added after the revoke", x.admin(t, "PUT", "/api/groups/"+gid+"/members/"+metadb.DefaultAdminName, ""), 204)
+	if g, err := x.f.db.Group(gid); err != nil || g.Name != "Mine" || g.Members != 2 {
+		t.Fatalf("the released group after the edits = %+v, %v", g, err)
+	}
+}
+
 // A person in conflict carries why, as stored: under the externalId match an
 // id that moved is "match"; under the userName match a name that moved is
 // "match" too, and a person made active again after more than 30 days

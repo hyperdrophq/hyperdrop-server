@@ -457,7 +457,8 @@ func signOutProviderOnly(tx *sql.Tx, id string) (int, error) {
 // tenants and enterprise id that record which workspace the bound
 // identities belong to, and signs out every provider-only account of the
 // provider (never an administrator), answering how many. It also removes
-// the login's SCIM token, and the login's directory goes to none at now
+// the login's SCIM token and releases the groups its directory pushed
+// (releaseSCIMGroupsTx), and the login's directory goes to none at now
 // (setDirectoryStateTx), so the sign-ins it leaves, an administrator's the
 // login made, end on a schedule again.
 func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int, err error) {
@@ -471,6 +472,9 @@ func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int,
 		if _, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
 			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
 			needs_redirect = NULL, enabled = 0, scim_token_hash = NULL, scim_token_at = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if err := releaseSCIMGroupsTx(tx, id); err != nil {
 			return err
 		}
 		return setDirectoryStateTx(tx, id, "", now)

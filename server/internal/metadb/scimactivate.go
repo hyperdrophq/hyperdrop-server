@@ -713,6 +713,19 @@ func dropOrphanSCIMGroupsTx(tx *sql.Tx, providerID string, now time.Time) ([]SCI
 	return out, nil
 }
 
+// releaseSCIMGroupsTx leaves every HyperDrop group that follows a pushed
+// group of the login (SCIMGroupPrefix) following nothing, its members kept,
+// so it is an ordinary group administrators change by hand, and every pushed
+// group of the login names no HyperDrop group. Runs inside tx.
+func releaseSCIMGroupsTx(tx *sql.Tx, providerID string) error {
+	if _, err := tx.Exec(`UPDATE groups SET `+unlinked+` WHERE provider_id = ?1 AND substr(external_id, 1, ?2) = ?3`,
+		providerID, len(SCIMGroupPrefix), SCIMGroupPrefix); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE scim_groups SET group_id = NULL WHERE provider_id = ?`, providerID)
+	return err
+}
+
 // scimRowsTx answers the user rows of the login the condition selects (the
 // row as s, its bound identity as i), by folded userName. Runs inside tx.
 func scimRowsTx(tx *sql.Tx, providerID, where string, args ...any) (out []SCIMUser, err error) {

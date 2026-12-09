@@ -175,11 +175,12 @@ func (h *handler) matchWaiting(p metadb.LoginProvider) error {
 // unknown login is 404, one holding no SCIM token 400 invalid; then the
 // step-up, and no unlock code. The token stops working at once and the
 // directory goes to none, the sign-ins the login made ending on a schedule
-// again; the pushed people and groups stay (metadb.RevokeSCIMToken) → 200
-// {"provider": <login>}. It signs nobody out, and it widens access: with no
-// directory to ask, a sign-in admits whoever the provider proves, so the
-// people the directory turned away sign in again while the provider still
-// lets them.
+// again; the pushed people stay, and the groups the directory pushed become
+// ordinary groups, members kept, that administrators change by hand
+// (metadb.RevokeSCIMToken) → 200 {"provider": <login>}. It signs nobody
+// out, and it widens access: with no directory to ask, a sign-in admits
+// whoever the provider proves, so the people the directory turned away sign
+// in again while the provider still lets them.
 func (h *handler) deleteSCIMToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req stepUpCreds

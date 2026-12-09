@@ -394,8 +394,9 @@ func (db *DB) SetSCIMToken(providerID, hash string, now time.Time) error {
 	})
 }
 
-// RevokeSCIMToken removes the login's SCIM token and takes its directory to
-// none at now (setDirectoryStateTx). The pushed rows stay. A login holding
+// RevokeSCIMToken removes the login's SCIM token, takes its directory to
+// none at now (setDirectoryStateTx) and releases the groups it pushed
+// (releaseSCIMGroupsTx), in one write. The pushed rows stay. A login holding
 // no token is ErrNoSCIMToken, an unknown one ErrNoSuchProvider.
 func (db *DB) RevokeSCIMToken(providerID string, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
@@ -412,6 +413,9 @@ func (db *DB) RevokeSCIMToken(providerID string, now time.Time) error {
 		}
 		if _, err := tx.Exec(`UPDATE login_providers SET scim_token_hash = NULL, scim_token_at = NULL WHERE id = ?`,
 			providerID); err != nil {
+			return err
+		}
+		if err := releaseSCIMGroupsTx(tx, providerID); err != nil {
 			return err
 		}
 		return setDirectoryStateTx(tx, providerID, "", now)

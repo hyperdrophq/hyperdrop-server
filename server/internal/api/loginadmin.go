@@ -756,10 +756,11 @@ func tenantsShaped(ids []string) bool {
 // pending ones and verified redirect address are dropped and the login is
 // turned off, keeping the workspaces its accounts belong to, and every
 // account that signs in with it alone (never an administrator) is signed
-// out → {"signedOut": n}. Its SCIM token is revoked with them and its
-// directory goes to none (metadb.ClearProviderCredentials). The audit log
-// records the discard, the token's revoke when the login held one, and the
-// directory's state going to none when it was another.
+// out → {"signedOut": n}. Its SCIM token is revoked with them, the groups
+// its directory pushed become ordinary groups, and its directory goes to
+// none (metadb.ClearProviderCredentials). The audit log records the
+// discard, the token's revoke when the login held one, and the directory's
+// state going to none when it was another.
 func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Request) {
 	var req stepUpCreds
 	if !decodeOptionalJSONBody(w, r, 64<<10, &req) {
