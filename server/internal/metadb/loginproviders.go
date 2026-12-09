@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"time"
 
+	"hyperdrop/core/loginnotice"
 	"hyperdrop/server/internal/volsecret"
 )
 
@@ -885,8 +886,10 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 // last good details. It replaces only the metadata fields (SSOURL,
 // Certificates, FetchedAt, FailedAt, FailingSince and Failure) from s;
 // every other setting, the MetadataURL and the attribute names stay as
-// stored, and the pending slot is not touched.
-func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID string, s SAMLSettings) error {
+// stored, and the pending slot is not touched. A non-nil change, the read
+// taking up other certificates or another sign-in address, is recorded in
+// the same transaction (recordLoginTrustChange).
+func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID string, s SAMLSettings, change *loginnotice.TrustChange) error {
 	return db.write(func(tx *sql.Tx) error {
 		var issuer string
 		var verified sql.NullInt64
@@ -920,8 +923,13 @@ func (db *DB) RefreshSAMLMetadata(id string, verifiedAt time.Time, entityID stri
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id)
-		return err
+		if _, err := tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id); err != nil {
+			return err
+		}
+		if change == nil {
+			return nil
+		}
+		return recordLoginTrustChange(tx, *change)
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"hyperdrop/core/loginnotice"
 	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/outbound"
@@ -496,7 +497,11 @@ const samlFailureMax = 240
 // built provider is forgotten (loginRegistry.forget) and one login-setting
 // entry is written by the server (field metadata, the certificates'
 // fingerprints and the sign-in address before and after), and it answers
-// true; the server's log says the same (metadataChangeLine). The same
+// true; the server's log says the same (metadataChangeLine). Such a read
+// also records a loginnotice.TrustChange in the same write, which every
+// administrator is told of (pushlogintrust.go) and an administrator's
+// settings carry for a week; only a difference this read takes up is one,
+// never what an administrator saved. The same
 // certificates in another order are no change: the stored list is kept as
 // it is. Any failure (no answer, a document HyperDrop cannot sign in with,
 // another entity id, a refused sign-in address) keeps the stored
@@ -549,7 +554,13 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 		}
 		read.FetchedAt, read.FailedAt, read.FailingSince, read.Failure = now.Unix(), 0, 0, ""
 	}
-	switch err := h.db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, p.Issuer, read); {
+	changed := failure == "" && (read.SSOURL != s.SSOURL || !slices.Equal(read.Certificates, s.Certificates))
+	var trust *loginnotice.TrustChange
+	if changed {
+		trust = &loginnotice.TrustChange{Login: p.ID, Certificates: !slices.Equal(read.Certificates, s.Certificates),
+			Digest: loginnotice.TrustDigest(fingerprintsOf(&read), read.SSOURL), At: now.UTC().Truncate(time.Second)}
+	}
+	switch err := h.db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, p.Issuer, read, trust); {
 	case errors.Is(err, metadb.ErrLoginExpired), errors.Is(err, metadb.ErrNoSuchProvider):
 		return false, nil
 	case err != nil:
@@ -561,7 +572,7 @@ func samlRefresh(h *handler, ctx context.Context, p metadb.LoginProvider, now ti
 		}
 		return false, nil
 	}
-	if read.SSOURL == s.SSOURL && slices.Equal(read.Certificates, s.Certificates) {
+	if !changed {
 		return false, nil
 	}
 	log.Print(metadataChangeLine(p.ID, s, &read))
@@ -634,11 +645,17 @@ func fingerprint(der []byte) string {
 // left out), then a space and the sign-in address, cut as a refusal quotes
 // a value (quotedIssuer).
 func metadataSummary(s *metadb.SAMLSettings) string {
+	return strings.Join(fingerprintsOf(s), ",") + " " + quotedIssuer(s.SSOURL)
+}
+
+// fingerprintsOf answers the fingerprints of the certificates s holds, in
+// its order, one that does not decode left out.
+func fingerprintsOf(s *metadb.SAMLSettings) []string {
 	fps := make([]string, 0, len(s.Certificates))
 	for _, c := range s.Certificates {
 		if der, err := base64.StdEncoding.DecodeString(c); err == nil {
 			fps = append(fps, fingerprint(der))
 		}
 	}
-	return strings.Join(fps, ",") + " " + quotedIssuer(s.SSOURL)
+	return fps
 }

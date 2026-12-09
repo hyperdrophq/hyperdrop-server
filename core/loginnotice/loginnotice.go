@@ -1,6 +1,8 @@
 // Package loginnotice decides when a server tells its administrators about a
 // company login and in what words: its directory checks failing for a day,
-// and the provider's app owing the server's new redirect address. It is
+// the provider's app owing the server's new redirect address, and a SAML
+// login's daily metadata read taking up other certificates or another
+// sign-in address (trust.go). It is
 // pure: no I/O, no clock, no platform. The server's push words each notice
 // from this package, so every client that shows the same condition says the
 // same thing about it. A login is always named by its label, never by its

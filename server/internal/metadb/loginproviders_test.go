@@ -842,20 +842,20 @@ func TestRefreshSAMLMetadata(t *testing.T) {
 		FetchedAt: 1795086400, FailedAt: 1795080000, FailingSince: 1795070000, Failure: "the address answered 503"}
 
 	before := rowState(t, db, p.ID)
-	if err := db.RefreshSAMLMetadata(p.ID, loginNow.Add(time.Second), samlEntity, read); !errors.Is(err, ErrLoginExpired) {
+	if err := db.RefreshSAMLMetadata(p.ID, loginNow.Add(time.Second), samlEntity, read, nil); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("another verified_at: err = %v, want ErrLoginExpired", err)
 	}
-	if err := db.RefreshSAMLMetadata(p.ID, loginNow, "https://other.example.test/saml", read); !errors.Is(err, ErrLoginExpired) {
+	if err := db.RefreshSAMLMetadata(p.ID, loginNow, "https://other.example.test/saml", read, nil); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("another entity id: err = %v, want ErrLoginExpired", err)
 	}
 	if after := rowState(t, db, p.ID); after != before {
 		t.Fatalf("a refused refresh wrote:\nbefore %s\nafter  %s", before, after)
 	}
-	if err := db.RefreshSAMLMetadata("nope", loginNow, samlEntity, read); !errors.Is(err, ErrNoSuchProvider) {
+	if err := db.RefreshSAMLMetadata("nope", loginNow, samlEntity, read, nil); !errors.Is(err, ErrNoSuchProvider) {
 		t.Fatalf("unknown id: err = %v, want ErrNoSuchProvider", err)
 	}
 
-	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read); err != nil {
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.LoginProvider(p.ID)
@@ -898,7 +898,7 @@ func TestRefreshSAMLMetadataKeepsTheLastGood(t *testing.T) {
 		read.Certificates = slices.Clone(good.Certificates)
 		read.FailedAt, read.FailingSince, read.Failure = 1795090000, 1795090000, "The metadata address did not answer."
 		c.edit(&read)
-		if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read); !errors.Is(err, ErrEmptyMetadataRead) {
+		if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read, nil); !errors.Is(err, ErrEmptyMetadataRead) {
 			t.Fatalf("%s: err = %v, want ErrEmptyMetadataRead", c.what, err)
 		}
 		if after := rowState(t, db, p.ID); after != before {
@@ -913,7 +913,7 @@ func TestAGoodReadClearsTheFailure(t *testing.T) {
 	p := adoptedSAML(t, db)
 	failing := *samlPending().Settings.SAML
 	failing.FailedAt, failing.FailingSince, failing.Failure = 1795090000, 1795080000, "The metadata address did not answer."
-	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, failing); err != nil {
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, failing, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.LoginProvider(p.ID)
@@ -922,7 +922,7 @@ func TestAGoodReadClearsTheFailure(t *testing.T) {
 	}
 	good := *samlPending().Settings.SAML
 	good.FetchedAt = 1795100000
-	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, good); err != nil {
+	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, good, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = db.LoginProvider(p.ID); err != nil {
@@ -941,7 +941,7 @@ func TestRefreshSAMLMetadataNeedsSAMLDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := rowState(t, db, p.ID)
-	err := db.RefreshSAMLMetadata(p.ID, loginNow, oidcPending().Issuer, SAMLSettings{SSOURL: "https://x.test/sso"})
+	err := db.RefreshSAMLMetadata(p.ID, loginNow, oidcPending().Issuer, SAMLSettings{SSOURL: "https://x.test/sso"}, nil)
 	if !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("refresh of an oidc login: err = %v, want ErrLoginExpired", err)
 	}
@@ -954,7 +954,7 @@ func TestRefreshSAMLMetadataNeedsSAMLDetails(t *testing.T) {
 	if _, err := db.ClearProviderCredentials(s.ID, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RefreshSAMLMetadata(s.ID, loginNow, samlEntity, SAMLSettings{SSOURL: "https://x.test/sso"}); !errors.Is(err, ErrLoginExpired) {
+	if err := db.RefreshSAMLMetadata(s.ID, loginNow, samlEntity, SAMLSettings{SSOURL: "https://x.test/sso"}, nil); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("refresh of a cleared login: err = %v, want ErrLoginExpired", err)
 	}
 }

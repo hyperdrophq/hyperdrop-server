@@ -1172,7 +1172,7 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	}
 	refreshed := *samlPending().Settings.SAML
 	refreshed.Certificates, refreshed.FetchedAt = []string{"Y2VydC10d28="}, 1795086400
-	if err := db.RefreshSAMLMetadata("p3", loginNow, samlEntity, refreshed); err != nil {
+	if err := db.RefreshSAMLMetadata("p3", loginNow, samlEntity, refreshed, nil); err != nil {
 		t.Fatal(err)
 	}
 	waiting := samlPending()

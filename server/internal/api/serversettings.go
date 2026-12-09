@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/core/loginnotice"
 	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -47,6 +48,11 @@ type serverSettingsOut struct {
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
+	// LoginTrustNotices is the last week's trust changes of the SAML logins
+	// (pushlogintrust.go), at most loginnotice.TrustChangesKept, oldest
+	// first, worded for an administrator; absent when there are none or they
+	// cannot be read.
+	LoginTrustNotices []loginnotice.TrustNotice `json:"loginTrustNotices,omitempty"`
 	// AuditLog is whether the audit log records (auditswitch.go); absent
 	// while it is off.
 	AuditLog bool `json:"auditLog,omitempty"`
@@ -116,6 +122,9 @@ func (h *handler) settings() (serverSettingsOut, error) {
 		for _, c := range changes {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
 		}
+	}
+	if notices, err := loginTrustNotices(h.db, time.Now()); err == nil {
+		out.LoginTrustNotices = notices
 	}
 	if err := h.auditSettings(&out); err != nil {
 		return serverSettingsOut{}, err

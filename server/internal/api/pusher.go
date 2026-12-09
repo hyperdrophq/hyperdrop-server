@@ -47,6 +47,7 @@ const (
 	pushStateDomainChange = "domainChange"   // the address-change keys pushed (pushdomainchange.go)
 	pushStateSignIn       = "signIn"         // an owner's announced phone sign-ins (pushsignin.go)
 	pushStateLogin        = "login"          // the company-login notice keys pushed (pushlogin.go)
+	pushStateLoginTrust   = "loginTrust"     // the company-login trust-change keys pushed (pushlogintrust.go)
 	pushStateAudit        = "audit"          // whether the audit log's stretch was told (pushaudit.go)
 	pushStateAuditRetain  = "auditRetention" // the key of the lowered retention told (pushaudit.go)
 )
@@ -300,9 +301,10 @@ func (p *pusher) pass(ctx context.Context) {
 	u := p.updatePass(ctx)
 	c := p.domainChangePass(ctx)
 	l := p.loginNoticePass(ctx)
+	t := p.loginTrustPass(ctx)
 	a := p.auditNoticePass(ctx)
 	k := p.auditRetentionPass(ctx)
-	p.settled(pushStateServer, d && u && c && l && a && k, &complete)
+	p.settled(pushStateServer, d && u && c && l && t && a && k, &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}
