@@ -65,6 +65,13 @@ type Manager struct {
 	// the manager's lock is held, so it sees commits in order and must not
 	// call back into the Manager.
 	Changed func(domain string)
+	// Leaving, when set, is asked before a commit that leaves a domain for
+	// another: after the new domain entered certificate management and
+	// before it is persisted, under the manager's lock. It records the
+	// domain being left as an old address; an error stops the commit and
+	// leaves the configured domain unchanged. It must not call back into the
+	// Manager. A first domain leaves nothing and does not ask.
+	Leaving func(from, to string) error
 	// Moved, when set, is told every commit whose domain differs from the
 	// current one, with the domain it leaves ("" when there was none), under
 	// the same lock and after Changed. It must not call back into the
@@ -295,8 +302,9 @@ func (m *Manager) Adopt(d string) error {
 	return nil
 }
 
-// commitLocked hands d to certificate management, persists it and makes it
-// the current domain, stopping at the first failure so an error leaves the
+// commitLocked hands d to certificate management, records the domain it
+// leaves as an old address, persists d and makes it the current domain,
+// stopping at the first failure so an error leaves the
 // configured domain unchanged. The caller holds m.mu.
 func (m *Manager) commitLocked(d string) error {
 	if m.Manage != nil {
@@ -304,10 +312,15 @@ func (m *Manager) commitLocked(d string) error {
 			return fmt.Errorf("certificate management for %s: %w", d, err)
 		}
 	}
+	from := m.current
+	if m.Leaving != nil && from != "" && from != d {
+		if err := m.Leaving(from, d); err != nil {
+			return fmt.Errorf("recording %s as an old address: %w", from, err)
+		}
+	}
 	if err := fsatomic.Write(m.Path, []byte(d+"\n")); err != nil {
 		return err
 	}
-	from := m.current
 	m.current = d
 	if m.Changed != nil {
 		m.Changed(d)

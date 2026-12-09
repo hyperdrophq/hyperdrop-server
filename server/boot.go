@@ -21,6 +21,7 @@ import (
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -583,6 +584,10 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	// changes it.
 	conf := &confAddress{path: bc.ConfFile}
 	dom.Changed = conf.Sync
+	forwards, err := forward.Load(filepath.Join(bc.DataDir, "forwards"))
+	if err != nil {
+		log.Fatalf("reading the old address: %v", err)
+	}
 	dom.Moved = func(from, to string) {
 		now := time.Now()
 		if err := db.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
@@ -613,6 +618,15 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	// management exists.
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
+	// The domain a commit leaves is listed as the old address before the
+	// domain file names the new one, and the list is settled once it does.
+	updater.Forwards = forwards
+	dom.Leaving = updater.Leaving
+	recordMove := dom.Moved
+	dom.Moved = func(from, to string) {
+		updater.Left(to)
+		recordMove(from, to)
+	}
 	updater.PrivateRecipes = bc.DDNSAllowPrivate
 	updater.ServerID = store.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
@@ -642,6 +656,9 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 		}
 	}
 
+	// A stop between the forwards write and the domain write leaves the
+	// current domain listed as an old address; settling unlists it.
+	updater.Left(dom.Current())
 	// The persisted domain wins over the conf's seed, so the conf may name an
 	// older address until now.
 	conf.Sync(dom.Current())

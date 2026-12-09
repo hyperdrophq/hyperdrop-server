@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/forward"
 )
 
 const (
@@ -54,7 +56,14 @@ type Updater struct {
 	// The admin role writes recipes and is not the network's operator, so
 	// without it a recipe dials public addresses alone.
 	PrivateRecipes bool
-	store          *Store
+	// Forwards is the old address this server keeps answering for; nil
+	// keeps none.
+	Forwards *forward.Store
+	// ForwardEnded is told each old address that stopped forwarding, so its
+	// certificate leaves management. It can run under the domain manager's
+	// lock and must not call back into the manager or the updater.
+	ForwardEnded func(domain string)
+	store        *Store
 	names          *Client
 	addr           func(context.Context) (string, bool)
 
