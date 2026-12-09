@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -174,6 +175,52 @@ func TestClassifiedRoutesResolveToTheirOrigin(t *testing.T) {
 			if appMis || fileMis {
 				t.Errorf("%s is meant to answer anywhere, but Misrouted said app=%v file=%v",
 					pattern, appMis, fileMis)
+			}
+		}
+	}
+}
+
+// On the server's old address no page and no payload is served: every route
+// pinned to an origin answers a GET there with the temporary redirect to
+// that origin of the CURRENT domain, on the old app host and on the old file
+// host alike, and sets no cookie. The walk is driven by the same table and
+// the same isPayloadPath and isPagePath the router uses, so a route added to
+// the mux and classified is covered here without a third list. The routes
+// that answer on any host answer in place, as they do everywhere, and so
+// does the whole /api surface.
+func TestNoPageOrPayloadIsServedOnTheOldAddress(t *testing.T) {
+	r := withOldAddress(t)
+	for pattern, class := range routeOrigins {
+		path := samplePath(pattern)
+		pinned := isPagePath(path) || isPayloadPath(path) || isAccessPath(path)
+		if pinned != (class != anyHost) {
+			t.Errorf("%s: the path helpers and routeOrigins disagree on whether it is pinned", pattern)
+		}
+		for _, host := range []string{oldApp, oldFile} {
+			rec := req(t, r.h, "GET", host, path)
+			switch class {
+			case onApp:
+				wantForward(t, "GET "+host+path, rec, "https://"+guardApp+path)
+			case onFile:
+				wantForward(t, "GET "+host+path, rec, "https://"+guardFile+path)
+			default:
+				if rec.Code == http.StatusTemporaryRedirect || rec.Code == http.StatusPermanentRedirect {
+					t.Errorf("GET %s%s = %d to %q: a route that answers on any host was forwarded",
+						host, path, rec.Code, rec.Header().Get("Location"))
+				}
+			}
+		}
+	}
+	for _, route := range registeredRoutes(t) {
+		if !strings.HasPrefix(route.Pattern, "/api/") {
+			continue
+		}
+		path := samplePath(route.Pattern)
+		for _, host := range []string{oldApp, oldFile} {
+			rec := req(t, r.h, route.Method, host, path)
+			if loc := rec.Header().Get("Location"); strings.Contains(loc, guardApp) {
+				t.Errorf("%s %s%s was forwarded to %q: the API answers in place on the old address",
+					route.Method, host, path, loc)
 			}
 		}
 	}

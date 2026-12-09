@@ -506,5 +506,5 @@ func (h *handler) routes() http.Handler {
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is. noSniff is outermost so every response carries
 	// it, the origin router's own redirect and refusal included.
-	return noSniff(hsts(h.origins, originRouter(h.origins, logResponses(recoverPanics(mux)))))
+	return noSniff(hsts(h.origins, originRouter(h.origins, h.forwardedHost, logResponses(recoverPanics(mux)))))
 }

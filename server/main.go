@@ -49,6 +49,7 @@ import (
 	"hyperdrop/server/internal/conffile"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/logfile"
@@ -607,13 +608,16 @@ func seedAdmin(db *metadb.DB, autoUpdate bool) error {
 
 // redirectToHTTPS is port 80's answer to everything but health, the
 // names-service probe and ACME. It is host-aware: a request already addressed
-// to the current domain or its file origin keeps that name (so an http://
-// link to a file lands on the file origin); anything else, a bare IP or a
-// domain the server does not hold, goes to the current domain's page
-// origin. fallback (the boot domain) stands in only while no domain is
-// current. Only those names are ever a redirect target, so it is not an open
-// redirect.
-func redirectToHTTPS(dom *domain.Manager, fallback string) http.Handler {
+// to the current domain or its file origin keeps that name with a 308 (so an
+// http:// link to a file lands on the file origin). Every other host gets a
+// 307 with Cache-Control: no-store, because a name that is not current today
+// can be current tomorrow and a remembered permanent redirect would then
+// loop: the old address goes to the current domain and its file origin to
+// the current file origin, and anything else, a bare IP or a domain the
+// server does not hold, to the current domain's page origin. fallback (the
+// boot domain) stands in only while no domain is current. Only those names
+// are ever a redirect target, so it is not an open redirect.
+func redirectToHTTPS(dom *domain.Manager, fwd *forward.Store, fallback string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
@@ -621,13 +625,22 @@ func redirectToHTTPS(dom *domain.Manager, fallback string) http.Handler {
 		}
 		host = strings.ToLower(strings.TrimSuffix(host, "."))
 		target := dom.Current()
+		status := http.StatusTemporaryRedirect
 		switch {
 		case target == "":
 			target = fallback
 		case dom.IsCurrent(host) || host == api.ShareHost(target):
 			target = host
+			status = http.StatusPermanentRedirect
+		default:
+			if app, ok := api.ForwardedHost(fwd, target, host); ok && !app {
+				target = api.ShareHost(target)
+			}
 		}
-		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		if status == http.StatusTemporaryRedirect {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), status)
 	})
 }
 

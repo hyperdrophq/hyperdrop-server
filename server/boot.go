@@ -1097,7 +1097,7 @@ func serveHTTPS(ctx context.Context, bc bootConfig, addr addressing, up upkeep, 
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
-	httpMux.Handle("/", redirectToHTTPS(dom, subject))
+	httpMux.Handle("/", redirectToHTTPS(dom, addr.forwards, subject))
 	// CertMagic keeps every pending challenge in one process-wide table read
 	// through the shared config, so the domain issuer's handler answers the
 	// IP issuer's challenges as well.
