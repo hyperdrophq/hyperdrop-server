@@ -71,8 +71,12 @@ type Manager struct {
 	// Manager. Loading the stored domain is not a commit.
 	Moved func(from, to string)
 
-	mu       sync.Mutex
-	current  string
+	mu      sync.Mutex
+	current string
+	// certMu guards certs alone. Certificate events arrive while a commit
+	// holds mu: Manage loads a stored certificate and reports it before it
+	// returns.
+	certMu   sync.Mutex
 	certs    map[string]CertState
 	nat      string
 	publicIP string
@@ -96,8 +100,8 @@ func (m *Manager) RecordCertEvent(event string, data map[string]any) {
 		return
 	}
 	now := time.Now().UTC()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
 	if m.certs == nil {
 		m.certs = map[string]CertState{}
 	}
@@ -148,8 +152,8 @@ func (m *Manager) CertStatus() map[string]CertState {
 	if m == nil {
 		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.certMu.Lock()
+	defer m.certMu.Unlock()
 	if len(m.certs) == 0 {
 		return nil
 	}
