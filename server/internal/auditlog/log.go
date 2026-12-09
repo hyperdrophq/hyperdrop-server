@@ -410,8 +410,8 @@ func entryBytes(e *Entry) int {
 		for a := range d.Actions {
 			n += 48 + len(a)
 		}
-		for _, id := range d.Shares {
-			n += 16 + len(id)
+		for id := range d.Shares {
+			n += 48 + len(id)
 		}
 	case Exported:
 		n += 128 + len(d.Format) + len(d.Share) + len(d.Action) + len(d.Kind)

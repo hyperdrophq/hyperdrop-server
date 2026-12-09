@@ -207,8 +207,8 @@ func namedReader(v shareView, name, via string) reader {
 // the same reader of the same share, file and action within
 // auditTransferWindow (auditTransfers); the reader is the account by name,
 // or a visitor by its visitor cookie, or by its address (an IPv6 address by
-// its /64) when it has none. A visitor's read past its address's hourly cap
-// is counted rather than written (capVisit). The owner, and the zero
+// its /64) when it has none. A visitor's read past the hourly caps is
+// counted rather than written (capVisit). The owner, and the zero
 // reader, write nothing.
 // With the log off it returns at once and touches nothing. It never waits
 // on the file.

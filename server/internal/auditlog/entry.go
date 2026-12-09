@@ -7,6 +7,7 @@
 package auditlog
 
 import (
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -24,8 +25,9 @@ const AgentMax = 200
 // GroupSyncedNamesMax is the most group names a GroupSynced detail keeps.
 const GroupSyncedNamesMax = 50
 
-// VisitsCountedSharesMax is the most share ids a VisitsCounted detail keeps.
-const VisitsCountedSharesMax = 20
+// VisitsCountedSharesMax is the most shares a VisitsCounted detail names;
+// the reads of the others are kept as Unlisted.
+const VisitsCountedSharesMax = 2_600
 
 // Who an entry names (Entry.ActorKind).
 const (
@@ -405,19 +407,20 @@ type Messaged struct {
 	N int `json:"n"`
 }
 
-// VisitsCounted is the visitors' reads one address made past its hourly
-// cap within one summary's span: how many, the first and the last, the
-// address or the IPv6 /64 they were counted under, how many of each action,
-// the ids of the first VisitsCountedSharesMax shares read, first read first,
-// and how many of the visits read a share the list leaves out.
+// VisitsCounted is the visitors' reads one address, or one IPv6 /48, made
+// past its hourly caps within one summary's span: how many, the first and
+// the last, the address, /64 or /48 they were counted under, how many of
+// each action, the reads of each share named (by id), how many reads were
+// of shares not named, and how many shares those were when known.
 type VisitsCounted struct {
-	Visits   int            `json:"visits"`
-	From     time.Time      `json:"from"`
-	To       time.Time      `json:"to"`
-	Address  string         `json:"address"`
-	Actions  map[string]int `json:"actions"`
-	Shares   []string       `json:"shares"`
-	Unlisted int            `json:"unlisted,omitempty"`
+	Visits         int            `json:"visits"`
+	From           time.Time      `json:"from"`
+	To             time.Time      `json:"to"`
+	Address        string         `json:"address"`
+	Actions        map[string]int `json:"actions"`
+	Shares         map[string]int `json:"shares"`
+	Unlisted       int            `json:"unlisted,omitempty"`
+	UnlistedShares int            `json:"unlistedShares,omitempty"`
 }
 
 // Exported is an export of the log: its format, the names of the filters
@@ -631,7 +634,21 @@ func detailKind(d Detail) (kind string, v Detail, ok bool) {
 		}
 	case VisitsCounted:
 		if len(x.Shares) > VisitsCountedSharesMax {
-			x.Shares = x.Shares[:VisitsCountedSharesMax]
+			ids := make([]string, 0, len(x.Shares))
+			for id := range x.Shares {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			kept := make(map[string]int, VisitsCountedSharesMax)
+			for i, id := range ids {
+				if i < VisitsCountedSharesMax {
+					kept[id] = x.Shares[id]
+				} else {
+					x.Unlisted += x.Shares[id]
+					x.UnlistedShares++
+				}
+			}
+			x.Shares = kept
 		}
 		return "visits-counted", x, true
 	case *VisitsCounted:

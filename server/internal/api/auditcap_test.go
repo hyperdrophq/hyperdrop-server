@@ -111,8 +111,8 @@ func TestTheVisitCapWritesSixHundredAnHourAndCountsTheRest(t *testing.T) {
 	if len(d.Actions) != 1 || d.Actions[auditlog.ActFileViewed] != 1000-auditVisitCap {
 		t.Errorf("the summary's actions %v", d.Actions)
 	}
-	if len(d.Shares) != 1 || d.Shares[0] != x.v.ID {
-		t.Errorf("the summary's shares %v, want [%s]", d.Shares, x.v.ID)
+	if len(d.Shares) != 1 || d.Shares[x.v.ID] != 1000-auditVisitCap {
+		t.Errorf("the summary's shares %v, want %s: %d", d.Shares, x.v.ID, 1000-auditVisitCap)
 	}
 	if e.Address != "192.0.2.1" || e.Agent != "Robot/1.0" || e.Via != auditlog.ViaLink || e.ShareID != x.v.ID || e.ShareName != x.v.Name || e.Visitor != "" || e.FileSlug != "" {
 		t.Errorf("the summary entry %+v", e)
@@ -120,6 +120,9 @@ func TestTheVisitCapWritesSixHundredAnHourAndCountsTheRest(t *testing.T) {
 	x.hd.writeVisitSummaries()
 	if got := x.taken(); len(got) != 0 {
 		t.Errorf("a pass with nothing counted wrote %+v", got)
+	}
+	if n, pairs := x.hd.auditVisitCap.sizes(); n != 0 || pairs != 2 {
+		t.Errorf("the tables hold %d /48s and %d pairs, want none and 2", n, pairs)
 	}
 
 	// Still within the hour, the address stays capped.
@@ -138,6 +141,12 @@ func TestTheVisitCapWritesSixHundredAnHourAndCountsTheRest(t *testing.T) {
 	x.visits("192.0.2.1:4", 2000, 2010)
 	if got := x.taken(); len(got) != 10 {
 		t.Errorf("visits an hour later wrote %d entries, want 10", len(got))
+	}
+	// A pass an hour after the last write leaves nothing in the tables.
+	x.clock.add(61 * time.Minute)
+	x.hd.writeVisitSummaries()
+	if n, pairs := x.hd.auditVisitCap.sizes(); n != 0 || pairs != 0 || x.hd.auditVisitCap.len() != 0 {
+		t.Errorf("an hour idle, the tables hold %d addresses, %d /48s, %d pairs", x.hd.auditVisitCap.len(), n, pairs)
 	}
 }
 
@@ -209,28 +218,115 @@ func TestTheVisitCapLeavesEveryOtherEntryAlone(t *testing.T) {
 	}
 }
 
-func TestTheVisitSummaryNamesTwentySharesAndCountsTheRest(t *testing.T) {
+// capShare is the nth share of the tests: a share id in the minted shape.
+func capShare(n int) shareView {
+	return shareView{Share: metadb.Share{ID: fmt.Sprintf("AbCdEfGh%08d", n), Name: "S" + strconv.Itoa(n)}}
+}
+
+func TestPastTheCapTheFirstReadOfEachShareIsWritten(t *testing.T) {
 	t.Parallel()
 	x := newCapFix(t)
 	x.visits("192.0.2.1:1", 0, auditVisitCap)
 	x.taken()
+	// Twenty decoy shares, then the share that matters: each first read is
+	// an entry of its own.
+	for s := range 20 {
+		x.visit("192.0.2.1:1", 1000+s, auditlog.ActShareOpened, capShare(s), linkVisitor)
+	}
+	x.visit("192.0.2.1:1", 2000, auditlog.ActFileDownloaded, capShare(99), linkVisitor)
+	got := x.taken()
+	if len(got) != 21 || got[20].ShareID != capShare(99).ID || got[20].Action != auditlog.ActFileDownloaded || got[20].FileSlug == "" {
+		t.Fatalf("21 first reads of shares past the cap wrote %d entries, the last %+v", len(got), got[len(got)-1])
+	}
+	// Repeats of a share already written are counted against it.
 	for s := range 25 {
-		v := shareView{Share: metadb.Share{ID: fmt.Sprintf("AbCdEfGhIjKl%04d", s), Name: "S" + strconv.Itoa(s)}}
-		for n := range 2 {
-			x.visit("192.0.2.1:1", 1000+s*10+n, auditlog.ActShareOpened, v, linkVisitor)
-		}
+		x.visit("192.0.2.1:1", 3000+s, auditlog.ActShareOpened, capShare(s%20), linkVisitor)
+	}
+	x.visit("192.0.2.1:1", 4000, auditlog.ActFileDownloaded, capShare(99), linkVisitor)
+	x.visit("192.0.2.1:1", 4001, auditlog.ActFileViewed, x.v, linkVisitor)
+	if got := x.taken(); len(got) != 0 {
+		t.Fatalf("repeats of shares already written wrote %+v", got)
+	}
+	x.hd.writeVisitSummaries()
+	got = x.taken()
+	if len(got) != 1 {
+		t.Fatalf("the summary pass wrote %+v", got)
+	}
+	d := counted(t, got[0])
+	if d.Visits != 27 || len(d.Shares) != 22 || d.Shares[capShare(0).ID] != 2 || d.Shares[capShare(19).ID] != 1 ||
+		d.Shares[capShare(99).ID] != 1 || d.Shares[x.v.ID] != 1 || d.Unlisted != 0 {
+		t.Errorf("the summary %+v", d)
+	}
+	if got[0].ShareID != "" || got[0].ShareName != "" {
+		t.Errorf("a summary of many shares names %q (%q)", got[0].ShareID, got[0].ShareName)
+	}
+}
+
+func TestPastTheCapNewSharesAreWrittenUpToTheirBound(t *testing.T) {
+	t.Parallel()
+	x := newCapFix(t)
+	x.visits("192.0.2.1:1", 0, auditVisitCap)
+	x.taken()
+	for s := range auditVisitSharesCap {
+		x.visit("192.0.2.1:1", 1000+s, auditlog.ActShareOpened, capShare(s), linkVisitor)
+	}
+	if got := x.taken(); len(got) != auditVisitSharesCap {
+		t.Fatalf("%d new shares past the cap wrote %d entries", auditVisitSharesCap, len(got))
+	}
+	// Past both, a new share is counted as unlisted, its repeats too, and a
+	// share already written is still counted against itself.
+	x.visit("192.0.2.1:1", 9000, auditlog.ActShareOpened, capShare(50_000), linkVisitor)
+	x.visit("192.0.2.1:1", 9001, auditlog.ActFileViewed, capShare(50_000), linkVisitor)
+	x.visit("192.0.2.1:1", 9002, auditlog.ActShareOpened, capShare(50_001), linkVisitor)
+	x.visit("192.0.2.1:1", 9003, auditlog.ActFileViewed, capShare(7), linkVisitor)
+	if got := x.taken(); len(got) != 0 {
+		t.Fatalf("reads past both bounds wrote %+v", got)
 	}
 	x.hd.writeVisitSummaries()
 	got := x.taken()
 	if len(got) != 1 {
 		t.Fatalf("the summary pass wrote %+v", got)
 	}
-	d := counted(t, got[0])
-	if d.Visits != 50 || len(d.Shares) != auditlog.VisitsCountedSharesMax || d.Unlisted != 10 || d.Shares[0] != "AbCdEfGhIjKl0000" {
-		t.Errorf("the summary %+v, want 50 visits, %d shares and 10 unlisted", d, auditlog.VisitsCountedSharesMax)
+	if d := counted(t, got[0]); d.Visits != 4 || d.Unlisted != 3 || d.UnlistedShares != 2 || len(d.Shares) != 1 || d.Shares[capShare(7).ID] != 1 {
+		t.Errorf("the summary %+v", d)
 	}
-	if got[0].ShareID != "" || got[0].ShareName != "" {
-		t.Errorf("a summary of many shares names %q (%q)", got[0].ShareID, got[0].ShareName)
+}
+
+func TestTheVisitCapCountsAnIPv6Slash48(t *testing.T) {
+	t.Parallel()
+	x := newCapFix(t)
+	written := 0
+	for i := range 20_000 {
+		addr := fmt.Sprintf("[2001:db8:7:%x::1]:1", i)
+		x.visit(addr, i, auditlog.ActFileViewed, capShare(i%30), linkVisitor)
+		written += len(x.taken())
+	}
+	if written != auditVisitNetCap {
+		t.Fatalf("20,000 /64s of one /48 wrote %d entries, want %d", written, auditVisitNetCap)
+	}
+	if n := x.hd.auditVisitCap.len(); n != auditVisitCapAddresses {
+		t.Errorf("the address table holds %d, want %d", n, auditVisitCapAddresses)
+	}
+	x.hd.writeVisitSummaries()
+	got := x.taken()
+	if len(got) != 1 {
+		t.Fatalf("the summary pass wrote %d entries, want 1", len(got))
+	}
+	d := counted(t, got[0])
+	if d.Visits != 20_000-auditVisitNetCap || d.Address != "2001:db8:7::/48" || len(d.Shares) != auditVisitNetShares || d.Unlisted == 0 {
+		t.Errorf("the summary %+v", d)
+	}
+	// Another /48 is unaffected, and an IPv4 address has no wider tier.
+	x.visit("[2001:db8:8::1]:1", 0, auditlog.ActFileViewed, x.v, linkVisitor)
+	x.visit("192.0.2.200:1", 0, auditlog.ActFileViewed, x.v, linkVisitor)
+	if got := x.taken(); len(got) != 2 {
+		t.Errorf("another /48 and an IPv4 address wrote %d entries, want 2", len(got))
+	}
+	// An hour on, the /48 writes again.
+	x.clock.add(61 * time.Minute)
+	x.visit("[2001:db8:7:1::1]:1", 30_000, auditlog.ActFileViewed, x.v, linkVisitor)
+	if got := x.taken(); len(got) != 1 {
+		t.Errorf("the /48 an hour on wrote %d entries, want 1", len(got))
 	}
 }
 
@@ -305,5 +401,58 @@ func TestTheVisitCountIsWrittenBeforeTheLogTurnsOffAndAtDrain(t *testing.T) {
 	x.visits("192.0.2.1:1", 3000, 3002)
 	if got := x.taken(); len(got) != 2 {
 		t.Errorf("visits after the drain wrote %d entries, want 2", len(got))
+	}
+}
+
+// A read that arrives once the counts are written for the log turning off
+// writes its own entry, so none is counted after its last summary.
+func TestAReadAsTheLogTurnsOffIsWrittenNotCounted(t *testing.T) {
+	t.Parallel()
+	x := newCapFix(t)
+	x.visits("192.0.2.1:1", 0, auditVisitCap+1)
+	x.taken()
+	var during []auditlog.Entry
+	read := false
+	x.hd.auditAppended = func(e auditlog.Entry) {
+		during = append(during, e)
+		if e.Action == auditlog.ActVisitsCounted && !read {
+			read = true
+			x.visit("192.0.2.1:2", 5000, auditlog.ActFileViewed, x.v, linkVisitor)
+		}
+	}
+	if err := x.hd.moveAuditLog(false, x.hd.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{})); err != nil {
+		t.Fatal(err)
+	}
+	if len(during) != 2 || during[0].Action != auditlog.ActVisitsCounted || during[1].Action != auditlog.ActFileViewed || during[1].FilePath != "f/5000.jpg" {
+		t.Fatalf("turning off with a read between the summary and the end handed the log %+v", during)
+	}
+	got := x.entries(t)
+	if got[len(got)-1].Action != auditlog.ActAuditOff {
+		t.Fatalf("the file ends %+v, want audit-off", got[len(got)-1])
+	}
+	found := false
+	for _, e := range got {
+		found = found || e.FilePath == "f/5000.jpg"
+	}
+	if !found {
+		t.Error("the read between the summary and the end is not in the file")
+	}
+}
+
+func TestTheServerRunsTheSummaryPass(t *testing.T) {
+	srv := NewServer(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{DataDir: t.TempDir()})
+	running := func() bool {
+		srv.h.visitSummaries.mu.Lock()
+		defer srv.h.visitSummaries.mu.Unlock()
+		return srv.h.visitSummaries.cancel != nil
+	}
+	if !running() {
+		t.Fatal("NewServer did not start the summary pass")
+	}
+	srv.Drain()
+	select {
+	case <-srv.h.visitSummaries.done:
+	default:
+		t.Error("the drain left the summary pass running")
 	}
 }

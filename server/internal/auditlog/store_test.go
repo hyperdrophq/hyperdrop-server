@@ -161,7 +161,7 @@ func TestEveryDetailReadsBack(t *testing.T) {
 		Gap{Dropped: 1, From: at, To: at.Add(time.Hour), Why: "w"},
 		Retention{Days: 90},
 		VisitsCounted{Visits: 400, From: at, To: at.Add(time.Minute), Address: "2001:db8:1:2::/64",
-			Actions: map[string]int{ActFileViewed: 399, ActShareOpened: 1}, Shares: []string{idQ3}, Unlisted: 3},
+			Actions: map[string]int{ActFileViewed: 399, ActShareOpened: 1}, Shares: map[string]int{idQ3: 397}, Unlisted: 3, UnlistedShares: 2},
 	}
 	batch := make([]Entry, len(details))
 	for i, d := range details {
@@ -212,20 +212,24 @@ func TestGroupSyncedKeepsFiftyNames(t *testing.T) {
 	}
 }
 
-func TestVisitsCountedKeepsTwentyShares(t *testing.T) {
+func TestVisitsCountedKeepsItsBoundOfShares(t *testing.T) {
 	s, _ := openTemp(t)
-	shares := make([]string, 30)
-	for i := range shares {
-		shares[i] = fmt.Sprintf("Rk3mK2pR9vAB%04d", i)
+	shares := map[string]int{}
+	for i := range VisitsCountedSharesMax + 10 {
+		shares[fmt.Sprintf("Rk3mK2pR9v%06d", i)] = 2
 	}
 	appendAll(t, s, []Entry{{ActorKind: KindVisitor, Action: ActVisitsCounted,
-		Detail: VisitsCounted{Visits: 30, Shares: shares, Unlisted: 2}}})
+		Detail: VisitsCounted{Visits: 2*(VisitsCountedSharesMax+10) + 1, Shares: shares, Unlisted: 1, UnlistedShares: 1}}})
 	got, _, err := s.Query(Filter{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := got[0].Detail.(VisitsCounted); len(v.Shares) != VisitsCountedSharesMax || v.Visits != 30 || v.Unlisted != 2 {
-		t.Errorf("kept %d shares, %d visits, %d unlisted", len(v.Shares), v.Visits, v.Unlisted)
+	v := got[0].Detail.(VisitsCounted)
+	if len(v.Shares) != VisitsCountedSharesMax || v.Unlisted != 21 || v.UnlistedShares != 11 {
+		t.Errorf("kept %d shares, %d unlisted reads of %d shares", len(v.Shares), v.Unlisted, v.UnlistedShares)
+	}
+	if _, ok := v.Shares["Rk3mK2pR9v000000"]; !ok {
+		t.Error("the bound kept other than the first ids")
 	}
 }
 
