@@ -683,7 +683,8 @@ func aNavigation(w http.ResponseWriter, r *http.Request) bool {
 // administrator's logins page with tested=<id>. For every other start the
 // login must take a sign-in now (provider-not-ready). A login whose kind
 // answers by HTTP-POST takes the result the ACS checked and kept for the
-// start (answerBook.take), none kept being login-expired, and is never
+// start (answerBook.take), none kept, or one checked against details the
+// login no longer uses (checkedAnswer.checkedUnder), being login-expired, and is never
 // handed the query; whatever the callback answers, nothing stays kept for
 // the cookie's start. Any other login's provider is handed the query
 // without the answer field of a kind that answers by HTTP-POST
