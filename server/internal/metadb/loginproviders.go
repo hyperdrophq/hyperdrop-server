@@ -42,6 +42,9 @@ var (
 	// RefreshSAMLMetadata with no sign-in address or no certificate: a
 	// failed read hands back the stored ones.
 	ErrEmptyMetadataRead = errors.New("metadb: a metadata read needs a sign-in address and a certificate")
+	// ErrLoginHasDetails is a SAML provider choice for a login that holds
+	// details in use or waiting: the choice is made before them.
+	ErrLoginHasDetails = errors.New("the company login holds details")
 )
 
 // providerKinds maps each provider kind to the issuer a new row of it starts
@@ -98,10 +101,16 @@ type ProviderSettings struct {
 	RequiredClaim string `json:"requiredClaim,omitempty"`
 	RequiredValue string `json:"requiredValue,omitempty"`
 	// SCIMMatch is the pushed attribute a SCIM row's subject is read from:
-	// SCIMMatchUserName, or "" for SCIMMatchExternalID. It is written only
+	// SCIMMatchUserName, or "" for SCIMMatchExternalID. It is written
 	// through the pending slot and adopted with it, so each adoption carries
-	// the match its details hold.
+	// the match its details hold, and, while the login holds no details, by
+	// its SAML provider choice (SetSAMLProvider).
 	SCIMMatch string `json:"scimMatch,omitempty"`
+	// SAMLProvider is the provider a saml login is set up with, as the
+	// administrator chose it (okta, entra, google or other); "" when none
+	// was chosen. It is written only by SetSAMLProvider, and the details
+	// saved or pasted after it carry it into the pending slot and back.
+	SAMLProvider string `json:"samlProvider,omitempty"`
 	// SAML is a saml login's identity provider: where its metadata is read
 	// and what it said. nil for every other kind, and for a saml login
 	// holding no details yet.
@@ -940,6 +949,34 @@ func settingsJSON(s ProviderSettings) (any, error) {
 	}
 	b, err := json.Marshal(s)
 	return string(b), err
+}
+
+// SetSAMLProvider records provider as the login id's SAML provider choice
+// with match as its SCIM match ("" for SCIMMatchExternalID), in one
+// transaction: it refuses ErrLoginHasDetails while the login holds details
+// in use or waiting, and ErrSCIMMatchFixed (matchKeptTx) for another match
+// than the login's while it holds a SCIM token. Every other setting stays.
+func (db *DB) SetSAMLProvider(id, provider, match string) error {
+	return db.write(func(tx *sql.Tx) error {
+		p, err := loadProvider(tx, id)
+		if err != nil {
+			return err
+		}
+		if p.HasCredentials || p.HasPending {
+			return ErrLoginHasDetails
+		}
+		s := p.Settings
+		s.SAMLProvider, s.SCIMMatch = provider, match
+		if err := matchKeptTx(tx, id, s); err != nil {
+			return err
+		}
+		settings, err := settingsJSON(s)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id)
+		return err
+	})
 }
 
 // SetNeedsRedirect records the redirect address the administrators were

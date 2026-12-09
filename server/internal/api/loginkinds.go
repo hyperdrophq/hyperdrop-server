@@ -79,6 +79,11 @@ type loginKind struct {
 	// spMetadata answers the metadata the server publishes for the login p
 	// to its provider; nil: the kind publishes none (404).
 	spMetadata func(h *handler, p metadb.LoginProvider) ([]byte, error)
+	// providers maps each provider a login of this kind is set up with, as
+	// the administrator chooses it (PATCH samlProvider), to the SCIM match
+	// that choice sets (metadb.ProviderSettings.SCIMMatch); nil: the kind
+	// takes no provider choice.
+	providers map[string]string
 	// refresh reads again what the login p's details were read from and
 	// stores what changed, answering whether anything did; nil: the kind
 	// has nothing to refresh.

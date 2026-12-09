@@ -54,6 +54,9 @@ const (
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
+	// samlChoiceFixed refuses a provider choice for a login that holds
+	// details in use or waiting (metadb.ErrLoginHasDetails).
+	samlChoiceFixed = "Discard the login's details before choosing another provider."
 	// samlPasteNoMatch refuses a paste naming a SCIM match: how pushed
 	// people are tied to sign-ins is the administrator's to set.
 	samlPasteNoMatch = "A paste takes no scimMatch: only an administrator sets how people are matched."
@@ -65,6 +68,12 @@ const (
 	// address the login client takes, quoting nothing of the metadata.
 	samlRefusedAddress = "This provider's metadata gives a sign-in address HyperDrop cannot use. It must be a full https address."
 )
+
+// samlProviders are the providers a SAML login is set up with, as the
+// administrator chooses one, each with the SCIM match it sets: Okta's SCIM
+// pushes the NameID (the Okta username) as the userName; the others tie
+// people by the externalId ("").
+var samlProviders = map[string]string{"okta": metadb.SCIMMatchUserName, "entra": "", "google": "", "other": ""}
 
 // samlAppSteps is the text an administrator sends whoever creates the
 // identity provider's app, with %[1]s the entity id, %[2]s the ACS, %[3]s
@@ -89,6 +98,7 @@ func samlKind() loginKind {
 		publish:     samlPublish,
 		spMetadata:  samlSPMetadata,
 		refresh:     samlRefresh,
+		providers:   samlProviders,
 		paste: &pasteSetup{request: samlSetupRequest, addresses: true, values: samlValues,
 			read: oidcPasteRead(samlPasted), spaced: true},
 	}
@@ -257,9 +267,10 @@ func samlPasted(h *handler, ctx context.Context, p metadb.LoginProvider, req cre
 // with (the parser's sentence naming what is wrong; on a paste
 // samlNoDocument or the sentence without its quote) are 400 invalid. The
 // details are the entity id as the issuer and the one tenant, the label, the
-// required attribute, the SCIM match and the provider's sign-in address and
-// certificates, with the metadata address and when it was read when it was
-// fetched. Nothing is stored.
+// required attribute, the SCIM match, the login's provider choice (which
+// only PATCH samlProvider sets, before any details) and the provider's
+// sign-in address and certificates, with the metadata address and when it
+// was read when it was fetched. Nothing is stored.
 func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest, pasted bool) (metadb.PendingCredentials, error) {
 	if _, _, err := h.setupAddresses(p.ID); err != nil {
 		return metadb.PendingCredentials{}, err
@@ -306,7 +317,7 @@ func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 	return metadb.PendingCredentials{Issuer: idp.EntityID, Label: req.Label,
 		Tenants: []metadb.LoginTenant{{ID: idp.EntityID, Label: req.Label}},
 		Settings: metadb.ProviderSettings{RequiredClaim: req.RequiredClaim, RequiredValue: req.RequiredValue,
-			SCIMMatch: match, SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
+			SCIMMatch: match, SAMLProvider: p.Settings.SAMLProvider, SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
 				Certificates: certs, EmailAttribute: req.EmailAttribute, NameAttribute: req.NameAttribute, FetchedAt: fetched}}}, nil
 }
 
@@ -411,10 +422,11 @@ func unixTime(s int64) *time.Time {
 	return &t
 }
 
-// samlDescribe adds a SAML login's own fields to out: its required
-// attribute value and identity provider, and what waits in the pending
-// slot pc (nil for nothing) with the same fields of its own.
+// samlDescribe adds a SAML login's own fields to out: its provider choice,
+// its required attribute value and identity provider, and what waits in the
+// pending slot pc (nil for nothing) with the same fields of its own.
 func samlDescribe(p metadb.LoginProvider, pc *metadb.PendingCredentials, out *providerOut) {
+	out.SAMLProvider = p.Settings.SAMLProvider
 	out.RequiredClaim, out.RequiredValue = p.Settings.RequiredClaim, p.Settings.RequiredValue
 	out.SAML = samlOutOf(p.Settings)
 	if pc == nil {

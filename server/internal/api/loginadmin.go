@@ -88,6 +88,9 @@ type providerOut struct {
 	// to sign-ins by (metadb.SCIMMatchExternalID or SCIMMatchUserName), on
 	// a login whose kind takes a SCIM directory alone.
 	SCIMMatch string `json:"scimMatch,omitempty"`
+	// SAMLProvider is the provider a SAML login is set up with, as the
+	// administrator chose it (loginKind.providers); absent when none was.
+	SAMLProvider string `json:"samlProvider,omitempty"`
 	// SessionLimit is how long its sign-ins last while it is limited
 	// (limited); absent otherwise.
 	SessionLimit *sessionLimitOut `json:"sessionLimit,omitempty"`
@@ -375,9 +378,14 @@ func directoryMatchRefusal(p metadb.LoginProvider, err error) error {
 
 // patchLoginProvider is PATCH /api/login-providers/{id} {"autoCreate",
 // "defaultQuotaBytes", "matchDone", "enabled", "redirectDone",
-// "defaultGroups", "directoryMatchDone", "currentPassword", "totp"}, any of
-// the first seven. In order: a quota below 0, "redirectDone" or
-// "directoryMatchDone" sent false or nothing to change is 400 invalid; an unknown login 404; "autoCreate": true while the login's
+// "defaultGroups", "directoryMatchDone", "samlProvider", "currentPassword",
+// "totp"}, any of the first eight. In order: a quota below 0, "redirectDone"
+// or "directoryMatchDone" sent false, a "samlProvider" no kind takes or
+// nothing to change is 400 invalid; an unknown login 404; "samlProvider" on
+// a login whose kind takes no provider choice is 400 invalid, on one that
+// holds details in use or waiting 409 conflict (samlChoiceFixed), and one
+// setting another SCIM match than the login's while it holds a SCIM token
+// 409 conflict (samlMatchFixed); "autoCreate": true while the login's
 // directory is pushed and active is 409 conflict, since the directory's
 // assignments are then the only way in; turning on a login that is off, or
 // auto-create on while it is off, on a locked server is provider-not-ready
@@ -402,7 +410,11 @@ func directoryMatchRefusal(p metadb.LoginProvider, err error) error {
 // of the login's SCIM directory, the one activating it waits for, before
 // any other change is written: a login with no directory is 400 invalid and
 // a directory that has sent nobody 409 conflict (directoryMatchRefusal). The
-// login's own "matchDone" never passes it. The answer is providerOut, with
+// login's own "matchDone" never passes it. "samlProvider" then stores the
+// provider choice with the SCIM match it sets (loginKind.providers), which
+// a paste link made afterwards fills the login with, keeping every other
+// setting (metadb.SetSAMLProvider, which judges the details and the token
+// again in its write). The answer is providerOut, with
 // "signedOut" (how many) when "enabled" was sent false, and "messaged" (how
 // many) and "notMessaged" (the subjects the link did not reach) when it was
 // sent true.
@@ -418,17 +430,24 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		RedirectDone       *bool `json:"redirectDone"`
 		// DefaultGroups are the group ids an account this login creates joins.
 		DefaultGroups *[]string `json:"defaultGroups"`
+		// SAMLProvider is the provider a SAML login is set up with
+		// (loginKind.providers).
+		SAMLProvider *string `json:"samlProvider"`
 		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
+	knownProvider := req.SAMLProvider == nil
+	if req.SAMLProvider != nil {
+		_, knownProvider = samlProviders[*req.SAMLProvider]
+	}
 	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil &&
-		req.RedirectDone == nil && req.DefaultGroups == nil && req.DirectoryMatchDone == nil) ||
+		req.RedirectDone == nil && req.DefaultGroups == nil && req.DirectoryMatchDone == nil && req.SAMLProvider == nil) ||
 		(req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) || (req.RedirectDone != nil && !*req.RedirectDone) ||
-		(req.DirectoryMatchDone != nil && !*req.DirectoryMatchDone) {
+		(req.DirectoryMatchDone != nil && !*req.DirectoryMatchDone) || !knownProvider {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
-			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true, "defaultGroups": ["<group id>", ...], "directoryMatchDone": true}`)
+			`expected any of {"autoCreate": bool, "defaultQuotaBytes": <bytes>, "matchDone": bool, "enabled": bool, "redirectDone": true, "defaultGroups": ["<group id>", ...], "directoryMatchDone": true, "samlProvider": "okta" | "entra" | "google" | "other"}`)
 		return
 	}
 	id := r.PathValue("id")
@@ -436,6 +455,19 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	var choiceMatch string
+	if req.SAMLProvider != nil {
+		k, _ := kindOf(p.Kind)
+		var ok bool
+		if choiceMatch, ok = k.providers[*req.SAMLProvider]; !ok {
+			writeRefusal(w, invalid(loginName(p)+" takes no provider choice."))
+			return
+		}
+		if err := samlChoiceRefusal(p, choiceMatch); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	if dir := h.directoryOf(p); req.AutoCreate != nil && *req.AutoCreate && dir.Kind == dirPush && dir.State == dirStateActive {
 		writeErrorCode(w, http.StatusConflict, "conflict",
@@ -499,6 +531,13 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		if h.auditOn() {
 			h.auditLoginSetting(r, p, "directoryMatchDone", strconv.FormatBool(p.SCIMMatchDone), "true")
 		}
+	}
+	if req.SAMLProvider != nil {
+		if err := h.db.SetSAMLProvider(id, *req.SAMLProvider, choiceMatch); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		h.auditLoginSetting(r, p, "samlProvider", p.Settings.SAMLProvider, *req.SAMLProvider)
 	}
 	if req.DefaultGroups != nil {
 		if err := h.db.SetProviderDefaultGroups(id, defaults); err != nil {
@@ -565,6 +604,20 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.writeProvider(w, http.StatusOK, id, extra)
+}
+
+// samlChoiceRefusal is the early answer to a provider choice setting the
+// SCIM match match on the login p: 409 conflict while p holds details in
+// use or waiting (samlChoiceFixed), or holds a SCIM token and match is
+// another than its own (samlMatchFixed); nil otherwise.
+func samlChoiceRefusal(p metadb.LoginProvider, match string) error {
+	switch {
+	case p.HasCredentials || p.HasPending:
+		return refuse(http.StatusConflict, "conflict", samlChoiceFixed)
+	case p.SCIMTokenAt != nil && metadb.SCIMMatchOf(metadb.ProviderSettings{SCIMMatch: match}) != metadb.SCIMMatchOf(p.Settings):
+		return refuse(http.StatusConflict, "conflict", samlMatchFixed)
+	}
+	return nil
 }
 
 // writeSignedOut answers how many accounts a write signed out, as

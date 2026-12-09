@@ -557,3 +557,159 @@ func TestASAMLPasteLink(t *testing.T) {
 	}
 	wantRefusal(t, "the spent link", s.f.req(t, "GET", "/api/web/login-setup/"+raw, "", ""), http.StatusGone, "login-expired")
 }
+
+// samlChoice is the part of a login's record the provider choice moves.
+type samlChoice struct {
+	SAMLProvider string `json:"samlProvider"`
+	SCIMMatch    string `json:"scimMatch"`
+}
+
+// chooseProvider sends the SAML provider choice body (a JSON value) for the
+// login id.
+func (s samlFixture) chooseProvider(t *testing.T, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return s.admin(t, "PATCH", providerPath(id, ""), `{"samlProvider":`+body+`}`)
+}
+
+func TestTheSAMLProviderChoiceSetsTheMatch(t *testing.T) {
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	var got samlChoice
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &got)
+	if got.SAMLProvider != "" {
+		t.Fatalf("a new login answers the choice %q, want none", got.SAMLProvider)
+	}
+	for _, c := range []struct{ choice, match, stored string }{
+		{"okta", "userName", metadb.SCIMMatchUserName}, {"entra", "externalId", ""}, {"google", "externalId", ""},
+		{"other", "externalId", ""}, {"okta", "userName", metadb.SCIMMatchUserName},
+	} {
+		rec := s.chooseProvider(t, id, `"`+c.choice+`"`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("choosing %s = %d %s", c.choice, rec.Code, rec.Body)
+		}
+		unmarshal(t, rec, &got)
+		if got != (samlChoice{c.choice, c.match}) {
+			t.Fatalf("after choosing %s the login answers %+v", c.choice, got)
+		}
+		if p := s.stored(t, id); p.Settings.SAMLProvider != c.choice || p.Settings.SCIMMatch != c.stored || p.Settings.SAML != nil {
+			t.Fatalf("after choosing %s the settings are %+v", c.choice, p.Settings)
+		}
+	}
+	for _, bad := range []string{`"azure"`, `""`, `"Okta"`, `null`} {
+		wantRefusal(t, "the choice "+bad, s.chooseProvider(t, id, bad), http.StatusBadRequest, "invalid")
+	}
+	if rec := s.chooseProvider(t, id, `5`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("the choice 5 = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if p := s.stored(t, id); p.Settings.SAMLProvider != "okta" {
+		t.Fatalf("a refused choice moved the stored one: %+v", p.Settings)
+	}
+
+	s.drop(t, id)
+	id = s.createKind(t, "okta")
+	wantRefusal(t, "a choice on an Okta login", s.chooseProvider(t, id, `"okta"`), http.StatusBadRequest, "invalid")
+	if p := s.stored(t, id); p.Settings != (metadb.ProviderSettings{}) {
+		t.Fatalf("a refused choice was stored: %+v", p.Settings)
+	}
+}
+
+func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing okta = %d %s", rec.Code, rec.Body)
+	}
+	raw := s.mintSetupLink(t, id)
+	if rec := pasteBody(t, s.f, raw, plainJSON(t, s.byDocument(map[string]any{"samlProvider": "entra"}), false)); rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "samlProvider") {
+		t.Fatalf("a paste naming a provider = %d %s, want the field refused", rec.Code, rec.Body)
+	}
+	if rec := pasteBody(t, s.f, raw, plainJSON(t, s.byDocument(nil), false)); rec.Code != http.StatusOK {
+		t.Fatalf("the paste = %d %s", rec.Code, rec.Body)
+	}
+	pc, err := s.f.db.PendingCredentials(id)
+	if err != nil || !pc.Pasted || pc.Settings.SCIMMatch != metadb.SCIMMatchUserName || pc.Settings.SAMLProvider != "okta" {
+		t.Fatalf("the pasted details = %+v %v, want Okta's choice and match", pc.Settings, err)
+	}
+	var got samlChoice
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &got)
+	if got != (samlChoice{"okta", "userName"}) {
+		t.Fatalf("with details waiting the login answers %+v", got)
+	}
+	rec := s.chooseProvider(t, id, `"entra"`)
+	wantRefusal(t, "another choice while details wait", rec, http.StatusConflict, "conflict")
+	if !strings.Contains(rec.Body.String(), "Discard the login's details before choosing another provider.") {
+		t.Fatalf("the refusal = %s", rec.Body)
+	}
+
+	body := withFields(s.byAddress(nil), map[string]any{"test": true, "currentPassword": testAdminPassword})
+	authURL, cookie := startedTest(t, s.f.req(t, "POST", providerPath(id, "/credentials"), s.session, jsonBody(t, body, false)))
+	landsOn(t, s.samlBack(t, id, authURL, cookie), "/app/admin/teams/logins?tested="+id)
+	p := s.stored(t, id)
+	if !p.HasCredentials || p.Settings.SAMLProvider != "okta" || p.Settings.SCIMMatch != metadb.SCIMMatchUserName {
+		t.Fatalf("after the test the login is %+v, want Okta's choice and match", p.Settings)
+	}
+	wantRefusal(t, "another choice once details are in use", s.chooseProvider(t, id, `"other"`), http.StatusConflict, "conflict")
+	if rec := s.admin(t, "DELETE", providerPath(id, "/credentials"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("discarding = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.chooseProvider(t, id, `"other"`); rec.Code != http.StatusOK {
+		t.Fatalf("another choice once discarded = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	if rec := s.admin(t, "POST", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("mint = %d %s", rec.Code, rec.Body)
+	}
+	rec := s.chooseProvider(t, id, `"okta"`)
+	wantRefusal(t, "Okta while a token ties people by externalId", rec, http.StatusConflict, "conflict")
+	if !strings.Contains(rec.Body.String(), "Revoke the SCIM token before changing how people are matched.") {
+		t.Fatalf("the refusal = %s", rec.Body)
+	}
+	if p := s.stored(t, id); p.Settings != (metadb.ProviderSettings{}) {
+		t.Fatalf("a refused choice was stored: %+v", p.Settings)
+	}
+	for _, same := range []string{"entra", "google", "other"} {
+		if rec := s.chooseProvider(t, id, `"`+same+`"`); rec.Code != http.StatusOK {
+			t.Fatalf("choosing %s, the same match = %d %s", same, rec.Code, rec.Body)
+		}
+	}
+	if rec := s.admin(t, "DELETE", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing okta once revoked = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.admin(t, "POST", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("mint again = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "a save naming externalId under Okta's token",
+		s.credentials(t, id, jsonBody(t, s.byDocument(map[string]any{"scimMatch": "externalId"}), true)), http.StatusConflict, "conflict")
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(nil), true)); rec.Code != http.StatusOK {
+		t.Fatalf("a save naming no match = %d %s", rec.Code, rec.Body)
+	}
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.Settings.SCIMMatch != metadb.SCIMMatchUserName ||
+		pc.Settings.SAMLProvider != "okta" {
+		t.Fatalf("the saved details = %+v %v, want Okta's choice and match", pc.Settings, err)
+	}
+}
+
+func TestTheSAMLProviderChoiceWritesItsEntry(t *testing.T) {
+	s := newSAMLFixture(t)
+	a := s.auditOnFor(t)
+	id := s.createKind(t, "saml")
+	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing okta = %d %s", rec.Code, rec.Body)
+	}
+	for _, e := range a.waitForCount(t, auditlog.ActLoginSetting, 1) {
+		if e.Action != auditlog.ActLoginSetting {
+			continue
+		}
+		if d, ok := e.Detail.(auditlog.FieldChanged); !ok || d != (auditlog.FieldChanged{Field: "samlProvider", New: "okta"}) {
+			t.Fatalf("the entry's detail = %#v", e.Detail)
+		}
+	}
+}

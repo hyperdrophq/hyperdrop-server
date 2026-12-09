@@ -171,3 +171,44 @@ func TestAnAdoptionKeepsTheMatchUnderAToken(t *testing.T) {
 		t.Fatalf("the adopted match = %q, want the externalId's", got.Settings.SCIMMatch)
 	}
 }
+
+func TestTheSAMLProviderChoiceIsMadeBeforeTheDetails(t *testing.T) {
+	db := openTest(t)
+	p, err := db.CreateLoginProvider("saml", 0, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSAMLProvider(p.ID, "okta", SCIMMatchUserName); err != nil {
+		t.Fatalf("choosing okta = %v", err)
+	}
+	got, err := db.LoginProvider(p.ID)
+	if err != nil || got.Settings != (ProviderSettings{SAMLProvider: "okta", SCIMMatch: SCIMMatchUserName}) {
+		t.Fatalf("after choosing okta the settings are %+v %v", got.Settings, err)
+	}
+
+	// Under a token the match stays; the choice may move with it.
+	setTokenUnchecked(t, db, p.ID)
+	before := rowState(t, db, p.ID)
+	if err := db.SetSAMLProvider(p.ID, "entra", ""); !errors.Is(err, ErrSCIMMatchFixed) {
+		t.Fatalf("another match under a token = %v, want ErrSCIMMatchFixed", err)
+	}
+	if after := rowState(t, db, p.ID); after != before {
+		t.Fatalf("a refused choice wrote:\nbefore %s\nafter  %s", before, after)
+	}
+	if err := db.SetSAMLProvider(p.ID, "other", SCIMMatchUserName); err != nil {
+		t.Fatalf("the same match under a token = %v", err)
+	}
+
+	// Details waiting, or in use, fix the choice.
+	if err := db.SavePendingCredentials(p.ID, samlPending()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSAMLProvider(p.ID, "okta", SCIMMatchUserName); !errors.Is(err, ErrLoginHasDetails) {
+		t.Fatalf("a choice with details waiting = %v, want ErrLoginHasDetails", err)
+	}
+	db2 := openTest(t)
+	r := adoptedSAML(t, db2)
+	if err := db2.SetSAMLProvider(r.ID, "okta", SCIMMatchUserName); !errors.Is(err, ErrLoginHasDetails) {
+		t.Fatalf("a choice with details in use = %v, want ErrLoginHasDetails", err)
+	}
+}
