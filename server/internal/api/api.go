@@ -250,6 +250,11 @@ type handler struct {
 	// auditVisitors bounds the visitor cookies one address is told apart by
 	// at one share (visitorCap); empty while the log is off.
 	auditVisitors visitorCap
+	// auditVisitCap caps the visitors' reads each address writes, and
+	// counts the rest (auditcap.go); empty while the log is off.
+	auditVisitCap visitCap
+	// visitSummaries is the loop that writes auditVisitCap's counts.
+	visitSummaries passLoop
 	// auditTickets holds the audit export tickets the web client trades
 	// its session for (auditapi.go), in memory only.
 	auditTickets auditTicketBook

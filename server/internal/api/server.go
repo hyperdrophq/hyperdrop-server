@@ -39,7 +39,8 @@ type Server struct {
 // polls) and makes later ones answer immediately. It also stops the pusher,
 // after any send in flight, the membership recheck, the daily sync, the
 // group pass and the setup refresh, ending their calls to a directory or a
-// provider, writes every visit still pending, so a shutdown loses none, and
+// provider, writes every visit still pending and every audit count of the
+// visits past the cap (auditcap.go), so a shutdown loses none, and
 // stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
@@ -52,6 +53,8 @@ func (s *Server) Drain() {
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
+	s.h.stopVisitSummaries()
+	s.h.drainVisitCap()
 	s.h.updates.Stop()
 	s.h.copies.stop(copyStopWait)
 }
@@ -180,13 +183,15 @@ type Deployment struct {
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
-// visit-flusher goroutine, the company logins' membership recheck
+// visit-flusher goroutine, the audit log's summary pass of the visits past
+// the cap (auditcap.go), the company logins' membership recheck
 // (rostercheck.go), daily sync (rostersync.go), group pass (grouppass.go)
 // and setup refresh (loginrefresh.go) and, with push on, the pusher, so it is the constructor for
 // a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
+	h.startVisitSummaries()
 	h.updates.Start()
 	h.startRechecks()
 	h.startSyncs()

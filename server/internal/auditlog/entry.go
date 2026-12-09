@@ -24,6 +24,9 @@ const AgentMax = 200
 // GroupSyncedNamesMax is the most group names a GroupSynced detail keeps.
 const GroupSyncedNamesMax = 50
 
+// VisitsCountedSharesMax is the most share ids a VisitsCounted detail keeps.
+const VisitsCountedSharesMax = 20
+
 // Who an entry names (Entry.ActorKind).
 const (
 	KindUser      = "user"      // an account, by name
@@ -187,6 +190,9 @@ const (
 	ActPasswordWrong  = "password-wrong"
 	ActInboxUpload    = "inbox-upload"
 	ActLiveRelayed    = "live-relayed"
+	// ActVisitsCounted is the visitors' reads one address made past its
+	// hourly cap, counted rather than written one by one (VisitsCounted).
+	ActVisitsCounted = "visits-counted"
 )
 
 // The action groups, as Filter.Group names them.
@@ -226,7 +232,7 @@ var groupActions = map[string][]string{
 	},
 	GroupAccess: {
 		ActShareOpened, ActFileViewed, ActFileDownloaded, ActZipDownloaded, ActPasswordPassed,
-		ActPasswordWrong, ActInboxUpload, ActLiveRelayed,
+		ActPasswordWrong, ActInboxUpload, ActLiveRelayed, ActVisitsCounted,
 	},
 }
 
@@ -399,6 +405,21 @@ type Messaged struct {
 	N int `json:"n"`
 }
 
+// VisitsCounted is the visitors' reads one address made past its hourly
+// cap within one summary's span: how many, the first and the last, the
+// address or the IPv6 /64 they were counted under, how many of each action,
+// the ids of the first VisitsCountedSharesMax shares read, first read first,
+// and how many of the visits read a share the list leaves out.
+type VisitsCounted struct {
+	Visits   int            `json:"visits"`
+	From     time.Time      `json:"from"`
+	To       time.Time      `json:"to"`
+	Address  string         `json:"address"`
+	Actions  map[string]int `json:"actions"`
+	Shares   []string       `json:"shares"`
+	Unlisted int            `json:"unlisted,omitempty"`
+}
+
 // Exported is an export of the log: its format, the names of the filters
 // it ran with, and of their values only those that hold no free text.
 type Exported struct {
@@ -475,6 +496,7 @@ func (Messaged) auditDetail()       {}
 func (Exported) auditDetail()       {}
 func (Gap) auditDetail()            {}
 func (Retention) auditDetail()      {}
+func (VisitsCounted) auditDetail()  {}
 func (Unknown) auditDetail()        {}
 
 // Unknown is a stored detail of a kind this build does not know, as a newer
@@ -507,6 +529,7 @@ var detailKinds = map[string]func() Detail{
 	"exported":        func() Detail { return &Exported{} },
 	"gap":             func() Detail { return &Gap{} },
 	"retention":       func() Detail { return &Retention{} },
+	"visits-counted":  func() Detail { return &VisitsCounted{} },
 }
 
 // detailKind answers d's stored kind and d as a value, a pointer to a struct
@@ -605,6 +628,15 @@ func detailKind(d Detail) (kind string, v Detail, ok bool) {
 	case *Retention:
 		if x != nil {
 			return "retention", *x, true
+		}
+	case VisitsCounted:
+		if len(x.Shares) > VisitsCountedSharesMax {
+			x.Shares = x.Shares[:VisitsCountedSharesMax]
+		}
+		return "visits-counted", x, true
+	case *VisitsCounted:
+		if x != nil {
+			return detailKind(*x)
 		}
 	}
 	return "", nil, false

@@ -121,6 +121,7 @@ var everyAction = map[string]string{
 	"ActPasswordWrong":  ActPasswordWrong,
 	"ActInboxUpload":    ActInboxUpload,
 	"ActLiveRelayed":    ActLiveRelayed,
+	"ActVisitsCounted":  ActVisitsCounted,
 }
 
 // declaredActions answers every constant entry.go declares whose name starts
@@ -188,7 +189,7 @@ func TestEveryActionHasAGroup(t *testing.T) {
 		}
 	}
 	slices.Sort(access)
-	want := []string{"file-downloaded", "file-viewed", "inbox-upload", "live-relayed", "password-passed", "password-wrong", "share-opened", "zip-downloaded"}
+	want := []string{"file-downloaded", "file-viewed", "inbox-upload", "live-relayed", "password-passed", "password-wrong", "share-opened", "visits-counted", "zip-downloaded"}
 	if !slices.Equal(access, want) {
 		t.Errorf("the access group is %v, want %v", access, want)
 	}

@@ -405,6 +405,14 @@ func entryBytes(e *Entry) int {
 		for _, name := range d.Names {
 			n += 16 + len(name)
 		}
+	case VisitsCounted:
+		n += 128 + len(d.Address)
+		for a := range d.Actions {
+			n += 48 + len(a)
+		}
+		for _, id := range d.Shares {
+			n += 16 + len(id)
+		}
 	case Exported:
 		n += 128 + len(d.Format) + len(d.Share) + len(d.Action) + len(d.Kind)
 		for _, name := range d.Filters {

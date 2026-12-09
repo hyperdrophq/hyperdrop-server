@@ -2,6 +2,7 @@ package auditlog
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,6 +160,8 @@ func TestEveryDetailReadsBack(t *testing.T) {
 		Exported{Format: "csv", Filters: []string{"actor", "kind", "from", "outside"}, Kind: "access", From: at},
 		Gap{Dropped: 1, From: at, To: at.Add(time.Hour), Why: "w"},
 		Retention{Days: 90},
+		VisitsCounted{Visits: 400, From: at, To: at.Add(time.Minute), Address: "2001:db8:1:2::/64",
+			Actions: map[string]int{ActFileViewed: 399, ActShareOpened: 1}, Shares: []string{idQ3}, Unlisted: 3},
 	}
 	batch := make([]Entry, len(details))
 	for i, d := range details {
@@ -206,6 +209,23 @@ func TestGroupSyncedKeepsFiftyNames(t *testing.T) {
 	}
 	if got[0].At.IsZero() {
 		t.Error("an entry without a time was not stamped")
+	}
+}
+
+func TestVisitsCountedKeepsTwentyShares(t *testing.T) {
+	s, _ := openTemp(t)
+	shares := make([]string, 30)
+	for i := range shares {
+		shares[i] = fmt.Sprintf("Rk3mK2pR9vAB%04d", i)
+	}
+	appendAll(t, s, []Entry{{ActorKind: KindVisitor, Action: ActVisitsCounted,
+		Detail: VisitsCounted{Visits: 30, Shares: shares, Unlisted: 2}}})
+	got, _, err := s.Query(Filter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got[0].Detail.(VisitsCounted); len(v.Shares) != VisitsCountedSharesMax || v.Visits != 30 || v.Unlisted != 2 {
+		t.Errorf("kept %d shares, %d visits, %d unlisted", len(v.Shares), v.Visits, v.Unlisted)
 	}
 }
 

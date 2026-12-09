@@ -7,7 +7,8 @@
     "password-passed",
     "password-wrong",
     "inbox-upload",
-    "live-relayed"
+    "live-relayed",
+    "visits-counted"
   ],
   "cases": [
     {
@@ -2407,6 +2408,31 @@
     },
     {
       "action": "live-relayed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
       "actorKind": "directory",
       "outside": false
     },

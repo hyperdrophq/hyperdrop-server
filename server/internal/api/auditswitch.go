@@ -311,8 +311,9 @@ func (h *handler) setAuditLog(r *http.Request, on bool) error {
 // entry, as the operator's). On: the switch is stored, then the log writes e
 // as its first entry; a file that refuses it takes the switch back off. Off:
 // the switch is deleted, then the log writes what it holds and e as its last
-// entry; a failed final write leaves the log off all the same
-// (auditlog.Log.TurnOff), and the transfers it remembered are forgotten.
+// entry, the visits counted past the cap written before it; a failed final
+// write leaves the log off all the same (auditlog.Log.TurnOff), and the
+// transfers and visits it remembered are forgotten.
 func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 	if on {
 		if err := SetAuditLogSwitch(h.db, true, time.Now()); err != nil {
@@ -329,12 +330,14 @@ func (h *handler) moveAuditLog(on bool, e auditlog.Entry) error {
 	if err := SetAuditLogSwitch(h.db, false, time.Now()); err != nil {
 		return err
 	}
+	h.writeVisitSummaries()
 	if err := h.auditLog.TurnOff(e); err != nil {
 		log.Printf("audit log: turned off; its last entries were not written: %v", err)
 	}
 	h.auditTransfers.clear()
 	h.auditOnce.clear()
 	h.auditVisitors.clear()
+	h.auditVisitCap.clear()
 	return nil
 }
 
@@ -367,10 +370,12 @@ func (h *handler) rereadAuditLog() {
 		case on && !h.auditLog.On():
 			err = h.auditLog.TurnOn(h.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOn, auditWhat{}))
 		case !on && h.auditLog.On():
+			h.writeVisitSummaries()
 			err = h.auditLog.TurnOff(h.auditEntryBy(auditlog.KindOperator, auditlog.ActAuditOff, auditWhat{}))
 			h.auditTransfers.clear()
 			h.auditOnce.clear()
 			h.auditVisitors.clear()
+			h.auditVisitCap.clear()
 		}
 	}
 	if err != nil {

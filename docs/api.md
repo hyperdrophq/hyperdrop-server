@@ -2153,7 +2153,7 @@ directory, by the login's name and, for an entry a SCIM request writes, that req
 retention and exports), `directory` (a company login's directory moving its members), `share`
 (shares created, edited, deleted, shared and given) and `access` (`share-opened`,
 `file-viewed`, `file-downloaded`, `zip-downloaded`, `password-passed`, `password-wrong`,
-`inbox-upload`, `live-relayed`).
+`inbox-upload`, `live-relayed`, `visits-counted`).
 
 - **An owner reading their own share writes nothing**: the server cannot tell a person's
   download from their app's sync. A person the share is shared with is named by account; anyone
@@ -2164,6 +2164,16 @@ retention and exports), `directory` (a company login's directory moving its memb
   seconds is a retry or a player's next range. Thumbnails, posters, gallery tiles, link-preview
   images, the cards a link unfurler gets and health checks write nothing; an unfurler's fetch of
   a card's video is an entry like any other read.
+- **One address's visits are capped, and the rest counted**: a visitor's reads (`share-opened`,
+  `file-viewed`, `file-downloaded`, `zip-downloaded`, `live-relayed`) from one address, an IPv6
+  address by its /64, write at most 600 entries in a rolling hour. Past that each read is counted,
+  and once a minute the address writes one `visits-counted` entry: the address and browser string
+  of the first read counted, and in `detail` how many reads, the first and the last, the address
+  or /64, how many of each action, the ids of the first 20 shares read and how many reads were of
+  a share the list leaves out. An account's reads, a share password typed right or wrong, an inbox
+  upload and every other entry are never capped. The count is held in memory for at most 16,384
+  addresses (the one seen longest ago is dropped, its count written, and starts again at zero),
+  written before the log turns off and at shutdown, and a restart starts every address at zero.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
   `receive-full`. A right password for an account that is suspended, expired or has its sign-in off is
