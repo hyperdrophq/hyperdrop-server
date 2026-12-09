@@ -13,7 +13,8 @@ const (
 	// or made its own (pushshareadded.go). A device can mute it.
 	pushKindShareAdded = "shareAdded"
 	// pushKindDomainChanged is the server's address changing, told to every
-	// admin (pushdomainchange.go): never muted and never left to a computer.
+	// account (pushdomainchange.go), an admin in the alarm's words: never
+	// muted and never left to a computer.
 	pushKindDomainChanged = "domainChanged"
 	// pushKindLoginFailing is a company login whose directory has not
 	// answered for a day, and pushKindLoginAddress one whose provider's app

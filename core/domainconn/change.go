@@ -40,12 +40,15 @@ func ChangesShown(list []Change, now time.Time) []Change {
 	return out
 }
 
-// ChangeNotice is the words an administrator is told a change in.
+// ChangeNotice is the words an administrator is told a change in, with the
+// two addresses of the change: From is absent when the server had no domain.
 type ChangeNotice struct {
 	Key   string    `json:"key"`
 	Title string    `json:"title"`
 	Body  string    `json:"body"`
 	At    time.Time `json:"at"`
+	From  string    `json:"from,omitempty"`
+	To    string    `json:"to,omitempty"`
 }
 
 // NoticeOf words a change. Its Key is stable per change, so a client
@@ -60,5 +63,20 @@ func NoticeOf(c Change) ChangeNotice {
 		Title: "Your server's address changed",
 		Body:  body,
 		At:    c.At,
+		From:  c.From,
+		To:    c.To,
 	}
+}
+
+// MoveNoticeOf words a change for an account that is not an administrator:
+// where the server is now, and nothing about passwords, since it is not
+// theirs to judge who moved it. Its Key is NoticeOf's, so one change is one
+// notice whichever words a device was sent.
+func MoveNoticeOf(c Change) ChangeNotice {
+	n := NoticeOf(c)
+	n.Body = "This HyperDrop server now uses " + c.To + " as its address. HyperDrop on this device follows it."
+	if c.From != "" {
+		n.Body = "This HyperDrop server moved from " + c.From + " to " + c.To + ". HyperDrop on this device follows it."
+	}
+	return n
 }

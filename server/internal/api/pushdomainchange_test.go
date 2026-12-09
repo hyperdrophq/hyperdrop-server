@@ -1,13 +1,16 @@
 package api
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
 )
@@ -41,7 +44,20 @@ func tagsOf(r *pushRig, sent []pushrelay.Message) map[string]bool {
 	return out
 }
 
-func TestADomainChangeIsPushedToEveryAdminOnce(t *testing.T) {
+// adminPushes and userPushes split what a pass sent by whose device took
+// it: the rig's two admins hold entry-a and entry-b, alice holds entry-1.
+func adminPushes(r *pushRig, sent []pushrelay.Message) (admins, users []pushseal.Message) {
+	for _, m := range sent {
+		if msg := r.open(m); msg.Tag == "entry-a" || msg.Tag == "entry-b" {
+			admins = append(admins, msg)
+		} else {
+			users = append(users, msg)
+		}
+	}
+	return admins, users
+}
+
+func TestADomainChangeIsPushedToEveryAccountOnce(t *testing.T) {
 	r := domainChangeRig(t)
 	var notices []domainconn.ChangeNotice
 	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return notices }
@@ -49,19 +65,141 @@ func TestADomainChangeIsPushedToEveryAdminOnce(t *testing.T) {
 	n := aChange("new.example")
 	notices = []domainconn.ChangeNotice{n}
 	sent := r.pass()
-	if len(sent) != 2 {
-		t.Fatalf("sent %d, want one per admin device", len(sent))
+	if len(sent) != 3 {
+		t.Fatalf("sent %d, want one per device: two admins and the user", len(sent))
 	}
-	if tags := tagsOf(r, sent); !tags["entry-a"] || !tags["entry-b"] || tags["entry-1"] {
-		t.Fatalf("sent to %v, want both admins and not the user", tags)
+	if tags := tagsOf(r, sent); !tags["entry-a"] || !tags["entry-b"] || !tags["entry-1"] {
+		t.Fatalf("sent to %v, want both admins and the user", tags)
 	}
-	m := r.open(sent[0])
-	if m.Kind != "domainChanged" || m.Title != n.Title || m.Body != n.Body ||
-		m.Thread != "domain-changed" || sent[0].CollapseID != domainChangeCollapse(n.Key) {
-		t.Fatalf("message %+v collapse %q", m, sent[0].CollapseID)
+	admins, users := adminPushes(r, sent)
+	if len(admins) != 2 || len(users) != 1 {
+		t.Fatalf("admins were sent %d messages and the user %d: an admin is told once, in the alarm's words", len(admins), len(users))
+	}
+	for _, m := range admins {
+		if m.Kind != "domainChanged" || m.Title != n.Title || m.Body != n.Body || m.Thread != "domain-changed" ||
+			m.From != "old.example" || m.To != "new.example" {
+			t.Fatalf("admin message %+v", m)
+		}
+	}
+	move := domainconn.MoveNoticeOf(domainconn.Change{From: "old.example", To: "new.example", At: n.At})
+	if m := users[0]; m.Kind != "domainChanged" || m.Title != move.Title || m.Body != move.Body || m.Thread != "domain-changed" ||
+		m.From != "old.example" || m.To != "new.example" || strings.Contains(m.Body, "password") {
+		t.Fatalf("user message %+v, want the move's words and both addresses", m)
+	}
+	for _, m := range sent {
+		if m.CollapseID != domainChangeCollapse(n.Key) {
+			t.Fatalf("collapse %q", m.CollapseID)
+		}
 	}
 	if again := r.pass(); len(again) != 0 {
 		t.Fatal("a domain change was pushed twice")
+	}
+}
+
+// A suspended account is not evaluated at all, so it is told nothing; the
+// rest are.
+func TestASuspendedAccountIsNotToldOfAMove(t *testing.T) {
+	r := domainChangeRig(t)
+	var notices []domainconn.ChangeNotice
+	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return notices }
+	r.pass()
+	suspended := true
+	if _, err := r.hd.db.UpdateUser("alice", metadb.Settings{Disabled: &suspended}); err != nil {
+		t.Fatal(err)
+	}
+	notices = []domainconn.ChangeNotice{aChange("new.example")}
+	sent := r.pass()
+	if tags := tagsOf(r, sent); len(sent) != 2 || tags["entry-1"] {
+		t.Fatalf("sent %d to %v, want the two admins alone", len(sent), tags)
+	}
+}
+
+// A user's computer in use does not silence the move: the phone follows the
+// server whatever a computer is doing.
+func TestAMoveIsPushedWhileTheUsersComputerIsActive(t *testing.T) {
+	r := domainChangeRig(t)
+	var notices []domainconn.ChangeNotice
+	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return notices }
+	r.pass()
+	mac, err := r.hd.db.MintToken("alice", "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.hd.db.UserByToken(mac, metadb.ClientInfo{Version: "1.0.1", Platform: "macos"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := r.hd.db.SetConsoleActivity(metadb.TokenHash(mac), &now); err != nil {
+		t.Fatal(err)
+	}
+	notices = []domainconn.ChangeNotice{aChange("new.example")}
+	if tags := tagsOf(r, r.pass()); !tags["entry-1"] {
+		t.Fatalf("sent to %v, want the user told despite the active computer", tags)
+	}
+}
+
+// A server with many devices tells the first movePaceAfter inside the pass
+// and the rest one message at a time, a pause before each, so the relay's
+// limit of a burst and then one a second is never outrun.
+func TestAMoveToManyDevicesIsPaced(t *testing.T) {
+	r := domainChangeRig(t)
+	const extra = 60
+	for i := range extra {
+		name := "user" + strconv.Itoa(i)
+		tok := seedUser(t, r.hd.db, name)
+		// The handle is the tag's last character repeated, so each device
+		// needs a handle of its own.
+		if err := r.hd.db.SetPush(metadb.TokenHash(tok), metadb.PushRegistration{Relay: testRelay,
+			Handle: "h" + strings.Repeat("0", 28) + strconv.Itoa(100+i), PublicKey: r.phone.PublicKey().Bytes(), Tag: "paced-" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notices []domainconn.ChangeNotice
+	r.hd.push.domainChanges = func() []domainconn.ChangeNotice { return notices }
+	r.pass()
+	var mu sync.Mutex
+	pauses, sentAtPause := 0, []int{}
+	release := make(chan struct{})
+	r.hd.push.pause = func(_ context.Context, d time.Duration) bool {
+		<-release
+		mu.Lock()
+		defer mu.Unlock()
+		if d != movePaceEvery {
+			t.Errorf("paused %v, want %v", d, movePaceEvery)
+		}
+		pauses++
+		r.relay.mu.Lock()
+		sentAtPause = append(sentAtPause, len(r.relay.sent))
+		r.relay.mu.Unlock()
+		return true
+	}
+	notices = []domainconn.ChangeNotice{aChange("new.example")}
+	inPass := r.pass()
+	const users = extra + 1 // and alice
+	if got, want := len(inPass), 2+movePaceAfter; got != want {
+		t.Fatalf("the pass itself sent %d, want the two admins and the first %d", got, want)
+	}
+	close(release)
+	r.hd.push.settle()
+	rest := r.relay.take()
+	if got, want := len(rest), users-movePaceAfter; got != want || pauses != want {
+		t.Fatalf("paced %d messages with %d pauses, want %d of each", got, pauses, want)
+	}
+	for i, n := range sentAtPause {
+		if n != i {
+			t.Fatalf("pause %d came after %d paced sends: each message waits its own pause", i, n)
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range append(inPass, rest...) {
+		tag := r.open(m).Tag
+		if seen[tag] {
+			t.Fatalf("%s was told twice", tag)
+		}
+		seen[tag] = true
+	}
+	if len(seen) != 2+users {
+		t.Fatalf("%d devices were told, want %d", len(seen), 2+users)
 	}
 }
 
@@ -85,8 +223,8 @@ func TestADomainChangeIsPushedWhileTheAdminsComputerIsActive(t *testing.T) {
 		t.Fatal("the rig's computer is not in use")
 	}
 	notices = []domainconn.ChangeNotice{aChange("new.example")}
-	if sent := r.pass(); len(sent) != 2 {
-		t.Fatalf("sent %d, want both admins told despite the active computer", len(sent))
+	if admins, _ := adminPushes(r, r.pass()); len(admins) != 2 {
+		t.Fatalf("%d admin devices were told, want both despite the active computer", len(admins))
 	}
 }
 
@@ -126,11 +264,11 @@ func TestARecentDomainChangeIsPushedOnTheFirstPassAfterAnAbsence(t *testing.T) {
 	old := changeAt("old.example", time.Now().Add(-3*24*time.Hour))
 	p.domainChanges = func() []domainconn.ChangeNotice { return []domainconn.ChangeNotice{old, recent} }
 	sent := r.passOf(p)
-	if len(sent) != 2 {
-		t.Fatalf("sent %d, want the recent change once per admin device", len(sent))
+	if len(sent) != 3 {
+		t.Fatalf("sent %d, want the recent change once per device", len(sent))
 	}
 	for _, m := range sent {
-		if got := r.open(m); got.Body != recent.Body {
+		if got := r.open(m); got.To != "recent.example" {
 			t.Fatalf("pushed %q, want only the recent change", got.Body)
 		}
 	}
@@ -175,8 +313,8 @@ func TestADomainChangeToALongNameHasACollapseIDTheRelayTakes(t *testing.T) {
 	n := aChange(long)
 	notices = []domainconn.ChangeNotice{n}
 	sent := r.pass()
-	if len(sent) != 2 {
-		t.Fatalf("sent %d, want one per admin device", len(sent))
+	if len(sent) != 3 {
+		t.Fatalf("sent %d, want one per device", len(sent))
 	}
 	id := sent[0].CollapseID
 	if !relayCollapseID.MatchString(id) || sent[1].CollapseID != id {

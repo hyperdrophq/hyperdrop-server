@@ -50,6 +50,14 @@ type Message struct {
 	ApprovedBy string `json:"approvedBy,omitempty"`
 	Username   string `json:"username,omitempty"`
 	At         string `json:"at,omitempty"`
+
+	// A domainChanged message carries the address the server left (From,
+	// empty when it had none) and the one it serves now (To), so a phone can
+	// follow the move without reaching the old address; every other kind
+	// leaves them empty and carries neither key. They are a hint, never a
+	// proof: the phone checks To itself before it moves an entry.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
 }
 
 var suite = struct {
@@ -117,8 +125,9 @@ func Open(priv *ecdh.PrivateKey, ciphertext string) (Message, error) {
 }
 
 // fit marshals m, cutting the body and then the title until it fits. The
-// routing fields (kind, thread, tag, ref) and a sign-in's facts are never
-// cut: they are short and the phone needs them whole.
+// routing fields (kind, thread, tag, ref), a sign-in's facts and a domain
+// change's two addresses are never cut: they are short and the phone needs
+// them whole.
 func fit(m Message) ([]byte, error) {
 	for {
 		b, err := json.Marshal(m)
