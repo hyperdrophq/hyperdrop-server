@@ -185,7 +185,8 @@ type SCIMGroupChange struct {
 // whether it let Account's person in again (an inactive row turned active
 // whose bound account the login last recorded as no member), Groups the
 // HyperDrop groups it changed. While the directory is not active a push's
-// effect is zero, and a resolve's holds Unbound alone.
+// effect is zero, and a resolve's holds Unbound and the groups the unbound
+// account left (leaveSubjectGroupsTx).
 type SCIMEffect struct {
 	Made, Account, Unbound          string
 	Ended, Conflict, Left, Returned bool

@@ -276,10 +276,11 @@ func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
 // with a password of its own loses only the sign-ins the company login made
 // (sign_in_method 'provider'). When a token ends, every share the account
 // reaches through a grant has its grant generation bumped. A non-administrator holding the marker then
-// has no way to sign in until an administrator invites it. At each login
-// whose directory is active, the account leaves the HyperDrop groups of the
-// pushed groups its subject's row is a member of, in the same transaction
-// (keepSubjectGroupsTx), and with them the shares those groups are granted.
+// has no way to sign in until an administrator invites it. At each login,
+// whatever the state of its directory, the account leaves the HyperDrop
+// groups of the pushed groups its subject's row is a member of, in the same
+// transaction (leaveSubjectGroupsTx), and with them the shares those groups
+// are granted.
 func (db *DB) UnbindIdentity(username string, now time.Time) error {
 	_, err := db.UnbindIdentityGroups(username, now)
 	return err
@@ -332,7 +333,7 @@ func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (groups []SCIM
 		return nil, err
 	}
 	for _, b := range ids {
-		changes, err := keepSubjectGroupsTx(tx, b.providerID, b.subject, now)
+		changes, err := leaveSubjectGroupsTx(tx, b.providerID, b.subject, username, now)
 		if err != nil {
 			return nil, err
 		}
@@ -368,9 +369,9 @@ func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 // the marker, else the sign-ins a company login made, with a bump of the
 // grant generations it reaches); while another login still vouches for it,
 // its sign-ins stay, since a sign-in does not record which login made it.
-// While the login's directory is active, the account leaves the HyperDrop
-// groups of the pushed groups a row holding subject is a member of
-// (keepSubjectGroupsTx), whose changes it answers too. Runs inside tx.
+// Whatever the state of the login's directory, the account leaves the
+// HyperDrop groups of the pushed groups a row holding subject is a member of
+// (leaveSubjectGroupsTx), whose changes it answers too. Runs inside tx.
 func unbindSubjectTx(tx *sql.Tx, providerID, subject string, now time.Time) (string, []SCIMGroupChange, error) {
 	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
 	if err != nil {
@@ -379,7 +380,7 @@ func unbindSubjectTx(tx *sql.Tx, providerID, subject string, now time.Time) (str
 	if _, err := tx.Exec(`DELETE FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, subject); err != nil {
 		return "", nil, err
 	}
-	groups, err := keepSubjectGroupsTx(tx, providerID, subject, now)
+	groups, err := leaveSubjectGroupsTx(tx, providerID, subject, id.Username, now)
 	if err != nil {
 		return "", nil, err
 	}

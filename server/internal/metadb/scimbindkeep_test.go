@@ -69,35 +69,76 @@ func TestAConnectPutsTheAccountIntoThePushedGroups(t *testing.T) {
 	}
 }
 
+// While the directory is not active a connect adds the account to no
+// group, and a disconnect only takes the account out of the groups that
+// still follow their pushed groups (frozen by a deactivation): an unbound
+// account keeps no pushed group's access in any state. A group a revoke made
+// ordinary is the administrator's, and a disconnect leaves it alone.
 func TestABindWhileTheDirectoryIsNotActiveKeepsNoGroup(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct {
-		name   string
-		active bool
+		name           string
+		active         bool
+		revoke         bool
+		leavesTheGroup bool
 	}{
-		{"connecting", false},
-		{"connecting again after it was active", true},
+		{"connecting", false, false, false},
+		{"connecting again after it was active", true, false, true},
+		{"none after a revoke", true, true, false},
 	} {
 		s := newMemberPatchState(t, state.active, false, false)
 		f := s.f
+		var gid string
 		if state.active {
-			if err := f.db.SetDirectoryState(f.p.ID, DirectoryConnecting, f.now); err != nil {
+			gid = f.pushedGroupID(t, SCIMGroup{ID: s.sales})
+			if state.revoke {
+				if err := f.db.RevokeSCIMToken(f.p.ID, f.now); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := f.db.SetDirectoryState(f.p.ID, DirectoryConnecting, f.now); err != nil {
 				t.Fatal(err)
 			}
 		}
 		mustUser(t, f.db, "zed")
 		before := groupRows(t, f.db)
-		if err := f.db.UnbindIdentity("ann", f.now); err != nil {
+		groups, err := f.db.UnbindIdentityGroups("ann", f.now)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if after := groupRows(t, f.db); !reflect.DeepEqual(after, before) {
+		after := groupRows(t, f.db)
+		want := before
+		if state.leavesTheGroup {
+			if len(groups) != 1 || groups[0].GroupID != gid || groups[0].Name != "Sales" ||
+				!slices.Equal(groups[0].Removed, []string{"ann"}) || len(groups[0].Added) != 0 || groups[0].Created ||
+				groups[0].Deleted || groups[0].OldName != "" {
+				t.Errorf("%s: the disconnect's changes = %+v, want ann out of Sales", state.name, groups)
+			}
+			if slices.Contains(f.members(t, gid), "ann") {
+				t.Errorf("%s: after the disconnect Sales's HyperDrop group holds ann", state.name)
+			}
+			if views(t, f.db, s.share, "ann") {
+				t.Errorf("%s: after the disconnect ann views the share Sales is granted", state.name)
+			}
+			want = map[string][]string{}
+			for table, rows := range before {
+				want[table] = rows
+			}
+			want["group_members"] = after["group_members"]
+			if len(after["group_members"]) != len(before["group_members"])-1 {
+				t.Errorf("%s: the disconnect took %d memberships, want one", state.name,
+					len(before["group_members"])-len(after["group_members"]))
+			}
+		} else if groups != nil {
+			t.Errorf("%s: the disconnect's changes = %+v, want none", state.name, groups)
+		}
+		if !reflect.DeepEqual(after, want) {
 			t.Errorf("%s: a disconnect changed the groups:\n %v\n %v", state.name, before, after)
 		}
 		if err := f.db.BindIdentity(Identity{ProviderID: f.p.ID, Subject: "s-ann", Username: "zed"}, true, limitedIf(true), f.now); err != nil {
 			t.Fatal(err)
 		}
-		if after := groupRows(t, f.db); !reflect.DeepEqual(after, before) {
-			t.Errorf("%s: a connect changed the groups:\n %v\n %v", state.name, before, after)
+		if again := groupRows(t, f.db); !reflect.DeepEqual(again, after) {
+			t.Errorf("%s: a connect changed the groups:\n %v\n %v", state.name, after, again)
 		}
 	}
 }

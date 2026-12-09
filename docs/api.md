@@ -775,8 +775,9 @@ What the pushed rows decide on the rest of the API:
   is omitted on every other group (its absence means a group is not managed). Renaming or deleting
   it, adding or removing a member, `PATCH` `follows` (to another user group or `null`) and
   `POST /api/groups/{id}/sync` are `409 not-allowed` ("Managed by <login>; change it there."). It
-  stays managed while the directory is deactivated; revoking the token makes it an ordinary group
-  until a later token's activation takes it back.
+  stays managed while the directory is deactivated, its members frozen but for an account
+  disconnected from the login meanwhile, which leaves it; revoking the token makes it an ordinary
+  group until a later token's activation takes it back.
 - **A link waits for the directory.** While the login holds a SCIM token, `POST
   /api/users/{name}/identities` naming a person the directory has not pushed is
   `409 provider-not-ready` ("<login> has not sent this person to the server."); the link goes
@@ -888,9 +889,10 @@ entries of the groups it changed,
 then, as the administrator's, `login-setting` for `directory` and for `autoCreate`; deactivating,
 revoking and dropping the credentials write `login-setting` `directory` when its state changes, and
 passing the match step `login-setting` `directoryMatchDone`. A resolve writes `identity-linked` or `identity-unlinked`,
-and `account-provisioned` for an account it made. While the directory is `active`, connecting an
-account to a pushed person or disconnecting one writes the group entries of the pushed groups it
-changed as the caller's, and a sign-in that makes an account for a picked pushed person writes them
+and `account-provisioned` for an account it made. Connecting an account to a pushed person while
+the directory is `active`, or disconnecting one in any state (while it is not `active`, the account
+leaves the groups a deactivation froze and joins none), writes the group entries of the pushed
+groups it changed as the caller's, and a sign-in that makes an account for a picked pushed person writes them
 as the server's after its `account-provisioned`. While the directory is `active` the endpoint's own
 requests write, as the directory's with the provider's address, `account-provisioned`, `member-left`,
 `member-returned` (a person it signed out let in again under their account: reactivated, created

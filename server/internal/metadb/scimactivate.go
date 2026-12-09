@@ -302,21 +302,83 @@ func keepSCIMGroupsTx(tx *sql.Tx, providerID string, ids []string, now time.Time
 // answers the changes it made; while the directory is not active, or for a
 // login that is not stored, it changes nothing. Runs inside tx.
 func keepSubjectGroupsTx(tx *sql.Tx, providerID, subject string, now time.Time) ([]SCIMGroupChange, error) {
-	var state sql.NullString
-	err := tx.QueryRow(`SELECT directory_state FROM login_providers WHERE id = ?`, providerID).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && state.String != DirectoryActive) {
-		return nil, nil
-	}
-	if err != nil {
+	active, err := directoryActiveTx(tx, providerID)
+	if err != nil || !active {
 		return nil, err
 	}
-	ids, err := queryStrings(tx, `SELECT DISTINCT m.scim_group_id FROM scim_users s INDEXED BY scim_users_subject
-		JOIN scim_group_members m ON m.provider_id = s.provider_id AND m.scim_user_id = s.id
-		WHERE s.provider_id = ? AND s.subject = ? ORDER BY m.scim_group_id`, providerID, subject)
+	ids, err := subjectSCIMGroupsTx(tx, providerID, subject)
 	if err != nil {
 		return nil, err
 	}
 	return keepSCIMGroupsTx(tx, providerID, ids, now)
+}
+
+// leaveSubjectGroupsTx takes the account username, unbound from subject at
+// the login in this transaction, out of the HyperDrop groups of the pushed
+// groups a row holding subject is a member of, and answers the changes it
+// made. While the directory is active those groups are kept
+// (keepSubjectGroupsTx), which takes the account out; in any other state
+// each group that still follows its pushed group (one a deactivation froze)
+// loses the account and gains nobody, so an unbound account keeps no
+// pushed group's access whatever the directory's state. Runs inside tx.
+func leaveSubjectGroupsTx(tx *sql.Tx, providerID, subject, username string, now time.Time) ([]SCIMGroupChange, error) {
+	active, err := directoryActiveTx(tx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if active {
+		return keepSubjectGroupsTx(tx, providerID, subject, now)
+	}
+	ids, err := subjectSCIMGroupsTx(tx, providerID, subject)
+	if err != nil {
+		return nil, err
+	}
+	var out []SCIMGroupChange
+	for _, id := range ids {
+		sg, err := scimGroupTx(tx, providerID, id, false)
+		if err != nil {
+			return nil, err
+		}
+		g, found, err := scimHyperDropGroupTx(tx, providerID, sg)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		var member bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM group_members WHERE group_id = ? AND username = ?)`,
+			g.ID, username).Scan(&member); err != nil {
+			return nil, err
+		}
+		if !member {
+			continue
+		}
+		if err := removeMembers(tx, g, []string{username}, now); err != nil {
+			return nil, err
+		}
+		out = append(out, SCIMGroupChange{GroupID: g.ID, Name: g.Name, Removed: []string{username}})
+	}
+	return out, nil
+}
+
+// directoryActiveTx reports whether the directory of the login is active;
+// false for a login that is not stored. Runs inside tx.
+func directoryActiveTx(tx *sql.Tx, providerID string) (bool, error) {
+	var state sql.NullString
+	err := tx.QueryRow(`SELECT directory_state FROM login_providers WHERE id = ?`, providerID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && state.String == DirectoryActive, err
+}
+
+// subjectSCIMGroupsTx answers the pushed groups of the login that a row
+// holding subject is a member of, by id. Runs inside tx.
+func subjectSCIMGroupsTx(tx *sql.Tx, providerID, subject string) ([]string, error) {
+	return queryStrings(tx, `SELECT DISTINCT m.scim_group_id FROM scim_users s INDEXED BY scim_users_subject
+		JOIN scim_group_members m ON m.provider_id = s.provider_id AND m.scim_user_id = s.id
+		WHERE s.provider_id = ? AND s.subject = ? ORDER BY m.scim_group_id`, providerID, subject)
 }
 
 // scimGroupAccountsTx answers the accounts the HyperDrop group of the pushed
