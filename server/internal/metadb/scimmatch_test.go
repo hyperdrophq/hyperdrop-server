@@ -238,3 +238,49 @@ func TestTheSAMLProviderChoiceMovesTheMatchWhereverTheDetailsAre(t *testing.T) {
 		t.Fatalf("the details in use after the choice = %+v %v", live.Settings, err)
 	}
 }
+
+func TestAPendingWriteTakesTheChoiceAsItsTransactionReadsIt(t *testing.T) {
+	db := openTest(t)
+	p, err := db.CreateLoginProvider("saml", 0, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSAMLProvider(p.ID, "entra", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Details read while the login still said Okta, written after the
+	// choice moved to Entra: a paste and a save naming no match.
+	stale := samlPending()
+	stale.Settings.SAMLProvider, stale.Settings.SCIMMatch, stale.KeepMatch = "okta", SCIMMatchUserName, true
+	raw, err := db.MintSetupLink(p.ID, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StorePendingCredentials(raw, stale, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := db.PendingCredentials(p.ID)
+	if err != nil || pc.Settings.SAMLProvider != "entra" || pc.Settings.SCIMMatch != "" || pc.KeepMatch {
+		t.Fatalf("the paste stored %+v (keep %v) %v, want Entra's choice and match", pc.Settings, pc.KeepMatch, err)
+	}
+	if err := db.SetSAMLProvider(p.ID, "okta", SCIMMatchUserName); err != nil {
+		t.Fatal(err)
+	}
+	stale.Settings.SAMLProvider, stale.Settings.SCIMMatch = "entra", ""
+	if err := db.SavePendingCredentials(p.ID, stale); err != nil {
+		t.Fatal(err)
+	}
+	if pc, err := db.PendingCredentials(p.ID); err != nil || pc.Settings.SAMLProvider != "okta" || pc.Settings.SCIMMatch != SCIMMatchUserName {
+		t.Fatalf("the save stored %+v %v, want Okta's choice and match", pc.Settings, err)
+	}
+
+	// A save naming its match keeps it; the choice is still the stored one.
+	named := samlPending()
+	named.Settings.SAMLProvider, named.Settings.SCIMMatch = "other", ""
+	if err := db.SavePendingCredentials(p.ID, named); err != nil {
+		t.Fatal(err)
+	}
+	if pc, err := db.PendingCredentials(p.ID); err != nil || pc.Settings.SAMLProvider != "okta" || pc.Settings.SCIMMatch != "" {
+		t.Fatalf("the save naming externalId stored %+v %v", pc.Settings, err)
+	}
+}

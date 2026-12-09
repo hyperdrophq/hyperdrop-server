@@ -384,7 +384,9 @@ func directoryMatchRefusal(p metadb.LoginProvider, err error) error {
 // nothing to change is 400 invalid; an unknown login 404; "samlProvider" on
 // a login whose kind takes no provider choice is 400 invalid, and one
 // setting another SCIM match than the login's while it holds a SCIM token
-// 409 conflict (samlMatchFixed); "autoCreate": true while the login's
+// 409 conflict (samlMatchFixed); "samlProvider" on a login holding details,
+// in use or waiting, takes the step-up, after every refusal above and
+// below; "autoCreate": true while the login's
 // directory is pushed and active is 409 conflict, since the directory's
 // assignments are then the only way in; turning on a login that is off, or
 // auto-create on while it is off, on a locked server is provider-not-ready
@@ -413,7 +415,8 @@ func directoryMatchRefusal(p metadb.LoginProvider, err error) error {
 // provider choice with the SCIM match it sets (loginKind.providers) in the
 // details in use and those waiting alike, which a paste link made
 // afterwards fills the login with, keeping every other setting
-// (metadb.SetSAMLProvider, which judges the token again in its write). The answer is providerOut, with
+// (metadb.SetSAMLProvider, which judges the token again in its write); the
+// audit log records the choice and, when it moves, the match. The answer is providerOut, with
 // "signedOut" (how many) when "enabled" was sent false, and "messaged" (how
 // many) and "notMessaged" (the subjects the link did not reach) when it was
 // sent true.
@@ -442,7 +445,8 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 		_, knownProvider = samlProviders[*req.SAMLProvider]
 	}
 	if (req.AutoCreate == nil && req.DefaultQuotaBytes == nil && req.MatchDone == nil && req.Enabled == nil &&
-		req.RedirectDone == nil && req.DefaultGroups == nil && req.DirectoryMatchDone == nil && req.SAMLProvider == nil) ||
+		req.RedirectDone == nil && req.DefaultGroups == nil && req.DirectoryMatchDone == nil &&
+		req.SAMLProvider == nil) ||
 		(req.DefaultQuotaBytes != nil && *req.DefaultQuotaBytes < 0) || (req.RedirectDone != nil && !*req.RedirectDone) ||
 		(req.DirectoryMatchDone != nil && !*req.DirectoryMatchDone) || !knownProvider {
 		writeErrorCode(w, http.StatusBadRequest, "invalid",
@@ -518,7 +522,9 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if (req.Enabled != nil || req.RedirectDone != nil) && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	choiceStepUp := req.SAMLProvider != nil && (p.HasCredentials || p.HasPending)
+	if (req.Enabled != nil || req.RedirectDone != nil || choiceStepUp) &&
+		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)
@@ -537,6 +543,8 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.auditLoginSetting(r, p, "samlProvider", p.Settings.SAMLProvider, *req.SAMLProvider)
+		h.auditLoginSetting(r, p, "scimMatch", metadb.SCIMMatchOf(p.Settings),
+			metadb.SCIMMatchOf(metadb.ProviderSettings{SCIMMatch: choiceMatch}))
 	}
 	if req.DefaultGroups != nil {
 		if err := h.db.SetProviderDefaultGroups(id, defaults); err != nil {
@@ -605,11 +613,12 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	h.writeProvider(w, http.StatusOK, id, extra)
 }
 
-// samlChoiceRefusal is the early answer to a provider choice setting the
-// SCIM match match on the login p: 409 conflict while p holds a SCIM token
+// samlChoiceRefusal is the early answer to a provider choice that sets the
+// login p's SCIM match to match: 409 conflict while p holds a SCIM token
 // and match is another than its own (samlMatchFixed); nil otherwise.
 func samlChoiceRefusal(p metadb.LoginProvider, match string) error {
-	if p.SCIMTokenAt != nil && metadb.SCIMMatchOf(metadb.ProviderSettings{SCIMMatch: match}) != metadb.SCIMMatchOf(p.Settings) {
+	moves := metadb.SCIMMatchOf(metadb.ProviderSettings{SCIMMatch: match}) != metadb.SCIMMatchOf(p.Settings)
+	if p.SCIMTokenAt != nil && moves {
 		return refuse(http.StatusConflict, "conflict", samlMatchFixed)
 	}
 	return nil

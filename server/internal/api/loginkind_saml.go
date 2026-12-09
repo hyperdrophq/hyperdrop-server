@@ -265,9 +265,11 @@ func samlPasted(h *handler, ctx context.Context, p metadb.LoginProvider, req cre
 // samlNoDocument or the sentence without its quote) are 400 invalid. The
 // details are the entity id as the issuer and the one tenant, the label, the
 // required attribute, the SCIM match, the login's provider choice (which
-// only PATCH samlProvider sets) and the provider's
-// sign-in address and certificates, with the metadata address and when it
-// was read when it was fetched. Nothing is stored.
+// only PATCH samlProvider sets) and the provider's sign-in address and
+// certificates, with the metadata address and when it was read when it was
+// fetched. The store reads the choice again in its own transaction, and the
+// stored match too when the request names none (KeepMatch), so a choice
+// made while the metadata is read is kept. Nothing is stored.
 func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest, pasted bool) (metadb.PendingCredentials, error) {
 	if _, _, err := h.setupAddresses(p.ID); err != nil {
 		return metadb.PendingCredentials{}, err
@@ -311,10 +313,11 @@ func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req cr
 		return metadb.PendingCredentials{}, invalid(samlRefusedAddress)
 	}
 	certs := certificatesOf(idp)
-	return metadb.PendingCredentials{Issuer: idp.EntityID, Label: req.Label,
+	return metadb.PendingCredentials{Issuer: idp.EntityID, Label: req.Label, KeepMatch: req.SCIMMatch == nil,
 		Tenants: []metadb.LoginTenant{{ID: idp.EntityID, Label: req.Label}},
 		Settings: metadb.ProviderSettings{RequiredClaim: req.RequiredClaim, RequiredValue: req.RequiredValue,
-			SCIMMatch: match, SAMLProvider: p.Settings.SAMLProvider, SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
+			SCIMMatch: match, SAMLProvider: p.Settings.SAMLProvider,
+			SAML: &metadb.SAMLSettings{MetadataURL: req.MetadataURL, SSOURL: idp.SSOURL,
 				Certificates: certs, EmailAttribute: req.EmailAttribute, NameAttribute: req.NameAttribute, FetchedAt: fetched}}}, nil
 }
 

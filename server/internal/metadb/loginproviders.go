@@ -158,6 +158,10 @@ type PendingCredentials struct {
 	// (StorePendingCredentials) and clear on the administrator's own save
 	// (SavePendingCredentials); either store sets it, whatever it holds.
 	Pasted bool
+	// KeepMatch asks a store to take the login's stored SCIM match, read in
+	// its own transaction (pendingChoiceTx), in place of
+	// Settings.SCIMMatch. It is never stored: an opened slot answers false.
+	KeepMatch bool
 }
 
 // PendingWorkspace is what pending credentials were verified to be installed
@@ -654,22 +658,28 @@ func (db *DB) SetupLinkProvider(raw string, now time.Time) (p LoginProvider, err
 }
 
 // StorePendingCredentials seals the pasted values for the provider the link
-// opens, replacing any pending ones, marked Pasted, and spends the link. It
-// refuses ErrSCIMMatchFixed (matchKeptTx), spending nothing, for values
-// carrying another SCIM match than the live details while the login holds a
-// SCIM token.
+// opens, replacing any pending ones, marked Pasted, and spends the link,
+// with the login's provider choice and, under p.KeepMatch, its stored SCIM
+// match as its transaction reads them (pendingChoiceTx). It refuses
+// ErrSCIMMatchFixed (matchKeptTx), spending nothing, for values carrying
+// another SCIM match than the live details while the login holds a SCIM
+// token.
 func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time.Time) error {
 	p.Pasted = true
-	body, err := json.Marshal(p.json(now))
-	if err != nil {
-		return err
-	}
 	return db.write(func(tx *sql.Tx) error {
 		id, err := linkProviderID(tx, raw, now)
 		if err != nil {
 			return err
 		}
+		p := p
+		if err := db.pendingChoiceTx(tx, id, &p); err != nil {
+			return err
+		}
 		if err := matchKeptTx(tx, id, p.Settings); err != nil {
+			return err
+		}
+		body, err := json.Marshal(p.json(now))
+		if err != nil {
 			return err
 		}
 		sealed, err := sealLogin(db.loginKey, id, body)
@@ -680,6 +690,34 @@ func (db *DB) StorePendingCredentials(raw string, p PendingCredentials, now time
 			setup_link_hash = NULL, setup_link_expires_at = NULL WHERE id = ?`, sealed, id)
 		return err
 	})
+}
+
+// pendingChoiceTx fills p, inside tx, with what the login id holds at the
+// moment of a pending write: its SAML provider choice ("" for a login
+// without one, as every other kind is), and, when p.KeepMatch, its stored
+// SCIM match, the waiting details' when some wait and open, else the live
+// ones'. A choice or match written by SetSAMLProvider just before is so
+// never reverted by details read before it. An unknown login is
+// ErrNoSuchProvider.
+func (db *DB) pendingChoiceTx(tx *sql.Tx, id string, p *PendingCredentials) error {
+	cur, err := loadProvider(tx, id)
+	if err != nil {
+		return err
+	}
+	p.Settings.SAMLProvider = cur.Settings.SAMLProvider
+	if !p.KeepMatch {
+		return nil
+	}
+	p.Settings.SCIMMatch = cur.Settings.SCIMMatch
+	pend, err := db.openPendingTx(tx, id)
+	switch {
+	case errors.Is(err, ErrLoginExpired), errors.Is(err, volsecret.ErrUnreadable):
+	case err != nil:
+		return err
+	default:
+		p.Settings.SCIMMatch = pend.Settings.SCIMMatch
+	}
+	return nil
 }
 
 // PendingCredentials opens the credentials waiting for the administrator; a
@@ -750,8 +788,10 @@ func (db *DB) openPendingTx(tx *sql.Tx, id string) (PendingCredentials, error) {
 }
 
 // SavePendingCredentials seals p into the provider's pending slot, replacing
-// any there, stamped now, not marked Pasted (SavePendingSlot). It touches no
-// live credential and no setup link, and refuses ErrSCIMMatchFixed
+// any there, stamped now, not marked Pasted (SavePendingSlot), with the
+// login's provider choice and, under p.KeepMatch, its stored SCIM match as
+// its transaction reads them (pendingChoiceTx). It touches no live
+// credential and no setup link, and refuses ErrSCIMMatchFixed
 // (matchKeptTx) for p carrying another SCIM match than the live details
 // while the login holds a SCIM token.
 func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
@@ -764,16 +804,20 @@ func (db *DB) SavePendingCredentials(id string, p PendingCredentials) error {
 // later save, even of the same values, has another.
 func (db *DB) SavePendingSlot(id string, p PendingCredentials) (string, error) {
 	p.Pasted = false
-	body, err := json.Marshal(p.json(time.Now()))
-	if err != nil {
-		return "", err
-	}
-	sealed, err := sealLogin(db.loginKey, id, body)
-	if err != nil {
-		return "", err
-	}
-	err = db.write(func(tx *sql.Tx) error {
+	var sealed []byte
+	err := db.write(func(tx *sql.Tx) error {
+		p := p
+		if err := db.pendingChoiceTx(tx, id, &p); err != nil {
+			return err
+		}
 		if err := matchKeptTx(tx, id, p.Settings); err != nil {
+			return err
+		}
+		body, err := json.Marshal(p.json(time.Now()))
+		if err != nil {
+			return err
+		}
+		if sealed, err = sealLogin(db.loginKey, id, body); err != nil {
 			return err
 		}
 		res, err := tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ? WHERE id = ?`, sealed, id)

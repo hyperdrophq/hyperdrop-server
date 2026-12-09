@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -565,10 +566,18 @@ type samlChoice struct {
 }
 
 // chooseProvider sends the SAML provider choice body (a JSON value) for the
-// login id.
+// login id, without the step-up.
 func (s samlFixture) chooseProvider(t *testing.T, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return s.admin(t, "PATCH", providerPath(id, ""), `{"samlProvider":`+body+`}`)
+}
+
+// chooseStepped is chooseProvider from the elevated web session, with its
+// step-up (the password alone).
+func (s samlFixture) chooseStepped(t *testing.T, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return s.f.req(t, "PATCH", providerPath(id, ""), s.session,
+		`{"samlProvider":`+body+`,"currentPassword":"`+testAdminPassword+`"}`)
 }
 
 func TestTheSAMLProviderChoiceSetsTheMatch(t *testing.T) {
@@ -638,7 +647,7 @@ func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
 	}
 
 	// Another choice while the details wait moves them too.
-	rec := s.chooseProvider(t, id, `"entra"`)
+	rec := s.chooseStepped(t, id, `"entra"`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("choosing entra with details waiting = %d %s", rec.Code, rec.Body)
 	}
@@ -650,7 +659,7 @@ func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
 	if pc, err := s.f.db.PendingCredentials(id); err != nil || !pc.Pasted || pc.Settings.SCIMMatch != "" || pc.Settings.SAMLProvider != "entra" {
 		t.Fatalf("the waiting details after choosing entra = %+v %v", pc.Settings, err)
 	}
-	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+	if rec := s.chooseStepped(t, id, `"okta"`); rec.Code != http.StatusOK {
 		t.Fatalf("choosing okta again = %d %s", rec.Code, rec.Body)
 	}
 
@@ -663,7 +672,7 @@ func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
 	}
 
 	// Another choice with the details in use moves them, the rest kept.
-	if rec := s.chooseProvider(t, id, `"other"`); rec.Code != http.StatusOK {
+	if rec := s.chooseStepped(t, id, `"other"`); rec.Code != http.StatusOK {
 		t.Fatalf("choosing other with details in use = %d %s", rec.Code, rec.Body)
 	}
 	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &got)
@@ -691,7 +700,7 @@ func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
 		t.Fatalf("details under the token = %d %s", rec.Code, rec.Body)
 	}
 	for _, same := range []string{"entra", "google", "other"} {
-		if rec := s.chooseProvider(t, id, `"`+same+`"`); rec.Code != http.StatusOK {
+		if rec := s.chooseStepped(t, id, `"`+same+`"`); rec.Code != http.StatusOK {
 			t.Fatalf("choosing %s, the same match, with details waiting = %d %s", same, rec.Code, rec.Body)
 		}
 	}
@@ -702,7 +711,7 @@ func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
 	if rec := s.admin(t, "DELETE", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
 		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
 	}
-	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+	if rec := s.chooseStepped(t, id, `"okta"`); rec.Code != http.StatusOK {
 		t.Fatalf("choosing okta once revoked = %d %s", rec.Code, rec.Body)
 	}
 	if rec := s.admin(t, "POST", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
@@ -720,19 +729,58 @@ func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
 	wantRefusal(t, "Entra under Okta's token", s.chooseProvider(t, id, `"entra"`), http.StatusConflict, "conflict")
 }
 
-func TestTheSAMLProviderChoiceWritesItsEntry(t *testing.T) {
+func TestTheSAMLProviderChoiceWritesItsEntries(t *testing.T) {
 	s := newSAMLFixture(t)
 	a := s.auditOnFor(t)
 	id := s.createKind(t, "saml")
 	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
 		t.Fatalf("choosing okta = %d %s", rec.Code, rec.Body)
 	}
-	for _, e := range a.waitForCount(t, auditlog.ActLoginSetting, 1) {
-		if e.Action != auditlog.ActLoginSetting {
-			continue
-		}
-		if d, ok := e.Detail.(auditlog.FieldChanged); !ok || d != (auditlog.FieldChanged{Field: "samlProvider", New: "okta"}) {
-			t.Fatalf("the entry's detail = %#v", e.Detail)
+	if rec := s.chooseProvider(t, id, `"other"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing other = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.chooseProvider(t, id, `"entra"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing entra = %d %s", rec.Code, rec.Body)
+	}
+	var got []auditlog.FieldChanged
+	for _, e := range a.waitForCount(t, auditlog.ActLoginSetting, 5) {
+		if d, ok := e.Detail.(auditlog.FieldChanged); ok && e.Action == auditlog.ActLoginSetting {
+			got = append(got, d)
 		}
 	}
+	want := []auditlog.FieldChanged{
+		{Field: "samlProvider", New: "okta"}, {Field: "scimMatch", Old: "externalId", New: "userName"},
+		{Field: "samlProvider", Old: "okta", New: "other"}, {Field: "scimMatch", Old: "userName", New: "externalId"},
+		{Field: "samlProvider", Old: "other", New: "entra"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the entries = %+v, want %+v", got, want)
+	}
+}
+
+func TestTheSAMLProviderChoiceTakesTheStepUpOnceDetailsExist(t *testing.T) {
+	s := newSAMLFixture(t)
+	id := s.createKind(t, "saml")
+	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+		t.Fatalf("the first choice, no details = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(nil), true)); rec.Code != http.StatusOK {
+		t.Fatalf("details = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "a bad value, details waiting, no step-up", s.chooseProvider(t, id, `"azure"`),
+		http.StatusBadRequest, "invalid")
+	wantRefusal(t, "a choice, details waiting, no step-up", s.chooseProvider(t, id, `"entra"`),
+		http.StatusForbidden, "step-up-required")
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.Settings.SAMLProvider != "okta" ||
+		s.stored(t, id).Settings.SAMLProvider != "okta" {
+		t.Fatalf("a choice without the step-up was stored: %+v %v", pc.Settings, err)
+	}
+	if rec := s.chooseStepped(t, id, `"entra"`); rec.Code != http.StatusOK {
+		t.Fatalf("a choice with the step-up = %d %s", rec.Code, rec.Body)
+	}
+	if rec := s.admin(t, "POST", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
+		t.Fatalf("mint = %d %s", rec.Code, rec.Body)
+	}
+	wantRefusal(t, "a changed match under a token, no step-up", s.chooseProvider(t, id, `"okta"`),
+		http.StatusConflict, "conflict")
 }
