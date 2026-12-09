@@ -30,9 +30,6 @@ const (
 	// postedAnswersMax bounds the bytes of every answer the ACS keeps at
 	// once.
 	postedAnswersMax = 16 << 20
-	// relayStateMax bounds the posted state, in bytes: a start's state is
-	// rand.Text, 26 characters.
-	relayStateMax = 80
 	// answerKept is how long an answer is kept after its post: the
 	// hand-over to the callback is one redirect.
 	answerKept = 60 * time.Second
@@ -217,9 +214,9 @@ func (b *answerBook) refund(a keptAnswer) {
 }
 
 // parsePostedForm reads a provider's form body (application/x-www-form-
-// urlencoded) and answers the values of its answerField and stateField. Each
-// must be there exactly once, the answer not empty and the state at most
-// relayStateMax bytes, and a value of the two that does not decode is
+// urlencoded) and answers the values of its answerField and stateField. The
+// answer must be there exactly once and not empty; the state at most once,
+// "" when it is not there. A value of the two that does not decode is
 // refused. Any other field is ignored, its value never decoded; a field
 // whose name does not decode is another field. Every refusal is
 // errPostedForm.
@@ -249,7 +246,7 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 			state = value
 		}
 	}
-	if answers != 1 || states != 1 || answer == "" || len(state) > relayStateMax {
+	if answers != 1 || states > 1 || answer == "" {
 		return "", "", errPostedForm
 	}
 	return answer, state, nil
@@ -262,20 +259,23 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 // address must not be held back on the callback lockout; the route's id must
 // name a login whose kind answers by HTTP-POST, before any of the body is
 // read; the body must be a form of at most postedFormMax bytes
-// (application/x-www-form-urlencoded) holding the kind's two fields
-// (parsePostedForm); its state must name a live start
+// (application/x-www-form-urlencoded) holding the kind's answer field
+// (parsePostedForm); its state must have the shape the server mints
+// (loginStateShaped), else the post lands on the sign-in page with
+// start-here: a sign-in the provider started from its own app tile posts
+// no state, or one of its own. A state of that shape must name a live start
 // (metadb.LiveLoginStart: not parked, not expired) of this route's login;
 // and the start must have taken no post yet. Then the answer is kept for
 // the hand-over (answerBook: answerKept, or until the start expires) and
 // the browser is sent with a 303 to the login's callback with the state,
-// which takes the start and the answer together. Every refusal after the
-// first two lands on the sign-in page with login-expired, sets no cookie
-// and counts no guess: the state is rand.Text, about 130 random bits, and a
-// provider's own sign-in from its portal (which names no start) must not
-// lock an address out. An answer past the book's room, or past the share
-// of the address that made its start, lands on the sign-in page with
-// error, which the page words as a try again. The ACS reads no cookie and
-// writes no audit entry.
+// which takes the start and the answer together. Every other refusal after
+// the first two lands on the sign-in page with login-expired. No refusal
+// sets a cookie or counts a guess: the state is rand.Text, about 130 random
+// bits, and a provider's own sign-in from its portal must not lock an
+// address out. An answer past the book's room, or past the share of the
+// address that made its start, lands on the sign-in page with error, which
+// the page words as a try again. The ACS reads no cookie and writes no
+// audit entry.
 func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !aNavigation(w, r) {
@@ -313,6 +313,10 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	answer, state, err := parsePostedForm(body, k.postBinding.answer, k.postBinding.state)
 	if err != nil {
 		land()
+		return
+	}
+	if !loginStateShaped(state) {
+		http.Redirect(w, r, webPath(signInPage)+"?login=start-here", http.StatusSeeOther)
 		return
 	}
 	st, err := h.db.LiveLoginStart(state, now)

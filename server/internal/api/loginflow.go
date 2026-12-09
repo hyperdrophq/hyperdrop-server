@@ -509,6 +509,31 @@ type loginStartHeld struct {
 
 func (e *loginStartHeld) Error() string { return "too many sign-ins in flight" }
 
+// loginStateLen is the length of a start's state (newLoginState).
+const loginStateLen = 26
+
+// newLoginState mints a start's raw state: rand.Text, loginStateLen
+// characters of the RFC 4648 base32 alphabet, about 130 random bits.
+func newLoginState() string {
+	return rand.Text()
+}
+
+// loginStateShaped reports whether s has the shape of a state newLoginState
+// mints: loginStateLen characters, each an upper-case letter or a digit 2
+// to 7. A post naming a state of any other shape names no start this server
+// made.
+func loginStateShaped(s string) bool {
+	if len(s) != loginStateLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
 // holdLoginStart takes the place of a new start at the login p on the caps
 // for the caller's address and on the server (loginStartBook) and answers
 // the start's raw state, which the caller takes before the start's provider
@@ -520,7 +545,7 @@ func (h *handler) holdLoginStart(r *http.Request, p metadb.LoginProvider, now ti
 	if _, err := h.redirectURL(p.ID); err != nil {
 		return "", providerNotReady(p.Label)
 	}
-	state := rand.Text()
+	state := newLoginState()
 	until, ok, err := h.loginStarts.hold(state, clientIP(r), now)
 	if err != nil {
 		return "", &loginStartHeld{full: true}

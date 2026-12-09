@@ -76,9 +76,24 @@ func acsSends(t *testing.T, rec *httptest.ResponseRecorder, id, state string) {
 // with login-expired, setting no cookie.
 func acsLands(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app/sign-in?login=login-expired" {
-		t.Fatalf("%s: the ACS = %d to %q, want 303 to the sign-in page with login-expired (%s)",
-			what, rec.Code, rec.Header().Get("Location"), rec.Body)
+	acsLandsWith(t, what, rec, "login-expired")
+}
+
+// acsStartsHere fails unless rec is the ACS's answer to a post whose state
+// is not one this server mints: a 303 to the sign-in page with start-here,
+// setting no cookie.
+func acsStartsHere(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	acsLandsWith(t, what, rec, "start-here")
+}
+
+// acsLandsWith fails unless rec is a 303 to the sign-in page with the
+// outcome code, setting no cookie.
+func acsLandsWith(t *testing.T, what string, rec *httptest.ResponseRecorder, code string) {
+	t.Helper()
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/app/sign-in?login="+code {
+		t.Fatalf("%s: the ACS = %d to %q, want 303 to the sign-in page with %s (%s)",
+			what, rec.Code, rec.Header().Get("Location"), code, rec.Body)
 	}
 	if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
 		t.Fatalf("%s: the ACS set cookies %v", what, v)
@@ -268,12 +283,12 @@ func TestTheACSKeepsNothingWithoutALiveStart(t *testing.T) {
 		return url.Values{"SAMLResponse": {answer}, "RelayState": {state}}.Encode()
 	}
 	now := time.Now()
-	expired := "expired-start-state"
+	expired := newLoginState()
 	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-1", Purpose: purposeSignIn}, expired,
 		now.Add(-metadb.LoginStartTTL-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	parked := "parked-start-state"
+	parked := newLoginState()
 	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-2", Purpose: purposeSignIn}, parked, now); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +305,7 @@ func TestTheACSKeepsNothingWithoutALiveStart(t *testing.T) {
 	for _, c := range []struct {
 		what, login, body string
 	}{
-		{"an unknown state", id, form("no-such-start")},
+		{"an unknown state", id, form(newLoginState())},
 		{"an expired start", id, form(expired)},
 		{"a parked start", id, form(parked)},
 		{"a live start at another login's ACS", "other-login", form(live)},
@@ -355,14 +370,52 @@ func TestATileSignInLandsOnTheSignInPage(t *testing.T) {
 	id := s.liveSAML(t)
 	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
 	before := guesses(s.f)
+
+	// A post that names no start the server could have made lands on
+	// start-here: no RelayState, an empty one, or one of another shape (a
+	// provider's start address, the state of another service).
 	tile := s.idp.Unsolicited(t, "")
-	acsLands(t, "the provider's tile", postToACS(t, s.f, id, tile.Encode()))
-	bookEmpty(t, "the provider's tile", s.f)
-	tile = s.idp.Unsolicited(t, "https://share.example.com/app/")
-	acsLands(t, "the provider's tile with an address", postToACS(t, s.f, id, tile.Encode()))
-	bookEmpty(t, "the provider's tile with an address", s.f)
+	tile.Del("RelayState")
+	acsStartsHere(t, "the provider's tile with no state", postToACS(t, s.f, id, tile.Encode()))
+	tile.Set("RelayState", "")
+	acsStartsHere(t, "the provider's tile with an empty state", postToACS(t, s.f, id, tile.Encode()))
+	shaped := newLoginState()
+	for what, relay := range map[string]string{
+		"an address":                    "https://share.example.com/app/",
+		"a lower-case state":            strings.ToLower(shaped),
+		"a state one character longer":  shaped + "A",
+		"a state one character shorter": shaped[1:],
+		"a state with padding":          shaped[1:] + "=",
+		"a state past 80 bytes":         strings.Repeat(shaped, 4),
+	} {
+		tile = s.idp.Unsolicited(t, relay)
+		acsStartsHere(t, "the provider's tile with "+what, postToACS(t, s.f, id, tile.Encode()))
+	}
+	bookEmpty(t, "the provider's tiles", s.f)
+
+	// A state of the server's own shape that names no start is one that
+	// ran out, or one the server never made: login-expired.
+	tile = s.idp.Unsolicited(t, newLoginState())
+	acsLands(t, "a well-shaped state naming no start", postToACS(t, s.f, id, tile.Encode()))
+	bookEmpty(t, "a well-shaped state naming no start", s.f)
 	if n := guesses(s.f); n != before {
 		t.Fatalf("a tile counted %d guesses", n-before)
+	}
+}
+
+func TestALoginStateHasItsShape(t *testing.T) {
+	t.Parallel()
+	for range 1000 {
+		if state := newLoginState(); !loginStateShaped(state) {
+			t.Fatalf("a minted state %q is not of the shape", state)
+		}
+	}
+	shaped := newLoginState()
+	for _, s := range []string{"", strings.ToLower(shaped), shaped + "A", shaped[1:], shaped[1:] + "0", shaped[1:] + "1",
+		shaped[1:] + "8", shaped[1:] + "=", shaped[1:] + "\xc3", shaped[2:] + "é"} {
+		if loginStateShaped(s) {
+			t.Errorf("%q is of the shape", s)
+		}
 	}
 }
 
@@ -390,31 +443,33 @@ func TestTheFormIsBounded(t *testing.T) {
 		r.Header.Del("Content-Type")
 	}))
 	for what, body := range map[string]string{
-		"the answer twice":  "SAMLResponse=PHg%2B&SAMLResponse=PHk%2B&RelayState=" + state,
-		"the state twice":   "SAMLResponse=PHg%2B&RelayState=" + state + "&RelayState=" + state,
-		"no answer":         "RelayState=" + state,
-		"an empty answer":   "SAMLResponse=&RelayState=" + state,
-		"no state":          "SAMLResponse=PHg%2B",
-		"a broken escape":   "SAMLResponse=PHg%ZZ&RelayState=" + state,
-		"a semicolon state": "SAMLResponse=PHg%2B&RelayState=" + state + ";x",
+		"the answer twice": "SAMLResponse=PHg%2B&SAMLResponse=PHk%2B&RelayState=" + state,
+		"the state twice":  "SAMLResponse=PHg%2B&RelayState=" + state + "&RelayState=" + state,
+		"no answer":        "RelayState=" + state,
+		"an empty answer":  "SAMLResponse=&RelayState=" + state,
+		"a broken escape":  "SAMLResponse=PHg%ZZ&RelayState=" + state,
 	} {
 		acsLands(t, what, postToACS(t, s.f, id, body))
 	}
+	for what, body := range map[string]string{
+		"no state":          "SAMLResponse=PHg%2B",
+		"a semicolon state": "SAMLResponse=PHg%2B&RelayState=" + state + ";x",
+	} {
+		acsStartsHere(t, what, postToACS(t, s.f, id, body))
+	}
 	bookEmpty(t, "the malformed forms", s.f)
 
-	// A state of relayStateMax bytes naming a live start is taken; one byte
-	// longer is not, though it names a live start too.
+	// A start stored under a state not of the shape the server mints is
+	// never looked up: its post lands on start-here and keeps nothing.
 	now := time.Now()
-	long, longer := strings.Repeat("s", relayStateMax), strings.Repeat("t", relayStateMax+1)
-	for i, raw := range []string{long, longer} {
-		if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-" + raw[:1], Purpose: purposeSignIn}, raw, now); err != nil {
-			t.Fatalf("start %d: %v", i, err)
-		}
+	odd := strings.ToLower(newLoginState())
+	if _, err := s.f.db.CreateLoginStart(metadb.LoginStart{ProviderID: id, Nonce: "n-odd", Purpose: purposeSignIn}, odd, now); err != nil {
+		t.Fatal(err)
 	}
-	acsLands(t, "a state of 81 bytes", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+longer))
-	bookEmpty(t, "a state of 81 bytes", s.f)
-	acsSends(t, postToACS(t, s.f, id, "o%ZZ=1&SAMLResponse=PHg%2B&RelayState="+long+"&other=x%ZZ"), id, long)
-	s.f.hd.postedAnswers.drop(long)
+	acsStartsHere(t, "a live start's state of another shape", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+odd))
+	bookEmpty(t, "a live start's state of another shape", s.f)
+	acsSends(t, postToACS(t, s.f, id, "o%ZZ=1&SAMLResponse=PHg%2B&RelayState="+state+"&other=x%ZZ"), id, state)
+	s.f.hd.postedAnswers.drop(state)
 
 	// A form of exactly postedFormMax bytes is taken.
 	acsSends(t, postToACS(t, s.f, id, sized(postedFormMax, state)), id, state)
