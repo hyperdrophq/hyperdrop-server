@@ -95,9 +95,13 @@ func (h *handler) deleteForward(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ddns.ErrNotForwarding):
 		writeErrorCode(w, http.StatusNotFound, "not-forwarding", err.Error())
-	case err != nil:
+	case errors.Is(err, ddns.ErrNamesUnreachable):
 		writeErrorCode(w, http.StatusBadGateway, "names-unreachable",
 			"the free name could not be disconnected, so it still forwards: "+err.Error())
+	case err != nil:
+		// The forwards file did not take the write: a failure of this
+		// server's own storage, answered as every such failure is.
+		writeRefusal(w, err)
 	default:
 		writeJSON(w, http.StatusOK, h.domainOut())
 	}

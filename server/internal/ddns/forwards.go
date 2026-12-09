@@ -3,6 +3,7 @@ package ddns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -339,12 +340,20 @@ func (u *Updater) forwardPostLocked(ctx context.Context) {
 // server's old address.
 var ErrNotForwarding = errors.New("this server does not forward that address")
 
+// ErrNamesUnreachable is EndForward's answer when the names service could
+// not be asked to disconnect an old free name: the name still forwards. It
+// wraps the service's or the transport's own error.
+var ErrNamesUnreachable = errors.New("the names service could not disconnect the free name")
+
 // EndForward stops forwarding from domain on an administrator's word. An
 // old own domain is unlisted and its certificate leaves management. An old
 // free name is first disconnected at the names service, which withdraws its
 // records and leaves the name in its owner's account; a service that cannot
-// be reached leaves the entry as it is, to be ended again, and a service
-// that already forgot the connection counts as disconnected.
+// be reached answers ErrNamesUnreachable and leaves the entry as it is, to
+// be ended again, and a service that already forgot the connection counts as
+// disconnected. Any other error is the forwards file not taking the write:
+// the entry stays listed, and for a free name the next heartbeat finds its
+// token forgotten and unlists it.
 func (u *Updater) EndForward(ctx context.Context, domain string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -357,11 +366,11 @@ func (u *Updater) EndForward(ctx context.Context, domain string) error {
 	}
 	if e.Free() {
 		if err := u.names.Release(ctx, e.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
-			return err
+			return fmt.Errorf("%w: %w", ErrNamesUnreachable, err)
 		}
 	}
 	if _, _, err := u.Forwards.Remove(e.Domain); err != nil {
-		return err
+		return fmt.Errorf("unlisting the old address %s: %w", e.Domain, err)
 	}
 	log.Printf("forward: %s stopped forwarding: an administrator ended it", e.Domain)
 	if u.ForwardEnded != nil {

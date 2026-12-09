@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -407,5 +408,39 @@ func TestAnInterruptedMoveBackFinishesAtTheNextTick(t *testing.T) {
 	}
 	if got := r.old(); !reflect.DeepEqual(got, []string{"share.example.com"}) {
 		t.Fatalf("old addresses = %v", got)
+	}
+}
+
+// EndForward tells the names service failing from the forwards file
+// failing: only the first is ErrNamesUnreachable.
+func TestEndForwardNamesTheFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	r, names := freeRig(t)
+	r.set(t, "share.example.com")
+	names.mu.Lock()
+	names.down = true
+	names.mu.Unlock()
+	err := r.u.EndForward(context.Background(), "alice.hyperdrop.link")
+	if !errors.Is(err, ErrNamesUnreachable) || errors.Is(err, ErrNotForwarding) {
+		t.Fatalf("with the names service down: %v", err)
+	}
+	if _, ok := r.fwd.Get("alice.hyperdrop.link"); !ok {
+		t.Fatal("the entry was removed although the name was not disconnected")
+	}
+	names.mu.Lock()
+	names.down = false
+	names.mu.Unlock()
+	if err := os.Chmod(r.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(r.dir, 0o700) })
+	err = r.u.EndForward(context.Background(), "alice.hyperdrop.link")
+	if err == nil || errors.Is(err, ErrNamesUnreachable) || errors.Is(err, ErrNotForwarding) {
+		t.Fatalf("with the forwards file unwritable: %v", err)
+	}
+	if err := r.u.EndForward(context.Background(), "other.example.com"); !errors.Is(err, ErrNotForwarding) {
+		t.Fatalf("an unlisted domain: %v", err)
 	}
 }

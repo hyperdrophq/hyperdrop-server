@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -201,5 +203,56 @@ func TestEndingAFreeNamesForwardDisconnectsItFirst(t *testing.T) {
 	_ = r.fwd.Put(free)
 	if rec := doReq(t, r.h, "DELETE", path, testToken, ""); rec.Code != 200 || len(r.fwd.Entries()) != 0 {
 		t.Fatalf("DELETE after the registry forgot the token = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A forwards file that does not take the write is this server's own
+// failure, never the names service's: an old own domain involves no names
+// service at all, and for a free name the disconnect already succeeded.
+func TestEndingAForwardThatCannotBeWrittenIsNotANamesFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	names := &releaseCounter{status: http.StatusOK}
+	r := newOldAddressRigWith(t, testBackend(t), names.serve(t), Deployment{})
+	r.move(t, oldApp, guardApp)
+	dir := filepath.Dir(r.dom.Path)
+	readOnly := func(on bool) {
+		mode := os.FileMode(0o700)
+		if on {
+			mode = 0o500
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { readOnly(false) })
+	refused := func(what, domain string) {
+		t.Helper()
+		readOnly(true)
+		rec := doReq(t, r.h, "DELETE", "/api/domain/forwards/"+domain, testToken, "")
+		readOnly(false)
+		if rec.Code != http.StatusInternalServerError || errCode(t, rec.Body.String()) != "" ||
+			!strings.Contains(rec.Body.String(), "internal error (ref ") || strings.Contains(rec.Body.String(), "names") {
+			t.Fatalf("%s = %d %s, want the uncoded 500 every storage failure answers", what, rec.Code, rec.Body)
+		}
+		if _, ok := r.fwd.Get(domain); !ok {
+			t.Fatalf("%s: the entry is gone although the file was not written", what)
+		}
+	}
+	refused("an own domain", oldApp)
+	if got := names.released(); len(got) != 0 {
+		t.Fatalf("an own domain reached the names service: %v", got)
+	}
+	if rec := doReq(t, r.h, "DELETE", "/api/domain/forwards/"+oldApp, testToken, ""); rec.Code != 200 {
+		t.Fatalf("with the file writable again = %d %s", rec.Code, rec.Body)
+	}
+
+	if err := r.fwd.Put(forward.Entry{Domain: "alice.hyperdrop.link", Kind: forward.KindFree, Name: "alice", Token: "tok-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	refused("a free name already disconnected", "alice.hyperdrop.link")
+	if got := names.released(); len(got) != 1 || got[0] != "tok-alice" {
+		t.Fatalf("disconnects = %v", got)
 	}
 }
