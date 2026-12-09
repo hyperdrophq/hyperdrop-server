@@ -166,8 +166,9 @@ type handler struct {
 	// loginStarts holds which address made each company sign-in in flight
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
-	// postedAnswers holds the answers posted to a company login's ACS until
-	// the callback takes them (loginacs.go), in memory only.
+	// postedAnswers holds the checked results of the answers posted to a
+	// company login's ACS until the callback takes them (loginacs.go), in
+	// memory only.
 	postedAnswers *answerBook
 	// pasteReads spaces the provider reads of each paste link after one
 	// failed (loginsetup.go), in memory only.

@@ -134,8 +134,9 @@ func stepUpGuesses(f webFixture, name string) int {
 	return 0
 }
 
-// testStartRow is the one stored start's purpose, account and pending
-// digest.
+// testStartRow is the newest stored start's purpose, account and pending
+// digest (a SAML test whose answer the ACS refused stays stored until it
+// expires).
 func testStartRow(t *testing.T, f webFixture) (purpose, username, digest string) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", "file:"+filepath.Join(f.dir, metadb.FileName))
@@ -144,7 +145,7 @@ func testStartRow(t *testing.T, f webFixture) (purpose, username, digest string)
 	}
 	defer raw.Close()
 	var u, d sql.NullString
-	if err := raw.QueryRow(`SELECT purpose, username, pending_digest FROM login_starts`).Scan(&purpose, &u, &d); err != nil {
+	if err := raw.QueryRow(`SELECT purpose, username, pending_digest FROM login_starts ORDER BY created_at DESC LIMIT 1`).Scan(&purpose, &u, &d); err != nil {
 		t.Fatal(err)
 	}
 	return purpose, u.String, d.String
@@ -175,6 +176,17 @@ func startedTest(t *testing.T, rec *httptest.ResponseRecorder) (string, string) 
 func backFrom(t *testing.T, k kindFlow, id, authURL string) *url.URL {
 	t.Helper()
 	return k.(detailsFlow).back(t, id, authURL)
+}
+
+// testLanding is where the browser lands from k's fake provider, as the
+// person k names, for the test of the login id: the callback carrying
+// cookie, or for a SAML login the ACS's own refusal of the answer.
+func testLanding(t *testing.T, k kindFlow, id, authURL, cookie string) *httptest.ResponseRecorder {
+	t.Helper()
+	if s, ok := k.(*samlKindFlow); ok {
+		return s.landAtLogin(t, id, authURL, cookie)
+	}
+	return slackFlow{f: k.routes().f, id: id}.callback(t, backFrom(t, k, id, authURL), cookie)
 }
 
 func TestSavingCanStartTheTest(t *testing.T) {
@@ -302,8 +314,7 @@ func TestSaveAndTestIsTheSameStart(t *testing.T) {
 			}
 			c.save()
 			asBoss(k)
-			landsOn(t, slackFlow{f: f, id: id}.callback(t, backFrom(t, k, id, authURL), cookie),
-				"/app/admin/teams/logins?login=login-expired")
+			landsOn(t, testLanding(t, k, id, authURL, cookie), "/app/admin/teams/logins?login=login-expired")
 			if p := mustStored(t, f, id); !d.isOld(p) || !p.HasPending {
 				t.Fatalf("after %s the login = %+v, want nothing adopted", c.name, p)
 			}

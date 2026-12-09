@@ -26,6 +26,10 @@ import (
 // flowKinds are the kinds eachKind runs, by their stored names.
 var flowKinds = []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik", "saml"}
 
+// callbackKinds are the kinds whose provider's answer is judged at the
+// callback; a SAML answer is judged at the ACS (loginacs.go).
+var callbackKinds = []string{"slack", "google", "microsoft", "okta", "oidc", "keycloak", "authentik"}
+
 // noDirectoryKinds are the kinds whose login has no directory.
 var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc", "keycloak", "authentik", "saml"}
 
@@ -170,10 +174,25 @@ func eachKindIn(t *testing.T, kinds []string, run func(t *testing.T, k kindFlow)
 }
 
 // flowSteps is what both flows share: the route helpers over the login
-// (r), and the steps built from them and the provider's page (at).
+// (r), and the steps built from them and the provider's page (at). When
+// land is set it takes the browser from the provider's page at authURL to
+// where it lands, the callback carrying cookie or a refusal on the way, in
+// place of at and the callback.
 type flowSteps struct {
-	r  slackFlow
-	at func(t *testing.T, authURL string) *url.URL
+	r    slackFlow
+	at   func(t *testing.T, authURL string) *url.URL
+	land func(t *testing.T, authURL, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder
+}
+
+// landAt is the browser from the provider's page at authURL to where it
+// lands: land's answer, or the callback at's address names, carrying
+// cookie.
+func (s *flowSteps) landAt(t *testing.T, authURL, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	if s.land != nil {
+		return s.land(t, authURL, cookie, edit...)
+	}
+	return s.r.callback(t, s.at(t, authURL), cookie, edit...)
 }
 
 func (s *flowSteps) loginID() string   { return s.r.id }
@@ -185,7 +204,7 @@ func (s *flowSteps) signIn(t *testing.T, keep bool, edit ...func(*http.Request))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("start = %d %s, want 302 to the provider", rec.Code, rec.Header().Get("Location"))
 	}
-	back := s.r.callback(t, s.at(t, rec.Header().Get("Location")), cookie, edit...)
+	back := s.landAt(t, rec.Header().Get("Location"), cookie, edit...)
 	l := landing{rec: back, cookie: cookie}
 	for _, c := range back.Result().Cookies() {
 		if c.Name == webCookie && c.MaxAge >= 0 {
@@ -202,7 +221,7 @@ func (s *flowSteps) deviceSignIn(t *testing.T, req browserSignInWire, edit ...fu
 		t.Fatalf("the device start = %d to %q, want 302 to the provider with a sign-in cookie", rec.Code, rec.Header().Get("Location"))
 	}
 	edit = append([]func(*http.Request){onTheAppsDevice}, edit...)
-	return s.r.callback(t, s.at(t, rec.Header().Get("Location")), cookie, edit...), cookie
+	return s.landAt(t, rec.Header().Get("Location"), cookie, edit...), cookie
 }
 
 func (s *flowSteps) atConfirm(t *testing.T, req browserSignInWire) string {
@@ -215,7 +234,7 @@ func (s *flowSteps) atConfirm(t *testing.T, req browserSignInWire) string {
 func (s *flowSteps) connect(t *testing.T, session, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	authURL, cookie := s.r.connectStart(t, session, body)
-	return s.r.callback(t, s.at(t, authURL), cookie)
+	return s.landAt(t, authURL, cookie)
 }
 
 // slackKindFlow is a kindFlow over setUpSlack's login and the Slack fake.
@@ -521,6 +540,7 @@ func newSAMLKindFlow(t *testing.T, f webFixture) *samlKindFlow {
 	f.hd.recheckGap = 0
 	k.r = slackFlow{f: f}
 	k.at = k.atProvider
+	k.land = k.landFrom
 	return k
 }
 
@@ -605,18 +625,10 @@ func (k *samlKindFlow) atProvider(t *testing.T, authURL string) *url.URL {
 
 // back is the person at the fake's page for authURL, the form the page
 // posts to the ACS of the login id, and the callback address the ACS's 303
-// names. After deny the answer is the provider's refusal; while tampered,
-// its NameID no longer matches its signature.
+// names, failing unless the ACS sends the browser there.
 func (k *samlKindFlow) back(t *testing.T, id, authURL string) *url.URL {
 	t.Helper()
-	switch {
-	case k.denied:
-		k.denied = false
-		k.idp.Tamper("status-denied")
-	case k.tampered:
-		k.idp.Tamper("signature")
-	}
-	rec := postToACS(t, k.f, id, k.idp.Answer(t, authURL).Encode())
+	rec := k.post(t, id, authURL)
 	loc := rec.Header().Get("Location")
 	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(loc, "/login/"+id+"/callback?") {
 		t.Fatalf("the ACS = %d to %q, want 303 to the callback (%s)", rec.Code, loc, rec.Body)
@@ -626,6 +638,45 @@ func (k *samlKindFlow) back(t *testing.T, id, authURL string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// post is the person at the fake's page for authURL and the form the page
+// posts to the ACS of the login id, answering the ACS's answer. After deny
+// the answer is the provider's refusal; while tampered, its NameID no longer
+// matches its signature.
+func (k *samlKindFlow) post(t *testing.T, id, authURL string) *httptest.ResponseRecorder {
+	t.Helper()
+	switch {
+	case k.denied:
+		k.denied = false
+		k.idp.Tamper("status-denied")
+	case k.tampered:
+		k.idp.Tamper("signature")
+	}
+	return postToACS(t, k.f, id, k.idp.Answer(t, authURL).Encode())
+}
+
+// landFrom is the browser from the fake's page at authURL to where it
+// lands: the callback the ACS sends it to, carrying cookie, or the ACS's own
+// refusal of the answer.
+func (k *samlKindFlow) landFrom(t *testing.T, authURL, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	return k.landAtLogin(t, k.r.id, authURL, cookie, edit...)
+}
+
+// landAtLogin is landFrom for the login id.
+func (k *samlKindFlow) landAtLogin(t *testing.T, id, authURL, cookie string, edit ...func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := k.post(t, id, authURL)
+	loc := rec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "/login/"+id+"/callback?") {
+		return rec
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.r.callback(t, u, cookie, edit...)
 }
 
 func (k *samlKindFlow) deny()          { k.denied = true }
@@ -846,17 +897,21 @@ func TestEachKindACancelAtTheProviderSaysCancelled(t *testing.T) {
 		k.deny()
 		rec := k.signIn(t, false).rec
 		landsOn(t, rec, "/app/sign-in?login=cancelled")
-		if setsNamedCookie(rec, webCookie) || !clearsCookie(rec, loginCookie) {
+		// A SAML provider's refusal lands from the ACS, which sets no
+		// cookie; every other kind's from the callback, which drops the
+		// sign-in cookie.
+		if setsNamedCookie(rec, webCookie) || (k.kind() == "saml") == clearsCookie(rec, loginCookie) {
 			t.Fatalf("the cancel set %v", rec.Header().Values("Set-Cookie"))
 		}
 	})
 }
 
-// A proof that does not verify is a guess at a sign-in: it counts on the
-// callback lockout of its address, which then answers even a right proof
-// as expired, and leaves another address alone.
+// A proof that does not verify at the callback is a guess at a sign-in: it
+// counts on the callback lockout of its address, which then answers even a
+// right proof as expired, and leaves another address alone. A SAML answer
+// is judged at the ACS, which counts nothing (TestAForgedAnswerKeepsNothing).
 func TestEachKindATamperedProofCountsOnTheLockout(t *testing.T) {
-	eachKind(t, func(t *testing.T, k kindFlow) {
+	eachKindIn(t, callbackKinds, func(t *testing.T, k kindFlow) {
 		k.live(t, true)
 		asAnna(k)
 		addr := from("198.51.100.80:5000")

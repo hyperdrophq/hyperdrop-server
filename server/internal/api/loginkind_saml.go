@@ -84,7 +84,10 @@ const samlAppSteps = "1. In our identity provider, create a SAML 2.0 app with En
 // samlKind is the saml kind's entry in loginKinds.
 func samlKind() loginKind {
 	return loginKind{name: "", vendor: "SAML", directory: dirPush, scim: true, provesByTest: true,
-		postBinding: &postBinding{answer: "SAMLResponse", state: "RelayState"},
+		// A checked result holds a NameID, an email, a display name and the
+		// provider's entity id, each at its bound.
+		postBinding: &postBinding{answer: "SAMLResponse", state: "RelayState",
+			resultMax: saml.SubjectMax + 2*displayValueMax + saml.EntityIDMax},
 		// The worst case of a saml.MetadataMaxBody document escaped into
 		// JSON, every quote and line break doubled, with room for the rest.
 		bodyMax:     2*saml.MetadataMaxBody + 64<<10,

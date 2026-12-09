@@ -23,9 +23,9 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// The identity provider's answer by HTTP-POST: the ACS keeps it under the
-// live start its state names, and the callback takes the start and the
-// answer together, once.
+// The identity provider's answer by HTTP-POST: the ACS checks it for the
+// live start its state names and keeps only the checked result under that
+// start, and the callback takes the start and the result together, once.
 
 // acsAddr is the address the browser posts to the ACS and follows to the
 // callback from in these tests, so the callback lockout's count can be read.
@@ -165,8 +165,8 @@ func samlSignIn(t *testing.T, f webFixture, fake *samltest.Fake, id string, keep
 	return samlSignInRec(t, f, fake, id, keep).Result()
 }
 
-// bookHolds is how many answers b keeps and their bytes; a mark is no
-// answer.
+// bookHolds is how many results b keeps and their bytes; a mark is no
+// result.
 func bookHolds(b *answerBook) (int, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -190,6 +190,24 @@ func bookMarks(b *answerBook) int {
 		}
 	}
 	return n
+}
+
+// sized is a checked result of n bytes.
+func sized(n int) *checkedAnswer {
+	return &checkedAnswer{idn: companylogin.Identity{Subject: strings.Repeat("s", n)}, result: companylogin.ResultOK}
+}
+
+// keptFor answers the result b keeps for the start of state raw, failing
+// unless it keeps one.
+func keptFor(t *testing.T, b *answerBook, raw string) checkedAnswer {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	a, ok := b.m[loginStartKey(raw)]
+	if !ok || a.answer == nil {
+		t.Fatalf("the book keeps no result for the start")
+	}
+	return *a.answer
 }
 
 // bookEmpty fails unless f's answer book keeps nothing.
@@ -220,7 +238,13 @@ func (s samlFixture) liveSAML(t *testing.T) string {
 // them straight in the store, with the server's redirect address.
 func (s samlFixture) adoptSAML(t *testing.T, id string) {
 	t.Helper()
-	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(nil), true)); rec.Code != http.StatusOK {
+	s.adoptSAMLWith(t, id, nil)
+}
+
+// adoptSAMLWith is adoptSAML with extra over the details.
+func (s samlFixture) adoptSAMLWith(t *testing.T, id string, extra map[string]any) {
+	t.Helper()
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(extra), true)); rec.Code != http.StatusOK {
 		t.Fatalf("details = %d %s", rec.Code, rec.Body)
 	}
 	redirect, err := s.f.hd.redirectURL(id)
@@ -261,8 +285,15 @@ func TestASAMLSignIn(t *testing.T) {
 	}
 	acs := postToACS(t, s.f, id, posted.Encode())
 	acsSends(t, acs, id, state)
-	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != int64(len(posted.Get("SAMLResponse"))) {
-		t.Fatalf("the book keeps %d answers of %d bytes, want the one posted", n, total)
+	kept := keptFor(t, s.f.hd.postedAnswers, state)
+	if kept.result != companylogin.ResultOK || kept.idn.Subject != "u-1" || kept.idn.Tenant != s.idp.EntityID() {
+		t.Fatalf("the book keeps %+v, want u-1 proved by the provider", kept)
+	}
+	if k, _ := kindOf("saml"); k.postBinding.resultMax != 1280 {
+		t.Fatalf("a SAML result's bound = %d bytes, want 1,280", k.postBinding.resultMax)
+	}
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != kept.size() || total > 1280 {
+		t.Fatalf("the book keeps %d results of %d bytes, want the checked one of %d bytes", n, total, kept.size())
 	}
 	landsSignedIn(t, "a bound person", toCallback(t, s.f, acs, cookie))
 	bookEmpty(t, "after the sign-in", s.f)
@@ -357,8 +388,8 @@ func TestASecondPostReplacesNothing(t *testing.T) {
 	other := url.Values{"SAMLResponse": {"b3RoZXIgYnl0ZXM="}, "RelayState": {cookie}}
 	acsLands(t, "a second post", postToACS(t, s.f, id, other.Encode()))
 	acsLands(t, "the same post again", postToACS(t, s.f, id, posted.Encode()))
-	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != int64(len(posted.Get("SAMLResponse"))) {
-		t.Fatalf("the book keeps %d answers of %d bytes, want the first alone", n, total)
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != keptFor(t, s.f.hd.postedAnswers, cookie).size() {
+		t.Fatalf("the book keeps %d results of %d bytes, want the first alone", n, total)
 	}
 	landsSignedIn(t, "the callback after a second post", toCallback(t, s.f, first, cookie))
 	bookEmpty(t, "after the sign-in", s.f)
@@ -468,11 +499,16 @@ func TestTheFormIsBounded(t *testing.T) {
 	}
 	acsStartsHere(t, "a live start's state of another shape", postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+odd))
 	bookEmpty(t, "a live start's state of another shape", s.f)
-	acsSends(t, postToACS(t, s.f, id, "o%ZZ=1&SAMLResponse=PHg%2B&RelayState="+state+"&other=x%ZZ"), id, state)
-	s.f.hd.postedAnswers.drop(state)
 
-	// A form of exactly postedFormMax bytes is taken.
-	acsSends(t, postToACS(t, s.f, id, sized(postedFormMax, state)), id, state)
+	// A form whose other fields do not decode, and a form of exactly
+	// postedFormMax bytes, are read and their answers judged: these prove
+	// nothing, and leave their start's mark.
+	acsLandsWith(t, "fields that do not decode", postToACS(t, s.f, id, "o%ZZ=1&SAMLResponse=PHg%2B&RelayState="+state+"&other=x%ZZ"), "login-mismatch")
+	if bookMarks(s.f.hd.postedAnswers) != 1 {
+		t.Fatal("a judged answer left no mark of its start")
+	}
+	s.f.hd.postedAnswers.drop(state)
+	acsLandsWith(t, "a form of postedFormMax bytes", postToACS(t, s.f, id, sized(postedFormMax, state)), "login-mismatch")
 	s.f.hd.postedAnswers.drop(state)
 
 	rec := postToACS(t, s.f, id, "SAMLResponse=PHg%2B&RelayState="+state, navigation("same-origin"))
@@ -489,15 +525,18 @@ func TestTheFormIsBounded(t *testing.T) {
 func TestKeptAnswersAreCapped(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
-	s.f.hd.postedAnswers = newAnswerBook(300<<10, postedAnswerShares)
 	id := s.liveSAML(t)
-	_, first := samlStart(t, s.f, id, false)
-	_, second := samlStart(t, s.f, id, false)
-	big := strings.Repeat("A", 200<<10)
-	acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {first}}.Encode()), id, first)
-	acsBusy(t, "a post past the cap", postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {second}}.Encode()))
-	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 200<<10 {
-		t.Fatalf("the book keeps %d answers of %d bytes, want the first alone", n, total)
+	firstURL, first := samlStart(t, s.f, id, false)
+	secondURL, _ := samlStart(t, s.f, id, false)
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, firstURL).Encode()), id, first)
+	b := s.f.hd.postedAnswers
+	size := keptFor(t, b, first).size()
+	b.mu.Lock()
+	b.max = 2*size - 1
+	b.mu.Unlock()
+	acsBusy(t, "a post past the cap", postToACS(t, s.f, id, s.idp.Answer(t, secondURL).Encode()))
+	if n, total := bookHolds(b); n != 1 || total != size {
+		t.Fatalf("the book keeps %d results of %d bytes, want the first alone", n, total)
 	}
 }
 
@@ -508,33 +547,35 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
 	bookEmpty(t, "after a sign-in", s.f)
 
-	before := guesses(s.f)
-	s.idp.Tamper("signature")
-	landsOn(t, samlSignInRec(t, s.f, s.idp, id, false), "/app/sign-in?login=login-mismatch")
-	bookEmpty(t, "after a bad proof", s.f)
-	if n := guesses(s.f); n != before+1 {
-		t.Fatalf("a bad proof counted %d guesses, want 1", n-before)
+	// A person proved without the required value: the result is kept,
+	// and the callback refuses it, leaving neither the start nor its result.
+	r := newSAMLFixture(t)
+	staff := r.createKind(t, "saml")
+	r.adoptSAMLWith(t, staff, map[string]any{"requiredClaim": "groups", "requiredValue": "staff"})
+	if _, err := r.f.db.SetProviderEnabled(staff, true, nil, time.Time{}); err != nil {
+		t.Fatal(err)
 	}
-
-	// The provider's refusal of this start lands cancelled, counts nothing
-	// and leaves neither the start nor its answer.
-	before = guesses(s.f)
-	authURL, cookie := samlStart(t, s.f, id, false)
-	s.idp.Tamper("status-denied")
-	rec := toCallback(t, s.f, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), cookie)
-	landsOn(t, rec, "/app/sign-in?login=cancelled")
+	r.idp.NextSignIn(samltest.Person{Attributes: map[string][]string{"groups": {"contractors"}}})
+	authURL, cookie := samlStart(t, r.f, staff, false)
+	acs := postToACS(t, r.f, staff, r.idp.Answer(t, authURL).Encode())
+	acsSends(t, acs, staff, cookie)
+	if kept := keptFor(t, r.f.hd.postedAnswers, cookie); kept.result != companylogin.ResultOtherTenant {
+		t.Fatalf("the book keeps %+v, want a person refused for the required value", kept)
+	}
+	rec := toCallback(t, r.f, acs, cookie)
+	landsOn(t, rec, "/app/sign-in?login=no-access&reason=not-a-member")
 	if !clearsCookie(rec, loginCookie) {
 		t.Fatalf("a refusal kept the sign-in cookie: %v", rec.Header().Values("Set-Cookie"))
 	}
-	bookEmpty(t, "after the provider's refusal", s.f)
-	if n := guesses(s.f); n != before {
-		t.Fatalf("the provider's refusal counted %d guesses", n-before)
+	bookEmpty(t, "after the refusal", r.f)
+	if bookMarks(r.f.hd.postedAnswers) != 0 {
+		t.Fatal("the callback left a mark")
 	}
-	if _, err := s.f.db.LiveLoginStart(cookie, time.Now()); err == nil {
+	if _, err := r.f.db.LiveLoginStart(cookie, time.Now()); err == nil {
 		t.Fatal("the refused start is still live")
 	}
 
-	// A callback that never comes: the answer goes when its start expires,
+	// A callback that never comes: the result goes when its start expires,
 	// at the next keep.
 	authURL, cookie = samlStart(t, s.f, id, false)
 	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
@@ -544,11 +585,11 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 	}
 	authURL, cookie = samlStart(t, s.f, id, false)
 	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
-	if err := s.f.hd.postedAnswers.keep("sweeper", []byte("x"), signInAddrOf("192.0.2.9"), later.Add(time.Minute), later); err != nil {
+	if err := s.f.hd.postedAnswers.keep("sweeper", sized(1), signInAddrOf("192.0.2.9"), later.Add(time.Minute), later); err != nil {
 		t.Fatal(err)
 	}
 	if n, total := bookHolds(s.f.hd.postedAnswers); n != 1 || total != 1 {
-		t.Fatalf("after the sweep the book keeps %d answers of %d bytes, want the sweeper's alone", n, total)
+		t.Fatalf("after the sweep the book keeps %d results of %d bytes, want the sweeper's alone", n, total)
 	}
 	s.f.hd.postedAnswers.drop("sweeper")
 	bookEmpty(t, "after the expiry", s.f)
@@ -618,11 +659,16 @@ func (s samlFixture) pendingSAML(t *testing.T, id string, extra map[string]any) 
 }
 
 // samlTest runs the administrator's test of the login id through the fake,
-// the ACS and the callback, and answers the callback's answer.
+// the ACS and the callback, and answers the callback's answer, or the ACS's
+// when it refuses the answer.
 func (s samlFixture) samlTest(t *testing.T, id string) *httptest.ResponseRecorder {
 	t.Helper()
 	authURL, cookie := s.beginTest(t, id)
-	return toCallback(t, s.f, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), cookie)
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode())
+	if !strings.HasPrefix(acs.Header().Get("Location"), "/login/") {
+		return acs
+	}
+	return toCallback(t, s.f, acs, cookie)
 }
 
 // samlStillPending fails unless the login id is as before and details
@@ -663,6 +709,10 @@ func TestASAMLTestSignIn(t *testing.T) {
 		s.idp.Tamper("status-denied")
 		rec := s.samlTest(t, id)
 		landsRefused(t, rec, "cancelled")
+		mintsNothing(t, "a cancelled test", rec)
+		if v := rec.Header().Values("Set-Cookie"); len(v) != 0 {
+			t.Fatalf("the ACS set cookies %v", v)
+		}
 		s.samlStillPending(t, "a cancelled test", id, before)
 	})
 	t.Run("a bad proof", func(t *testing.T) {
@@ -675,8 +725,8 @@ func TestASAMLTestSignIn(t *testing.T) {
 		s.idp.Tamper("signature")
 		landsRefused(t, s.samlTest(t, id), "login-mismatch")
 		s.samlStillPending(t, "a test with a forged answer", id, before)
-		if got := guesses(s.f); got != n+1 {
-			t.Fatalf("a forged answer counted %d guesses, want 1", got-n)
+		if got := guesses(s.f); got != n {
+			t.Fatalf("a forged answer counted %d guesses, want none", got-n)
 		}
 	})
 	t.Run("not a member", func(t *testing.T) {
@@ -864,27 +914,31 @@ func TestAStartWithNoAddressIsNotReady(t *testing.T) {
 	}
 }
 
-// Each kept answer is charged to the address that made its start, never to
+// Each kept result is charged to the address that made its start, never to
 // the one that posts it: one address's starts keep at most its share, while
-// another address's answer is still kept and signs in.
+// another address's result is still kept and signs in.
 func TestAnAddressKeepsNoMoreThanItsShare(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
 	id := s.liveSAML(t)
 	a, b := "198.51.100.61:4000", "198.51.100.62:4000"
-	big := strings.Repeat("A", 250<<10)
-	var states []string
+	var urls, states []string
 	for range 5 {
-		_, state := samlStart(t, s.f, id, false, from(a))
-		states = append(states, state)
+		authURL, state := samlStart(t, s.f, id, false, from(a))
+		urls, states = append(urls, authURL), append(states, state)
 	}
-	for _, state := range states[:4] {
-		acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {state}}.Encode(), from(b)), id, state)
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, urls[0]).Encode(), from(b)), id, states[0])
+	size := keptFor(t, s.f.hd.postedAnswers, states[0]).size()
+	book := s.f.hd.postedAnswers
+	book.mu.Lock()
+	book.shares = answerShares{perAddress: 4 * size, perNetwork: 8 * size, perWideNetwork: 16 * size}
+	book.mu.Unlock()
+	for i := 1; i < 4; i++ {
+		acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, urls[i]).Encode(), from(b)), id, states[i])
 	}
-	acsBusy(t, "a post past the address's share",
-		postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b)))
-	if n, total := bookHolds(s.f.hd.postedAnswers); n != 4 || total != 4*int64(len(big)) {
-		t.Fatalf("the book keeps %d answers of %d bytes, want the address's four", n, total)
+	acsBusy(t, "a post past the address's share", postToACS(t, s.f, id, s.idp.Answer(t, urls[4]).Encode(), from(b)))
+	if n, total := bookHolds(book); n != 4 || total != 4*size {
+		t.Fatalf("the book keeps %d results of %d bytes, want the address's four", n, total)
 	}
 
 	// b's own sign-in, its form posted from a's address, is kept and signs in.
@@ -894,9 +948,10 @@ func TestAnAddressKeepsNoMoreThanItsShare(t *testing.T) {
 	acsSends(t, acs, id, cookie)
 	landsSignedIn(t, "another address's sign-in", toCallback(t, s.f, acs, cookie))
 
-	// A share freed is a share to spend again.
-	s.f.hd.postedAnswers.drop(states[0])
-	acsSends(t, postToACS(t, s.f, id, url.Values{"SAMLResponse": {big}, "RelayState": {states[4]}}.Encode(), from(b)), id, states[4])
+	// A share freed is a share to spend again, by a start that took no post.
+	authURL, state := samlStart(t, s.f, id, false, from(a))
+	book.drop(states[0])
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(b)), id, state)
 }
 
 // A start whose row names another login than the route's keeps nothing.
@@ -922,7 +977,7 @@ func TestTheACSKeepsNothingForAnotherLoginsStart(t *testing.T) {
 	bookEmpty(t, "another login's start", s.f)
 }
 
-// The book charges an answer to every key of its start's address: an IPv4
+// The book charges a result to every key of its start's address: an IPv4
 // address its share, an IPv6 /64 its own, its /48 and its /32 theirs; and
 // what is charged goes back exactly when the bytes do, on take, drop and
 // sweep.
@@ -933,7 +988,7 @@ func TestTheBookChargesTheStartsAddress(t *testing.T) {
 	until := now.Add(time.Minute)
 	keep := func(raw, ip string, n int) error {
 		t.Helper()
-		return b.keep(raw, make([]byte, n), signInAddrOf(ip), until, now)
+		return b.keep(raw, sized(n), signInAddrOf(ip), until, now)
 	}
 	ok := func(what string, err error) {
 		t.Helper()
@@ -973,7 +1028,7 @@ func TestTheBookChargesTheStartsAddress(t *testing.T) {
 
 	// The sweep at a later keep takes every expired answer and its charges.
 	later := until.Add(time.Second)
-	ok("the sweeper", b.keep("sweeper", []byte("x"), signInAddrOf("2001:db8:1:1::9"), later.Add(time.Minute), later))
+	ok("the sweeper", b.keep("sweeper", sized(1), signInAddrOf("2001:db8:1:1::9"), later.Add(time.Minute), later))
 	b.drop("sweeper")
 	b.mu.Lock()
 	charged, n, total := len(b.charged), len(b.m), b.total
@@ -1000,14 +1055,14 @@ func TestAStartFromBeforeARestartIsChargedApart(t *testing.T) {
 	b.mu.Lock()
 	got := b.charged["addr|"+unheldStart.addrKey]
 	b.mu.Unlock()
-	if got != int64(len(posted.Get("SAMLResponse"))) {
-		t.Fatalf("the unheld start's answer charged %d bytes to the shared key, want %d", got, len(posted.Get("SAMLResponse")))
+	if want := keptFor(t, b, cookie).size(); got != want {
+		t.Fatalf("the unheld start's result charged %d bytes to the shared key, want %d", got, want)
 	}
 	landsSignedIn(t, "a start from before a restart", toCallback(t, s.f, acs, cookie))
 	bookEmpty(t, "after the sign-in", s.f)
 }
 
-// An answer is kept for the hand-over to the callback, answerKept, and then
+// A result is kept for the hand-over to the callback, answerKept, and then
 // leaves its bytes to its address's share; a mark of it stays until its start
 // expires, so a second post for that start keeps nothing. The accounting
 // is exact once the marks go.
@@ -1017,29 +1072,29 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	now := time.Now()
 	expires := now.Add(metadb.LoginStartTTL)
 	by := signInAddrOf("198.51.100.7")
-	if err := b.keep("a", make([]byte, 100), by, expires, now); err != nil {
+	if err := b.keep("a", sized(100), by, expires, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.keep("b", make([]byte, 1), by, expires, now); !errors.Is(err, errAnswersFull) {
+	if err := b.keep("b", sized(1), by, expires, now); !errors.Is(err, errAnswersFull) {
 		t.Fatalf("a second answer past the share = %v, want errAnswersFull", err)
 	}
 	if _, ok := b.take("a", now.Add(answerKept)); ok {
 		t.Fatal("an answer was taken answerKept after its post")
 	}
-	if err := b.keep("a", make([]byte, 100), by, expires, now); err != nil {
+	if err := b.keep("a", sized(100), by, expires, now); err != nil {
 		t.Fatal(err)
 	}
 
 	// The sweep at a later keep: a's bytes go back to the address's share,
 	// a's mark stays.
 	later := now.Add(answerKept + time.Second)
-	if err := b.keep("b", make([]byte, 100), by, expires, later); err != nil {
+	if err := b.keep("b", sized(100), by, expires, later); err != nil {
 		t.Fatalf("the address's answer after the hand-over: %v", err)
 	}
 	if n, total := bookHolds(b); n != 1 || total != 100 || bookMarks(b) != 1 {
 		t.Fatalf("after the sweep: %d answers of %d bytes and %d marks, want b's alone and a's mark", n, total, bookMarks(b))
 	}
-	if err := b.keep("a", []byte("again"), signInAddrOf("198.51.100.8"), expires, later); !errors.Is(err, errAnswerKept) {
+	if err := b.keep("a", sized(5), signInAddrOf("198.51.100.8"), expires, later); !errors.Is(err, errAnswerKept) {
 		t.Fatalf("a second post after the sweep = %v, want errAnswerKept", err)
 	}
 	b.mu.Lock()
@@ -1054,7 +1109,7 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 
 	// A start that expires within answerKept keeps its answer until then.
 	short := now.Add(10 * time.Second)
-	if err := b.keep("c", make([]byte, 50), signInAddrOf("198.51.100.9"), short, now); err != nil {
+	if err := b.keep("c", sized(50), signInAddrOf("198.51.100.9"), short, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := b.take("c", short); ok {
@@ -1063,7 +1118,7 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 
 	// Past the starts' expiry every mark goes, and nothing stays charged.
 	gone := expires.Add(time.Second)
-	if err := b.keep("sweeper", []byte("x"), signInAddrOf("192.0.2.9"), gone.Add(time.Minute), gone); err != nil {
+	if err := b.keep("sweeper", sized(1), signInAddrOf("192.0.2.9"), gone.Add(time.Minute), gone); err != nil {
 		t.Fatal(err)
 	}
 	b.drop("sweeper")
@@ -1075,15 +1130,16 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	}
 }
 
-// Sixteen addresses filling the book with four answers of 256 KiB each stop
-// another address's answer only for the hand-over: a seventeenth address's
-// answer posted more than answerKept later is kept.
+// A full book stops another address's result only for the hand-over:
+// sixteen addresses filling it with four results of 256 KiB each (far
+// past a SAML result's bound, to fill it) leave a seventeenth address's result
+// kept once more than answerKept has passed.
 func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
 	t.Parallel()
 	b := newAnswerBook(postedAnswersMax, postedAnswerShares)
 	now := time.Now()
 	expires := now.Add(metadb.LoginStartTTL)
-	answer := make([]byte, postedFormMax-61)
+	answer := sized(postedFormMax - 61)
 	for i := range 16 {
 		for j := range 4 {
 			if err := b.keep(fmt.Sprintf("s-%d-%d", i, j), answer, signInAddrOf(fmt.Sprintf("203.0.113.%d", i+1)), expires, now); err != nil {
@@ -1092,10 +1148,10 @@ func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
 		}
 	}
 	seventeenth := signInAddrOf("203.0.113.99")
-	if err := b.keep("t-1", make([]byte, 6000), seventeenth, expires, now.Add(answerKept-time.Second)); !errors.Is(err, errAnswersFull) {
+	if err := b.keep("t-1", sized(6000), seventeenth, expires, now.Add(answerKept-time.Second)); !errors.Is(err, errAnswersFull) {
 		t.Fatalf("an answer while the book is full = %v, want errAnswersFull", err)
 	}
-	if err := b.keep("t-2", make([]byte, 6000), seventeenth, expires, now.Add(answerKept+time.Second)); err != nil {
+	if err := b.keep("t-2", sized(6000), seventeenth, expires, now.Add(answerKept+time.Second)); err != nil {
 		t.Fatalf("an answer after the hand-over: %v", err)
 	}
 	if n, total := bookHolds(b); n != 1 || total != 6000 || bookMarks(b) != 64 {
@@ -1154,5 +1210,166 @@ func TestTheACSReadsNoBodyForNoLogin(t *testing.T) {
 		if n := reads.Load(); n != 0 {
 			t.Fatalf("%s: the body was read %d times", what, n)
 		}
+	}
+}
+
+// samlAddr is the i-th address a test's browser comes from, apart from
+// acsAddr and from every other test address.
+func samlAddr(i int) string { return fmt.Sprintf("203.0.113.%d:4000", 100+i) }
+
+// A forged answer is refused at the ACS as the callback would have refused
+// it: on the sign-in page with login-mismatch, keeping nothing, setting no
+// cookie and counting no guess. Its start takes no other post, and the
+// callback that follows lands login-expired.
+func TestAForgedAnswerKeepsNothing(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	for i, c := range []struct{ what, sign, tamper string }{
+		{"a broken signature", "assertion", "signature"},
+		{"an unsigned answer", "none", ""},
+		{"another key's signature", "both", "otherkey"},
+	} {
+		addr := from(samlAddr(i))
+		s.idp.Sign(c.sign)
+		s.idp.Tamper(c.tamper)
+		authURL, cookie := samlStart(t, s.f, id, false, addr)
+		acsLandsWith(t, c.what, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), addr), "login-mismatch")
+		bookEmpty(t, c.what, s.f)
+		s.idp.Sign("assertion")
+		acsLands(t, c.what+", then a good answer", postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), addr))
+		bookEmpty(t, c.what+", then a good answer", s.f)
+		rec := s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, addr)
+		landsOn(t, rec, "/app/sign-in?login=login-expired")
+		mintsNothing(t, c.what, rec)
+		if n := len(failures(s.f.hd.limits.login, loginGuessPrefix+addrKey(strings.Split(samlAddr(i), ":")[0]))); n != 0 {
+			t.Fatalf("%s: counted %d guesses", c.what, n)
+		}
+	}
+	landsSignedIn(t, "a good sign-in after the forged ones", samlSignInRec(t, s.f, s.idp, id, false))
+}
+
+// Sixteen addresses posting forged answers of 256 KiB to four starts each
+// leave the book's bytes as they were, and a seventeenth address signs in.
+func TestForgedAnswersLeaveTheBookEmpty(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	for i := range 16 {
+		addr := from(samlAddr(i))
+		for range 4 {
+			authURL, cookie := samlStart(t, s.f, id, false, addr)
+			s.idp.Tamper("signature")
+			posted := s.idp.Answer(t, authURL)
+			// Spaces in the answer are dropped before it is decoded, so the
+			// forged answer is judged as signed and fills the whole form.
+			head := url.Values{"RelayState": {cookie}, "SAMLResponse": {posted.Get("SAMLResponse")}}.Encode()
+			posted.Set("SAMLResponse", posted.Get("SAMLResponse")+strings.Repeat(" ", postedFormMax-len(head)))
+			body := posted.Encode()
+			if len(body) != postedFormMax {
+				t.Fatalf("the forged form is %d bytes, want %d", len(body), postedFormMax)
+			}
+			acsLandsWith(t, "a forged answer of 256 KiB", postToACS(t, s.f, id, body, addr), "login-mismatch")
+		}
+	}
+	if n, total := bookHolds(s.f.hd.postedAnswers); n != 0 || total != 0 {
+		t.Fatalf("the forged answers left %d answers of %d bytes kept, want none", n, total)
+	}
+	authURL, cookie := samlStart(t, s.f, id, false, from(samlAddr(16)))
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(samlAddr(16)))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "a seventeenth address's sign-in", toCallback(t, s.f, acs, cookie, from(samlAddr(16))))
+}
+
+// Every published signature-wrapping shape, in the signing mode it wraps,
+// and every answer a good signature binds to another party, request or
+// place, under each of the three signing modes, is refused at the ACS: it
+// keeps nothing and its start signs nobody in.
+func TestTheACSRefusesWrappedAndTamperedAnswers(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: samltest.EvilNameID, Username: metadb.DefaultAdminName},
+		false, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	refused := func(what string, answer func(authURL string) url.Values) {
+		t.Helper()
+		addr := from(samlAddr(i))
+		i++
+		authURL, cookie := samlStart(t, s.f, id, false, addr)
+		acsLandsWith(t, what, postToACS(t, s.f, id, answer(authURL).Encode(), addr), "login-mismatch")
+		bookEmpty(t, what, s.f)
+		rec := s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, addr)
+		landsOn(t, rec, "/app/sign-in?login=login-expired")
+		mintsNothing(t, what, rec)
+	}
+	for _, shape := range []string{"XSW1", "XSW2", "XSW3", "XSW4", "XSW5", "XSW6", "XSW7", "XSW8"} {
+		mode := "assertion"
+		if shape == "XSW1" || shape == "XSW2" {
+			mode = "response"
+		}
+		s.idp.Sign(mode)
+		refused(shape, func(authURL string) url.Values { return s.idp.Wrap(t, s.idp.Answer(t, authURL), shape) })
+	}
+	for _, mode := range []string{"assertion", "response", "both"} {
+		for _, tamper := range []string{"signature", "otherkey", "issuer", "audience", "no-audience", "recipient",
+			"destination", "inresponseto", "no-inresponseto", "expired", "notbefore", "two-assertions", "encrypted"} {
+			s.idp.Sign(mode)
+			s.idp.Tamper(tamper)
+			refused(mode+"/"+tamper, func(authURL string) url.Values { return s.idp.Answer(t, authURL) })
+		}
+	}
+	if n := guesses(s.f); n != 0 {
+		t.Fatalf("the refused answers counted %d guesses", n)
+	}
+}
+
+// A provider's refusal of the start is the cancel the callback would have
+// landed: on the sign-in page with cancelled, keeping nothing.
+func TestTheProvidersRefusalLandsCancelledAtTheACS(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	s.idp.Tamper("status-denied")
+	acsLandsWith(t, "the provider's refusal", postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), "cancelled")
+	bookEmpty(t, "the provider's refusal", s.f)
+	if n := guesses(s.f); n != 0 {
+		t.Fatalf("the provider's refusal counted %d guesses", n)
+	}
+	landsOn(t, s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, from(acsAddr)), "/app/sign-in?login=login-expired")
+}
+
+// Nothing a refused answer names reaches the server's log or the audit
+// log: the ACS writes no entry, and logs nothing of the answer.
+func TestARefusedAnswerReachesNoLog(t *testing.T) {
+	buf := captureLog(t)
+	s := newSAMLFixture(t)
+	auditOn(t, s.f.hd)
+	audit := auditFixture{log: s.f.hd.auditLog}
+	id := s.liveSAML(t)
+	before := len(audit.entries(t))
+	const marker = "forged-marker"
+	s.idp.NextSignIn(samltest.Person{NameID: marker + "-subject",
+		Attributes: map[string][]string{"email": {marker + "@evil.example"}, "displayName": {marker + " name"}}})
+	for i, c := range []struct{ sign, tamper, want string }{
+		{"assertion", "signature", "login-mismatch"},
+		{"none", "", "login-mismatch"},
+		{"assertion", "audience", "login-mismatch"},
+		{"assertion", "status-denied", "cancelled"},
+	} {
+		addr := from(samlAddr(i))
+		s.idp.Sign(c.sign)
+		s.idp.Tamper(c.tamper)
+		authURL, _ := samlStart(t, s.f, id, false, addr)
+		acsLandsWith(t, c.sign+"/"+c.tamper, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), addr), c.want)
+	}
+	if strings.Contains(buf.String(), marker) {
+		t.Fatalf("the log names what a refused answer said:\n%s", buf)
+	}
+	if got := audit.entries(t); len(got) != before {
+		t.Fatalf("the refused answers wrote %d audit entries: %+v", len(got)-before, got[before:])
 	}
 }

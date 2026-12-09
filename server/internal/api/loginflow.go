@@ -306,6 +306,13 @@ func toSignIn(w http.ResponseWriter, r *http.Request, err error) {
 // "error".
 func toLoginPage(w http.ResponseWriter, r *http.Request, page string, err error) {
 	clearLoginCookie(w)
+	toWebClient(w, r, loginPageAddress(page, err))
+}
+
+// loginPageAddress is the web client's page with err's code, and with the
+// reason a no-access refusal names; an error without a code (a fault of this
+// server, logged by refusalOf) is "error".
+func loginPageAddress(page string, err error) string {
 	rf := refusalOf(err)
 	q := url.Values{"login": {rf.code}}
 	if rf.code == "" {
@@ -314,7 +321,7 @@ func toLoginPage(w http.ResponseWriter, r *http.Request, page string, err error)
 	if reason, ok := rf.extra["reason"].(string); ok {
 		q.Set("reason", reason)
 	}
-	toWebClient(w, r, page+"?"+q.Encode())
+	return page + "?" + q.Encode()
 }
 
 // loginOn reports whether p is on, with verified credentials, and of a kind
@@ -666,28 +673,27 @@ func aNavigation(w http.ResponseWriter, r *http.Request) bool {
 // (fromTheProvider; login-mismatch); the start the sign-in cookie names is consumed (none,
 // unknown or expired: login-expired) and must carry the query's state, name
 // this route's provider and be a sign-in, a connect, an app's sign-in or a
-// test (login-mismatch). A test (logintest.go) reads the login's pending
-// slot once here (pendingSlot: provider-not-ready when nothing waits there);
-// a slot holding another save than the one the test started from, even of
-// the same values, is login-expired, before the provider is built or asked
-// and counted as no guess (sameSave). Otherwise the slot gives the test its
-// provider (buildPending) and tenants, whether the login is on or not; a
-// test owes no redirect address and asks no directory; once the provider
-// finishes, finishTest decides it, and it lands on the administrator's
-// logins page with tested=<id>. For every other start the
-// login must take a sign-in now (provider-not-ready). The provider is
-// handed the query without the answer field of any kind that answers by
-// HTTP-POST; for such a login the answer the ACS kept for the start is
-// taken and handed instead (callbackValues), none kept being
-// login-expired, and whatever the callback answers, no answer stays kept
-// for the cookie's start. While the login owes its provider a new redirect
+// test (login-mismatch). The start's login is read as it is now
+// (finishingLogin): a test reads the login's pending slot once
+// (logintest.go), counting no guess when it no longer holds the save the
+// test started from, and owes no redirect address and asks no directory;
+// once the provider finishes, finishTest decides it, and it lands on the
+// administrator's logins page with tested=<id>. For every other start the
+// login must take a sign-in now (provider-not-ready). A login whose kind
+// answers by HTTP-POST takes the result the ACS checked and kept for the
+// start (answerBook.take), none kept being login-expired, and is never
+// handed the query; whatever the callback answers, nothing stays kept for
+// the cookie's start. Any other login's provider is handed the query
+// without the answer field of a kind that answers by HTTP-POST
+// (callbackQuery). While the login owes its provider a new redirect
 // address (newRedirect) only an administrator's connect goes on, which,
 // once it binds, records the address as proved (proveRedirect) for PATCH
 // {"redirectDone"}; the provider finishes the sign-in (a cancel lands as
-// "cancelled", a bad proof
-// is login-mismatch, no answer provider-unavailable) and its directory must
-// call the person a member (memberNow). finishSignIn then decides for a
-// sign-in and an app's sign-in, and finishConnect for a connect. Every
+// "cancelled", a bad proof is login-mismatch, no answer
+// provider-unavailable), or the result the ACS kept is the finish, and the
+// directory must call the person a member (memberNow). finishSignIn then
+// decides for a sign-in and an app's sign-in, and finishConnect for a
+// connect. Every
 // answer lands on the web client: on the sign-in page until the start is
 // consumed, and then on its purpose's page (landingPage). Only a start
 // that does not carry the callback's state or the provider's proof counts
@@ -752,44 +758,19 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	test := st.Purpose == purposeTest
-	var (
-		prov    companylogin.Provider
-		roster  companylogin.Roster
-		p       metadb.LoginProvider
-		proven  metadb.PendingCredentials
-		tenants []string
-	)
-	if test {
-		// The pending slot is read once: it must still hold the save the
-		// test started from (sameSave, before the provider is built or
-		// asked), and then it builds the provider, holds the person to its
-		// tenants and is what a success adopts.
-		var digest string
-		if p, err = h.db.LoginProvider(st.ProviderID); err == nil {
-			proven, digest, err = h.pendingSlot(p)
-		}
-		if err == nil && !sameSave(st, digest) {
-			err = metadb.ErrLoginExpired
-		}
-		if err == nil {
-			prov, err = h.buildPending(r.Context(), p, proven)
-		}
-		tenants = pendingTenantIDs(proven)
-	} else {
-		prov, roster, p, err = h.logins.provider(r.Context(), st.ProviderID)
-		tenants = tenantIDs(p)
-	}
+	fl, err := h.finishingLogin(r.Context(), st)
+	p := fl.p
 	if err != nil {
-		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
-			err = providerNotReady(p.Label)
-		}
-		land(unavailableIfUnreachable(err))
+		land(err)
 		return
 	}
-	vals, ok := h.callbackValues(r, p, raw, now)
-	if !ok {
-		land(metadb.ErrLoginExpired)
-		return
+	k, _ := kindOf(p.Kind)
+	var checked checkedAnswer
+	if k.postBinding != nil {
+		if checked, ok = h.postedAnswers.take(raw, now); !ok {
+			land(metadb.ErrLoginExpired)
+			return
+		}
 	}
 	redirect, err := h.redirectURL(st.ProviderID)
 	if err != nil {
@@ -803,8 +784,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
-	idn, result := prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
-		RedirectURL: redirect, Tenants: tenants}, vals)
+	idn, result := checked.idn, checked.result
+	if k.postBinding == nil {
+		idn, result = fl.prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
+			RedirectURL: redirect, Tenants: fl.tenants}, callbackQuery(r))
+	}
 	idn = displayed(idn)
 	switch result {
 	case companylogin.ResultOK:
@@ -828,7 +812,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if test {
-		if err := h.finishTest(r, st, p, proven, redirect, idn, now); err != nil {
+		if err := h.finishTest(r, st, p, fl.proven, redirect, idn, now); err != nil {
 			land(err)
 			return
 		}
@@ -836,7 +820,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		toWebClient(w, r, adminLoginsPage+"?"+url.Values{"tested": {p.ID}}.Encode())
 		return
 	}
-	if err := h.memberNow(ctx, roster, p, idn, st.Purpose, now); err != nil {
+	if err := h.memberNow(ctx, fl.roster, p, idn, st.Purpose, now); err != nil {
 		if signingIn(st) {
 			h.auditLoginRefusedFor(r, p.ID, idn.Subject, err)
 		}
@@ -858,6 +842,61 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
 		land(err)
 	}
+}
+
+// finishingLogin is what a start finishes with: the provider and directory
+// of its login, the login's record, for a test the waiting details it
+// proves, and the tenants the person must be in.
+type finishingLogin struct {
+	prov    companylogin.Provider
+	roster  companylogin.Roster
+	p       metadb.LoginProvider
+	proven  metadb.PendingCredentials
+	tenants []string
+}
+
+// finishingLogin answers what the start st finishes with, as its login is
+// now. A test (logintest.go) reads the login's pending slot once
+// (pendingSlot: provider-not-ready when nothing waits there); a slot holding
+// another save than the one the test started from, even of the same values,
+// is login-expired before its provider is built (sameSave); otherwise the
+// slot gives the test its provider (buildPending) and tenants, whether the
+// login is on or not. Any other start's login must take a sign-in now
+// (loginRegistry.provider): an unknown or unready one is provider-not-ready,
+// one that cannot be reached provider-unavailable. The record is answered
+// with every refusal it was read for.
+func (h *handler) finishingLogin(ctx context.Context, st metadb.LoginStart) (finishingLogin, error) {
+	var (
+		fl  finishingLogin
+		err error
+	)
+	if st.Purpose == purposeTest {
+		// The pending slot is read once: it must still hold the save the
+		// test started from (sameSave, before the provider is built or
+		// asked), and then it builds the provider, holds the person to its
+		// tenants and is what a success adopts.
+		var digest string
+		if fl.p, err = h.db.LoginProvider(st.ProviderID); err == nil {
+			fl.proven, digest, err = h.pendingSlot(fl.p)
+		}
+		if err == nil && !sameSave(st, digest) {
+			err = metadb.ErrLoginExpired
+		}
+		if err == nil {
+			fl.prov, err = h.buildPending(ctx, fl.p, fl.proven)
+		}
+		fl.tenants = pendingTenantIDs(fl.proven)
+	} else {
+		fl.prov, fl.roster, fl.p, err = h.logins.provider(ctx, st.ProviderID)
+		fl.tenants = tenantIDs(fl.p)
+	}
+	if err != nil {
+		if errors.Is(err, metadb.ErrNoSuchProvider) || errors.Is(err, metadb.ErrProviderNotReady) {
+			err = providerNotReady(fl.p.Label)
+		}
+		return fl, unavailableIfUnreachable(err)
+	}
+	return fl, nil
 }
 
 // displayValueMax bounds the email and the display name a provider names a

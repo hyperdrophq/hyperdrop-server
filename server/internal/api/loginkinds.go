@@ -91,8 +91,12 @@ type loginKind struct {
 }
 
 // postBinding is the form a provider posts its answer in: the field holding
-// the answer and the one holding the start's state.
-type postBinding struct{ answer, state string }
+// the answer and the one holding the start's state, and the most bytes the
+// checked result of an answer may hold (checkedAnswer.size).
+type postBinding struct {
+	answer, state string
+	resultMax     int64
+}
 
 // bodyOr is the bound on a credentials or paste body for a login of the
 // kind k: its own (bodyMax), else def.
