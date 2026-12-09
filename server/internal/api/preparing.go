@@ -169,6 +169,14 @@ func (h *handler) reportPreparing(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ForgetExpired is the housekeeping's pass over what the server holds in
+// memory for company sign-ins: every answer-book entry whose start has
+// expired at now goes, and every result past its time gives its bytes
+// back, whether or not a post or a callback comes to sweep the book.
+func (s *Server) ForgetExpired(now time.Time) {
+	s.h.postedAnswers.sweepExpired(now)
+}
+
 // PreparingReportedSince is the empty sweep's liveness question: whether a
 // sender reported on any file of the share after since.
 func (s *Server) PreparingReportedSince(shareID string, since time.Time) bool {

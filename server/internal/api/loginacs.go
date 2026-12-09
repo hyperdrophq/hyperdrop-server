@@ -42,6 +42,10 @@ const (
 	postedAnswersPerAddress     = 1 << 20
 	postedAnswersPerNetwork     = 2 << 20
 	postedAnswersPerWideNetwork = 4 << 20
+	// keptEntryBytes is what each entry of the book is charged beside its
+	// result, a claim and a mark included: its key, its record and its
+	// place in the map, so the same bounds hold how many there are.
+	keptEntryBytes = 256
 )
 
 // answerShares are the most bytes of kept results the starts of one address
@@ -105,16 +109,18 @@ func (a checkedAnswer) size() int64 {
 // answerBook holds the checked results of the answers posted to the ACS, in
 // memory only, each under a hash of its start's raw state (loginStartKey)
 // for answerKept after its post, or until its start expires when that comes
-// first: at most max bytes of them at once (checkedAnswer.size), and of
-// those at most each key's share (answerShares) for the starts one address
-// made, whoever posts the answers. One start takes one post ever: a post
+// first: at most max bytes of them at once, each entry charged
+// keptEntryBytes and its result's size (checkedAnswer.size), and of those at
+// most each key's share (answerShares) for the starts one address made,
+// whoever posts the answers. One start takes one post ever: a post
 // claims its start (claim) before its answer is checked, so a second post,
 // at the same time or later, is refused without a check; the claim then
 // holds the result (fill), or stays a mark of a post refused at its check
 // (refuse). The start's callback closes its entry (close), after which no
 // post claims it, and takes the result (take). A mark, which a result whose
-// time is past or that was taken also becomes, holds no bytes, is charged
-// nothing and stays until the start expires.
+// time is past or that was taken also becomes, holds no result, is charged
+// keptEntryBytes and stays until the start expires. Every claim and close
+// sweeps the book, and so does the server's housekeeping (sweepExpired).
 type answerBook struct {
 	mu      sync.Mutex
 	m       map[string]keptAnswer
@@ -149,8 +155,9 @@ func newAnswerBook(max int64, shares answerShares) *answerBook {
 // claim takes the one post of the start of state raw, made from by and
 // expiring at expires, after sweeping the book at now (sweep): a mark until
 // expires, under the claim it answers, which fill or refuse settle. A start
-// that holds a claim, a result or a mark already is errAnswerKept, the book
-// unchanged.
+// that holds a claim, a result or a mark already is errAnswerKept; a mark
+// past the book's max, or past the share of any key of by, is
+// errAnswersFull. Neither changes the book.
 func (b *answerBook) claim(raw string, by signInAddr, expires, now time.Time) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -159,9 +166,42 @@ func (b *answerBook) claim(raw string, by signInAddr, expires, now time.Time) (u
 	if _, ok := b.m[k]; ok {
 		return 0, errAnswerKept
 	}
+	if !b.room(by, keptEntryBytes) {
+		return 0, errAnswersFull
+	}
 	b.claims++
 	b.m[k] = keptAnswer{claim: b.claims, until: expires, expires: expires, by: by}
+	b.charge(by, keptEntryBytes)
 	return b.claims, nil
+}
+
+// room reports whether n more bytes for a start made from by stay within the
+// book's max and every share of by. Runs under b.mu.
+func (b *answerBook) room(by signInAddr, n int64) bool {
+	if b.total+n > b.max {
+		return false
+	}
+	for _, c := range b.shares.of(by) {
+		if b.charged[c.key]+n > c.share {
+			return false
+		}
+	}
+	return true
+}
+
+// charge adds n bytes for a start made from by to the total and to each of
+// by's keys; a negative n gives them back, forgetting a key charged nothing.
+// Runs under b.mu.
+func (b *answerBook) charge(by signInAddr, n int64) {
+	if n == 0 {
+		return
+	}
+	b.total += n
+	for _, c := range b.shares.of(by) {
+		if b.charged[c.key] += n; b.charged[c.key] <= 0 {
+			delete(b.charged, c.key)
+		}
+	}
 }
 
 // fill keeps answer under the claim c of the start of state raw, until
@@ -179,13 +219,8 @@ func (b *answerBook) fill(raw string, c uint64, answer *checkedAnswer, now time.
 		return errAnswerKept
 	}
 	n := answer.size()
-	charges := b.shares.of(a.by)
-	full := b.total+n > b.max
-	for _, ch := range charges {
-		full = full || b.charged[ch.key]+n > ch.share
-	}
-	if full {
-		delete(b.m, k)
+	if !b.room(a.by, n) {
+		b.remove(k)
 		return errAnswersFull
 	}
 	a.answer, a.filled = answer, true
@@ -193,10 +228,7 @@ func (b *answerBook) fill(raw string, c uint64, answer *checkedAnswer, now time.
 		a.until = until
 	}
 	b.m[k] = a
-	b.total += n
-	for _, ch := range charges {
-		b.charged[ch.key] += n
-	}
+	b.charge(a.by, n)
 	return nil
 }
 
@@ -213,20 +245,28 @@ func (b *answerBook) refuse(raw string, c uint64) {
 	}
 }
 
-// close closes the start of state raw as its callback runs: no post claims
-// it after, and a check still running for it keeps nothing. A start with no
-// entry gets a closed mark until expires. It reports whether the start's
+// close closes the start of state raw, expiring at expires, as its callback
+// runs, after sweeping the book at now (sweep): no post claims it after,
+// and a check still running for it keeps nothing. A start with no entry
+// gets a closed mark, charged to by, when held says the server holds where
+// it was made from and the mark has room. It reports whether the start's
 // place on its address's caps may be freed: only when no post was checked
-// for it, or the one checked passed. A start whose post was refused, or is
-// being checked as it closes, keeps its place until it expires, so a check
-// that fails is never paid for with a place freed at once.
-func (b *answerBook) close(raw string, expires time.Time) (release bool) {
+// for it and nothing later can be, or the one checked passed. A start whose
+// post was refused, or is being checked as it closes, or that cannot be
+// marked, keeps its place until it expires, so a check that fails is never
+// paid for with a place freed at once.
+func (b *answerBook) close(raw string, by signInAddr, held bool, expires, now time.Time) (release bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.sweep(now)
 	k := loginStartKey(raw)
 	a, ok := b.m[k]
 	if !ok {
-		b.m[k] = keptAnswer{closed: true, until: expires, expires: expires}
+		if !held || !b.room(by, keptEntryBytes) {
+			return !held
+		}
+		b.m[k] = keptAnswer{closed: true, until: expires, expires: expires, by: by}
+		b.charge(by, keptEntryBytes)
 		return true
 	}
 	a.closed = true
@@ -234,8 +274,18 @@ func (b *answerBook) close(raw string, expires time.Time) (release bool) {
 	return a.filled
 }
 
-// bytes is what a is charged: its result's size, and nothing for a mark.
-func (a keptAnswer) bytes() int64 {
+// sweepExpired forgets every entry whose start has expired at now and gives
+// back what the results past their time hold (sweep): the housekeeping's
+// pass over the book, which no post or callback may come to run.
+func (b *answerBook) sweepExpired(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+}
+
+// resultBytes is what a's result is charged: its size, and nothing for a
+// mark.
+func (a keptAnswer) resultBytes() int64 {
 	if a.answer == nil {
 		return 0
 	}
@@ -250,7 +300,7 @@ func (b *answerBook) sweep(now time.Time) {
 		case !now.Before(a.expires):
 			b.remove(k)
 		case a.answer != nil && !now.Before(a.until):
-			b.refund(a)
+			b.charge(a.by, -a.resultBytes())
 			a.answer = nil
 			b.m[k] = a
 		}
@@ -276,7 +326,7 @@ func (b *answerBook) take(raw string, now time.Time) (checkedAnswer, bool) {
 }
 
 // spend turns whatever the start of state raw holds into a closed mark,
-// giving its bytes back (refund): what its callback leaves behind on every
+// giving its result's bytes back: what its callback leaves behind on every
 // way out.
 func (b *answerBook) spend(raw string) {
 	b.mu.Lock()
@@ -290,36 +340,20 @@ func (b *answerBook) spendLocked(k string) {
 	if !ok {
 		return
 	}
-	b.refund(a)
+	b.charge(a.by, -a.resultBytes())
 	a.answer, a.closed = nil, true
 	b.m[k] = a
 }
 
-// remove removes the entry under k, if any, giving its bytes back (refund).
-// Runs under b.mu.
+// remove removes the entry under k, if any, giving back all it was charged
+// (keptEntryBytes and its result's size). Runs under b.mu.
 func (b *answerBook) remove(k string) {
 	a, ok := b.m[k]
 	if !ok {
 		return
 	}
-	b.refund(a)
+	b.charge(a.by, -(keptEntryBytes + a.resultBytes()))
 	delete(b.m, k)
-}
-
-// refund takes the bytes of a's result off the total and off each key they
-// were charged to, forgetting a key charged nothing. A mark has none. Runs
-// under b.mu.
-func (b *answerBook) refund(a keptAnswer) {
-	n := a.bytes()
-	if n == 0 {
-		return
-	}
-	b.total -= n
-	for _, c := range b.shares.of(a.by) {
-		if b.charged[c.key] -= n; b.charged[c.key] <= 0 {
-			delete(b.charged, c.key)
-		}
-	}
 }
 
 // parsePostedForm reads a provider's form body (application/x-www-form-
@@ -477,7 +511,11 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 		by = unheldStart
 	}
 	claim, err := h.postedAnswers.claim(state, by, st.ExpiresAt, now)
-	if err != nil {
+	switch {
+	case errors.Is(err, errAnswersFull):
+		http.Redirect(w, r, webPath(signInPage)+"?login=error", http.StatusSeeOther)
+		return
+	case err != nil:
 		land()
 		return
 	}

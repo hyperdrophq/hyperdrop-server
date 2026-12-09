@@ -735,13 +735,14 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.postedAnswers.spend(raw)
-	// A start whose posted answer the ACS refused, or is checking now, keeps
-	// its place on its address's caps until it expires, so its check cannot
-	// be bought again by making a new start at once.
-	if h.postedAnswers.close(raw, now.Add(metadb.LoginStartTTL)) {
+	st, err := h.db.ConsumeLoginStart(raw, now)
+	// The start's place on its address's caps is freed here, except for a
+	// start whose posted answer the ACS refused, or is checking now: that
+	// one keeps its place until it expires, so its check cannot be bought
+	// again by making a new start at once (closePosted).
+	if err != nil || h.closePosted(raw, st, now) {
 		h.loginStarts.release(raw)
 	}
-	st, err := h.db.ConsumeLoginStart(raw, now)
 	if errors.Is(err, metadb.ErrLoginExpired) {
 		// A sign-in waiting in this browser at its next page keeps its
 		// cookie: a navigation someone forced here does not end it.
@@ -848,6 +849,25 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
 		land(err)
 	}
+}
+
+// closePosted closes in the answer book the start st of state raw, which
+// the callback has just consumed, when its login's kind answers by
+// HTTP-POST, and reports whether the start's place on its address's caps
+// may be freed (answerBook.close). The book gains a closed mark only for a
+// start whose address the server holds, so what a callback adds to it is
+// bounded by the starts that were made; a start of any other kind adds
+// nothing and is freed.
+func (h *handler) closePosted(raw string, st metadb.LoginStart, now time.Time) bool {
+	p, err := h.db.LoginProvider(st.ProviderID)
+	if err != nil {
+		return true
+	}
+	if k, ok := kindOf(p.Kind); !ok || k.postBinding == nil {
+		return true
+	}
+	by, held := h.loginStarts.addrOf(raw, now)
+	return h.postedAnswers.close(raw, by, held, st.ExpiresAt, now)
 }
 
 // finishStart is the start st of state raw as its provider finishes it:

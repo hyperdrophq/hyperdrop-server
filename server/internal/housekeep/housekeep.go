@@ -70,6 +70,10 @@ type Pass struct {
 	// reported on is as alive to the empty sweep as one whose part grew: the
 	// bytes are still being made. Nil means no such reports exist.
 	Alive func(shareID string, since time.Time) bool
+	// ForgetExpired, when set, drops what the api holds in memory for
+	// company sign-ins whose starts have expired at the pass's time (the
+	// api's answer book), in the prunes step.
+	ForgetExpired func(now time.Time)
 	// MissingFiles, when set, receives the latest count of stored files
 	// missing from disk, for the health verdict to read: the stored one
 	// (LoadIntegrity), then each finished scan's (Integrity).
@@ -330,6 +334,9 @@ func (p *Pass) Run(ctx context.Context) Result {
 		r.ShareEvents, r.ShareEventsErr = p.DB.PruneShareEvents(now.Add(-metadb.ShareEventsRetention))
 		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
 		r.LoginStarts, r.LoginStartsErr = p.DB.SweepLoginStarts(now)
+		if p.ForgetExpired != nil {
+			p.ForgetExpired(now)
+		}
 	})
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {

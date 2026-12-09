@@ -1093,3 +1093,16 @@ func TestAnUploadAfterTheStalledSweepKeepsItsRowAndPart(t *testing.T) {
 		}
 	}
 }
+
+// A pass hands its time to ForgetExpired, the api's sweep of what it holds
+// in memory for company sign-ins, so that memory goes whether or not a
+// request comes to sweep it.
+func TestAPassForgetsExpiredSignInsInMemory(t *testing.T) {
+	f := setup(t)
+	var got []time.Time
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }, ForgetExpired: func(now time.Time) { got = append(got, now) }}
+	p.Run(context.Background())
+	if len(got) != 1 || !got[0].Equal(f.now) {
+		t.Fatalf("ForgetExpired ran at %v, want once at the pass's time %v", got, f.now)
+	}
+}

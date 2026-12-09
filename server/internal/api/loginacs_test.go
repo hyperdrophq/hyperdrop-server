@@ -167,17 +167,22 @@ func samlSignIn(t *testing.T, f webFixture, fake *samltest.Fake, id string, keep
 }
 
 // bookHolds is how many results b keeps and their bytes; a mark is no
-// result.
+// result. It fails the test's process unless b's total is exactly those
+// bytes and keptEntryBytes for each entry.
 func bookHolds(b *answerBook) (int, int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := 0
+	n, bytes := 0, int64(0)
 	for _, a := range b.m {
 		if a.answer != nil {
 			n++
+			bytes += a.answer.size()
 		}
 	}
-	return n, b.total
+	if want := bytes + int64(len(b.m))*keptEntryBytes; b.total != want {
+		panic(fmt.Sprintf("the book's total is %d bytes, want %d for %d entries", b.total, want, len(b.m)))
+	}
+	return n, bytes
 }
 
 // bookMarks is how many marks b holds.
@@ -552,7 +557,7 @@ func TestKeptAnswersAreCapped(t *testing.T) {
 	b := s.f.hd.postedAnswers
 	size := keptFor(t, b, first).size()
 	b.mu.Lock()
-	b.max = 2*size - 1
+	b.max = 2*(size+keptEntryBytes) - 1
 	b.mu.Unlock()
 	acsBusy(t, "a post past the cap", postToACS(t, s.f, id, s.idp.Answer(t, secondURL).Encode()))
 	if n, total := bookHolds(b); n != 1 || total != size {
@@ -958,7 +963,8 @@ func TestAnAddressKeepsNoMoreThanItsShare(t *testing.T) {
 	size := keptFor(t, s.f.hd.postedAnswers, states[0]).size()
 	book := s.f.hd.postedAnswers
 	book.mu.Lock()
-	book.shares = answerShares{perAddress: 4 * size, perNetwork: 8 * size, perWideNetwork: 16 * size}
+	e := size + keptEntryBytes
+	book.shares = answerShares{perAddress: 4 * e, perNetwork: 8 * e, perWideNetwork: 16 * e}
 	book.mu.Unlock()
 	for i := 1; i < 4; i++ {
 		acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, urls[i]).Encode(), from(b)), id, states[i])
@@ -1010,7 +1016,10 @@ func TestTheACSKeepsNothingForAnotherLoginsStart(t *testing.T) {
 // sweep.
 func TestTheBookChargesTheStartsAddress(t *testing.T) {
 	t.Parallel()
-	b := newAnswerBook(1<<20, answerShares{perAddress: 100, perNetwork: 200, perWideNetwork: 400})
+	// Each share has room for the results named and keptEntryBytes for each
+	// entry, the mark a1 leaves when taken included.
+	e := int64(keptEntryBytes)
+	b := newAnswerBook(1<<20, answerShares{perAddress: 100 + 2*e, perNetwork: 200 + 3*e, perWideNetwork: 400 + 5*e})
 	now := time.Now()
 	until := now.Add(time.Minute)
 	keep := func(raw, ip string, n int) error {
@@ -1082,7 +1091,7 @@ func TestAStartFromBeforeARestartIsChargedApart(t *testing.T) {
 	b.mu.Lock()
 	got := b.charged["addr|"+unheldStart.addrKey]
 	b.mu.Unlock()
-	if want := keptFor(t, b, cookie).size(); got != want {
+	if want := keptFor(t, b, cookie).size() + keptEntryBytes; got != want {
 		t.Fatalf("the unheld start's result charged %d bytes to the shared key, want %d", got, want)
 	}
 	landsSignedIn(t, "a start from before a restart", toCallback(t, s.f, acs, cookie))
@@ -1095,7 +1104,8 @@ func TestAStartFromBeforeARestartIsChargedApart(t *testing.T) {
 // is exact once the marks go.
 func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	t.Parallel()
-	b := newAnswerBook(1<<20, answerShares{perAddress: 100, perNetwork: 200, perWideNetwork: 400})
+	e := int64(keptEntryBytes)
+	b := newAnswerBook(1<<20, answerShares{perAddress: 100 + 2*e, perNetwork: 200 + 4*e, perWideNetwork: 400 + 8*e})
 	now := time.Now()
 	expires := now.Add(metadb.LoginStartTTL)
 	by := signInAddrOf("198.51.100.7")
@@ -1170,7 +1180,7 @@ func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
 	b := newAnswerBook(postedAnswersMax, postedAnswerShares)
 	now := time.Now()
 	expires := now.Add(metadb.LoginStartTTL)
-	answer := sized(postedFormMax - 61)
+	answer := sized(postedFormMax - 61 - keptEntryBytes)
 	for i := range 16 {
 		for j := range 4 {
 			if err := b.keep(fmt.Sprintf("s-%d-%d", i, j), answer, signInAddrOf(fmt.Sprintf("203.0.113.%d", i+1)), expires, now); err != nil {
@@ -1602,5 +1612,75 @@ func TestACallbackDuringACheckKeepsTheStartsPlace(t *testing.T) {
 	landsSignedIn(t, "a sign-in", toCallback(t, s.f, acs, cookie, from(addr)))
 	if _, held := s.f.hd.loginStarts.addrOf(cookie, time.Now()); held {
 		t.Fatal("a sign-in kept its start's place")
+	}
+}
+
+// bookEntries is how many entries b holds, marks included.
+func bookEntries(b *answerBook) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.m)
+}
+
+// A callback whose cookie names no start adds nothing to the answer book,
+// whatever the value and whichever login's route it names.
+func TestCallbacksWithNoStartLeaveTheBookEmpty(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	for i := range 200 {
+		cookie := newLoginState()
+		if i%2 == 1 {
+			cookie = fmt.Sprintf("not-a-state-%d", i)
+		}
+		login := id
+		if i%3 == 0 {
+			login = fmt.Sprintf("%016x", i)
+		}
+		landsOn(t, s.callbackAt(t, login, url.Values{"state": {cookie}}, cookie, from(acsAddr)), "/app/sign-in?login=login-expired")
+	}
+	if n := bookEntries(s.f.hd.postedAnswers); n != 0 {
+		t.Fatalf("200 callbacks naming no start left %d entries in the book", n)
+	}
+}
+
+// A callback of a login whose answer comes to the callback leaves nothing
+// in the answer book: only a start of a login that answers by HTTP-POST is
+// marked there.
+func TestCallbacksOfOtherKindsLeaveTheBookEmpty(t *testing.T) {
+	eachKindIn(t, callbackKinds, func(t *testing.T, k kindFlow) {
+		k.live(t, true)
+		asAnna(k)
+		for range 3 {
+			landsOn(t, k.signIn(t, false).rec, "/app/sign-in?step=choose")
+		}
+		if n := bookEntries(k.routes().f.hd.postedAnswers); n != 0 {
+			t.Fatalf("%d entries in the book after the callbacks", n)
+		}
+	})
+}
+
+// A SAML start's mark goes once its start has expired, through the
+// housekeeping's sweep, with no later post or callback to sweep the book.
+func TestTheHousekeepingForgetsASAMLStartsMark(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
+	b := s.f.hd.postedAnswers
+	if n := bookEntries(b); n != 1 {
+		t.Fatalf("the sign-in left %d entries, want its start's mark", n)
+	}
+	srv := &Server{h: s.f.hd}
+	srv.ForgetExpired(time.Now())
+	if n := bookEntries(b); n != 1 {
+		t.Fatalf("a sweep before the start's expiry left %d entries, want the mark", n)
+	}
+	srv.ForgetExpired(time.Now().Add(metadb.LoginStartTTL + time.Second))
+	b.mu.Lock()
+	n, total, charged := len(b.m), b.total, len(b.charged)
+	b.mu.Unlock()
+	if n != 0 || total != 0 || charged != 0 {
+		t.Fatalf("after the start's expiry: %d entries, %d bytes, %d keys charged; want none", n, total, charged)
 	}
 }
