@@ -656,9 +656,9 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 		}
 	}
 
-	// A stop between the forwards write and the domain write leaves the
-	// current domain listed as an old address; settling unlists it.
-	updater.Left(dom.Current())
+	// A stop between two of a move's writes (the forwards file, the domain,
+	// the free-name slot) is completed here, before anything serves.
+	updater.Settle()
 	// The persisted domain wins over the conf's seed, so the conf may name an
 	// older address until now.
 	conf.Sync(dom.Current())

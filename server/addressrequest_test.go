@@ -15,6 +15,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 )
 
 // The public address the names service reports in these tests, and the one
@@ -82,6 +83,7 @@ type addressRig struct {
 	dom     *domain.Manager
 	up      *ddns.Updater
 	store   *ddns.Store
+	fwd     *forward.Store
 	st      *statusWriter
 	names   *namesFake
 	reqs    *addressRequests
@@ -138,6 +140,14 @@ func newAddressRig(t *testing.T, current string) *addressRig {
 	up.Domain = dom.Current
 	up.ServerID = func() string { return "server-1" }
 	up.Connected = dom.Adopt
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up.Forwards = fwd
+	dom.Leaving = up.Leaving
+	dom.Moved = func(_, to string) { up.Left(to) }
+	r.fwd = fwd
 	up.ProbeHost = func(_ context.Context, host, _ string, _ []byte) ddns.HostStatus {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
@@ -271,41 +281,30 @@ func TestADomainRequestWaitsUntilTheNamePointsHere(t *testing.T) {
 	}
 }
 
-// Leaving a free name for an own domain adopts the domain, waits for its
-// certificate, then releases the free name's DNS: the order the app's own
-// switch takes (PUT /api/domain, the HTTPS answer, DELETE /api/ddns).
-func TestADomainRequestReleasesTheFreeNameOnceTheDomainServes(t *testing.T) {
+// Leaving a free name for an own domain adopts the domain and is done: the
+// free name stays connected with its token as the server's old address, and
+// nothing is released.
+func TestADomainRequestKeepsTheFreeNameAsTheOldAddress(t *testing.T) {
 	r := newAddressRig(t, "")
 	r.holdFreeName(t, "bobby")
 	r.request(t, "domain share.example.com\n")
 	r.pointBoth("share.example.com", testPublicIP)
 
-	if r.apply(t) {
-		t.Fatal("done before the new domain has a certificate")
+	if !r.apply(t) {
+		t.Fatal("not done once the domain is adopted")
 	}
 	if got := r.dom.Current(); got != "share.example.com" {
 		t.Fatalf("current = %q, want the adopted domain", got)
 	}
 	if got := r.names.releasedTokens(); len(got) != 0 {
-		t.Fatalf("released %v before the domain has a certificate", got)
-	}
-	if got := r.store.Snapshot().Name; got != "bobby" {
-		t.Fatalf("free name = %q while the domain has no certificate", got)
-	}
-	want := AddressPending{Address: "share.example.com", Reason: "share.example.com has no certificate yet."}
-	if got := r.st.Current().AddressPending; got == nil || *got != want {
-		t.Fatalf("pending = %+v, want %+v", got, want)
-	}
-
-	r.dom.RecordCertEvent("cert_obtained", map[string]any{"identifier": "share.example.com"})
-	if !r.apply(t) {
-		t.Fatal("not done once the domain has its certificate")
-	}
-	if got := r.names.releasedTokens(); len(got) != 1 || got[0] != "tok-bobby" {
-		t.Fatalf("released = %v, want the free name's token", got)
+		t.Fatalf("released %v", got)
 	}
 	if got := r.store.Snapshot(); got.Name != "" || got.Token != "" {
-		t.Fatalf("free name still held: %+v", got)
+		t.Fatalf("the slot still holds the free name: %+v", got)
+	}
+	old := r.fwd.Forwarding(r.dom.Current())
+	if len(old) != 1 || old[0].Domain != "bobby.hyperdrop.link" || old[0].Token != "tok-bobby" {
+		t.Fatalf("old address = %+v", old)
 	}
 	if !r.requestGone(t) {
 		t.Fatal("the request file was kept")
@@ -391,12 +390,12 @@ func TestAFreeNameRequestToAnUnreachableNamesServiceSaysSoPlainly(t *testing.T) 
 	}
 }
 
-// A free name the server still holds and publishes beside its own domain is
-// taken back without a new claim.
-func TestAFreeNameRequestForAHeldNameAdoptsIt(t *testing.T) {
+// A free name that is the server's old address is taken back without a new
+// claim, and the own domain becomes the old address.
+func TestAFreeNameRequestForTheOldAddressAdoptsIt(t *testing.T) {
 	r := newAddressRig(t, "")
 	r.holdFreeName(t, "bobby")
-	if err := r.dom.Adopt("share.example.com"); err != nil {
+	if err := r.up.ChangeDomain(context.Background(), func() error { return r.dom.Adopt("share.example.com") }); err != nil {
 		t.Fatal(err)
 	}
 	r.request(t, "free bobby\n")
@@ -408,6 +407,9 @@ func TestAFreeNameRequestForAHeldNameAdoptsIt(t *testing.T) {
 	}
 	if !r.requestGone(t) {
 		t.Fatal("the request file was kept")
+	}
+	if old := r.fwd.Forwarding(r.dom.Current()); len(old) != 1 || old[0].Domain != "share.example.com" {
+		t.Fatalf("old address = %+v", old)
 	}
 	r.names.mu.Lock()
 	defer r.names.mu.Unlock()
