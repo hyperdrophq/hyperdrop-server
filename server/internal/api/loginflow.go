@@ -734,13 +734,20 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(metadb.ErrLoginExpired)
 		return
 	}
-	defer h.postedAnswers.spend(raw)
 	st, err := h.db.ConsumeLoginStart(raw, now)
-	// The start's place on its address's caps is freed here, except for a
-	// start whose posted answer the ACS refused, or is checking now: that
-	// one keeps its place until it expires, so its check cannot be bought
-	// again by making a new start at once (closePosted).
-	if err != nil || h.closePosted(raw, st, now) {
+	// The consumed start's posted result, if the ACS kept one, leaves the
+	// answer book here, and nothing is put there: a start nobody posted to
+	// has no entry. The start's place on its address's caps is freed,
+	// except for a start whose posted answer the ACS refused, or is
+	// checking now: that one keeps its place until it expires, so its check
+	// cannot be bought again by making a new start at once
+	// (answerBook.take).
+	var checked checkedAnswer
+	kept, release := false, true
+	if err == nil {
+		checked, kept, release = h.postedAnswers.take(raw, now)
+	}
+	if release {
 		h.loginStarts.release(raw)
 	}
 	if errors.Is(err, metadb.ErrLoginExpired) {
@@ -773,12 +780,9 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k, _ := kindOf(p.Kind)
-	var checked checkedAnswer
-	if k.postBinding != nil {
-		if checked, ok = h.postedAnswers.take(raw, now); !ok {
-			land(metadb.ErrLoginExpired)
-			return
-		}
+	if k.postBinding != nil && !kept {
+		land(metadb.ErrLoginExpired)
+		return
 	}
 	redirect, err := h.redirectURL(st.ProviderID)
 	if err != nil {
@@ -849,25 +853,6 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
 		land(err)
 	}
-}
-
-// closePosted closes in the answer book the start st of state raw, which
-// the callback has just consumed, when its login's kind answers by
-// HTTP-POST, and reports whether the start's place on its address's caps
-// may be freed (answerBook.close). The book gains a closed mark only for a
-// start whose address the server holds, so what a callback adds to it is
-// bounded by the starts that were made; a start of any other kind adds
-// nothing and is freed.
-func (h *handler) closePosted(raw string, st metadb.LoginStart, now time.Time) bool {
-	p, err := h.db.LoginProvider(st.ProviderID)
-	if err != nil {
-		return true
-	}
-	if k, ok := kindOf(p.Kind); !ok || k.postBinding == nil {
-		return true
-	}
-	by, held := h.loginStarts.addrOf(raw, now)
-	return h.postedAnswers.close(raw, by, held, st.ExpiresAt, now)
 }
 
 // finishStart is the start st of state raw as its provider finishes it:

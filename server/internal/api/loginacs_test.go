@@ -592,9 +592,8 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 	if !clearsCookie(rec, loginCookie) {
 		t.Fatalf("a refusal kept the sign-in cookie: %v", rec.Header().Values("Set-Cookie"))
 	}
-	bookEmpty(t, "after the refusal", r.f)
-	if bookMarks(r.f.hd.postedAnswers) != 1 {
-		t.Fatal("the callback left no mark of its start")
+	if n := bookEntries(r.f.hd.postedAnswers); n != 0 {
+		t.Fatalf("the callback left %d entries in the book, want none", n)
 	}
 	if _, err := r.f.db.LiveLoginStart(cookie, time.Now()); err == nil {
 		t.Fatal("the refused start is still live")
@@ -605,7 +604,7 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 	authURL, cookie = samlStart(t, s.f, id, false)
 	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
 	later := time.Now().Add(metadb.LoginStartTTL + time.Minute)
-	if _, ok := s.f.hd.postedAnswers.take(cookie, later); ok {
+	if _, ok, _ := s.f.hd.postedAnswers.take(cookie, later); ok {
 		t.Fatal("an answer was taken past its start's expiry")
 	}
 	authURL, cookie = samlStart(t, s.f, id, false)
@@ -1017,7 +1016,7 @@ func TestTheACSKeepsNothingForAnotherLoginsStart(t *testing.T) {
 func TestTheBookChargesTheStartsAddress(t *testing.T) {
 	t.Parallel()
 	// Each share has room for the results named and keptEntryBytes for each
-	// entry, the mark a1 leaves when taken included.
+	// entry.
 	e := int64(keptEntryBytes)
 	b := newAnswerBook(1<<20, answerShares{perAddress: 100 + 2*e, perNetwork: 200 + 3*e, perWideNetwork: 400 + 5*e})
 	now := time.Now()
@@ -1055,8 +1054,8 @@ func TestTheBookChargesTheStartsAddress(t *testing.T) {
 		t.Fatalf("the book keeps %d answers of %d bytes, want 8 of 700", n, total)
 	}
 
-	if _, got := b.take("a1", now); !got {
-		t.Fatal("take a1")
+	if _, got, release := b.take("a1", now); !got || !release {
+		t.Fatalf("take a1 = %v, release %v; want its result and its place freed", got, release)
 	}
 	ok("the /64 once its answer is taken", keep("a1-again", "2001:db8:1:1::3", 100))
 	b.drop("v4-1")
@@ -1115,15 +1114,14 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	if err := b.keep("b", sized(1), by, expires, now); !errors.Is(err, errAnswersFull) {
 		t.Fatalf("a second answer past the share = %v, want errAnswersFull", err)
 	}
-	if _, ok := b.take("a", now.Add(answerKept)); ok {
-		t.Fatal("an answer was taken answerKept after its post")
-	}
-	if err := b.keep("a", sized(100), by, expires, now); !errors.Is(err, errAnswerKept) {
-		t.Fatalf("a post after a take = %v, want errAnswerKept: a taken start keeps its mark", err)
-	}
-	b.drop("a")
-	if err := b.keep("a", sized(100), by, expires, now); err != nil {
+	if err := b.keep("d", sized(10), signInAddrOf("198.51.100.6"), expires, now); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok, release := b.take("d", now.Add(answerKept)); ok || !release {
+		t.Fatalf("a take answerKept after the post = %v, release %v; want no result and the place freed", ok, release)
+	}
+	if n := bookEntries(b); n != 1 {
+		t.Fatalf("the book holds %d entries after the take, want a's alone", n)
 	}
 
 	// The sweep at a later keep: a's bytes go back to the address's share,
@@ -1144,8 +1142,8 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	if n, total := bookHolds(b); n != 1 || total != 100 || other != 0 {
 		t.Fatalf("a second post kept something: %d answers of %d bytes, %d charged", n, total, other)
 	}
-	if _, ok := b.take("a", later); ok {
-		t.Fatal("a mark was taken as an answer")
+	if _, ok, release := b.take("a", later); ok || !release {
+		t.Fatalf("the take of a result past its time = %v, release %v; want no result and the place freed", ok, release)
 	}
 
 	// A start that expires within answerKept keeps its answer until then.
@@ -1153,7 +1151,7 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	if err := b.keep("c", sized(50), signInAddrOf("198.51.100.9"), short, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := b.take("c", short); ok {
+	if _, ok, _ := b.take("c", short); ok {
 		t.Fatal("an answer was taken at its start's expiry")
 	}
 
@@ -1201,8 +1199,8 @@ func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
 }
 
 // A person whose browser reaches the callback after answerKept lands on
-// login-expired, and the start keeps its mark, so a second post keeps
-// nothing.
+// login-expired, the book holds nothing of the start, and a second post
+// keeps nothing.
 func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
@@ -1220,9 +1218,12 @@ func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
 	rec := toCallback(t, s.f, acs, cookie)
 	landsOn(t, rec, "/app/sign-in?login=login-expired")
 	mintsNothing(t, "a callback after the hand-over", rec)
-	bookEmpty(t, "after the callback", s.f)
-	if bookMarks(b) != 1 {
-		t.Fatalf("the callback left %d marks, want its start's", bookMarks(b))
+	if n := bookEntries(b); n != 0 {
+		t.Fatalf("the callback left %d entries in the book, want none", n)
+	}
+	acsLands(t, "a second post after the callback", postToACS(t, s.f, id, posted.Encode()))
+	if n := bookEntries(b); n != 0 {
+		t.Fatalf("a post after the callback left %d entries in the book, want none", n)
 	}
 }
 
@@ -1660,21 +1661,24 @@ func TestCallbacksOfOtherKindsLeaveTheBookEmpty(t *testing.T) {
 	})
 }
 
-// A SAML start's mark goes once its start has expired, through the
-// housekeeping's sweep, with no later post or callback to sweep the book.
-func TestTheHousekeepingForgetsASAMLStartsMark(t *testing.T) {
+// A posted result whose callback never comes goes once its start has
+// expired, through the housekeeping's sweep, with no later post or callback
+// to sweep the book; a sign-in leaves nothing there at all.
+func TestTheHousekeepingForgetsAnExpiredStartsEntry(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
 	id := s.liveSAML(t)
-	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
 	b := s.f.hd.postedAnswers
-	if n := bookEntries(b); n != 1 {
-		t.Fatalf("the sign-in left %d entries, want its start's mark", n)
+	landsSignedIn(t, "a sign-in", samlSignInRec(t, s.f, s.idp, id, false))
+	if n := bookEntries(b); n != 0 {
+		t.Fatalf("the sign-in left %d entries in the book, want none", n)
 	}
+	authURL, cookie := samlStart(t, s.f, id, false)
+	acsSends(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), id, cookie)
 	srv := &Server{h: s.f.hd}
 	srv.ForgetExpired(time.Now())
 	if n := bookEntries(b); n != 1 {
-		t.Fatalf("a sweep before the start's expiry left %d entries, want the mark", n)
+		t.Fatalf("a sweep before the start's expiry left %d entries, want the posted result", n)
 	}
 	srv.ForgetExpired(time.Now().Add(metadb.LoginStartTTL + time.Second))
 	b.mu.Lock()
@@ -1682,5 +1686,82 @@ func TestTheHousekeepingForgetsASAMLStartsMark(t *testing.T) {
 	b.mu.Unlock()
 	if n != 0 || total != 0 || charged != 0 {
 		t.Fatalf("after the start's expiry: %d entries, %d bytes, %d keys charged; want none", n, total, charged)
+	}
+}
+
+// Starts that go to their callbacks with no post put nothing in the answer
+// book: sixteen addresses, each making as many starts at once as an address
+// may and sending each to its callback, round after round, leave the book
+// empty, and a real sign-in goes through a book with room for one result.
+func TestStartsAndCallbacksWithNoPostLeaveTheBookEmpty(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	b := s.f.hd.postedAnswers
+	b.mu.Lock()
+	b.max = keptEntryBytes + 1280
+	b.mu.Unlock()
+	for round := range 3 {
+		for i := range 16 {
+			addr := samlAddr(i)
+			var cookies []string
+			for range loginStartsPerAddress {
+				_, cookie := samlStart(t, s.f, id, false, from(addr))
+				cookies = append(cookies, cookie)
+			}
+			for _, cookie := range cookies {
+				landsOn(t, s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, from(addr)), "/app/sign-in?login=login-expired")
+			}
+		}
+		if n := bookEntries(b); n != 0 {
+			t.Fatalf("round %d: starts and callbacks with no post left %d entries in the book", round, n)
+		}
+	}
+	real := samlAddr(16)
+	authURL, cookie := samlStart(t, s.f, id, false, from(real))
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(real))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "a sign-in after the starts and callbacks", toCallback(t, s.f, acs, cookie, from(real)))
+	if n := bookEntries(b); n != 0 {
+		t.Fatalf("the sign-in left %d entries in the book, want none", n)
+	}
+}
+
+// A post that found its start live and claims it after the start's callback
+// consumed it is not checked and keeps nothing, however good its answer.
+func TestAPostAfterItsCallbackIsNotChecked(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	var checks atomic.Int64
+	s.f.hd.answerCheckHook = func() { checks.Add(1) }
+	claimed, gate := make(chan struct{}), make(chan struct{})
+	s.f.hd.startClaimedHook = func() {
+		close(claimed)
+		<-gate
+	}
+	addr := "198.51.100.97:4000"
+	authURL, cookie := samlStart(t, s.f, id, false, from(addr))
+	body := s.idp.Answer(t, authURL).Encode()
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- postToACS(t, s.f, id, body, from(addr)) }()
+	select {
+	case <-claimed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the post never claimed its start")
+	}
+	rec := s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, from(addr))
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+	mintsNothing(t, "a callback before its post is checked", rec)
+	close(gate)
+	acsLands(t, "the post after its callback", <-done)
+	if n := checks.Load(); n != 0 {
+		t.Fatalf("a post after its start's callback ran %d checks, want none", n)
+	}
+	if n := bookEntries(s.f.hd.postedAnswers); n != 0 {
+		t.Fatalf("a post after its start's callback left %d entries in the book", n)
+	}
+	if _, held := s.f.hd.loginStarts.addrOf(cookie, time.Now()); !held {
+		t.Fatal("the callback freed the place of a start a post had claimed")
 	}
 }

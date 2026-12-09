@@ -201,6 +201,10 @@ type handler struct {
 	// answer, just before the provider judges it: a test's count of the
 	// checks run.
 	answerCheckHook func()
+	// startClaimedHook, when set, is called once the ACS has claimed a
+	// post's start, before it reads again whether the start is live: a
+	// test's seam into that moment.
+	startClaimedHook func()
 	// groupPassBudget bounds one group pass; zero is groupPassLimit.
 	groupPassBudget time.Duration
 	// groupCallBudget bounds what an admin request about user groups asks
