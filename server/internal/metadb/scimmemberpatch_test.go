@@ -100,14 +100,14 @@ func patchWhole(db *DB, providerID, id string, ops []scim.Op, now time.Time, hel
 }
 
 // patchDelta applies ops, which scim.GroupMemberPatch takes, through
-// SCIMPatchGroupMembers.
+// SCIMPatchGroupMembers, answering the group with its members.
 func patchDelta(t *testing.T, db *DB, providerID, id string, ops []scim.Op, now time.Time, held SCIMHeld) (SCIMGroup, SCIMEffect, error) {
 	t.Helper()
 	p, ok := scim.GroupMemberPatch(ops)
 	if !ok {
 		t.Fatal("scim.GroupMemberPatch did not take the patch")
 	}
-	return db.SCIMPatchGroupMembers(providerID, id, p, now, held)
+	return db.SCIMPatchGroupMembers(providerID, id, p, true, now, held)
 }
 
 func patchOps(t *testing.T, ops string) []scim.Op {
@@ -122,7 +122,7 @@ func patchOps(t *testing.T, ops string) []scim.Op {
 // memberPatchState is a directory with pushed people ann and bob, bound
 // members; cat, pushed with no account; dan, pushed and then inactive; and
 // boss, the administrator. Sales holds ann and dan, Ops holds bob; a share
-// of boss's is granted to Sales's HyperDrop group. active activates the
+// of boss's, share, is granted to Sales's HyperDrop group. active activates the
 // directory; drifted also gives Sales's HyperDrop group another label; twin
 // adds a second row holding ann's subject, a member of Sales, which no push
 // can make (a subject is held by one row) and stands for rows written by
@@ -131,6 +131,7 @@ type memberPatchState struct {
 	f                  actFixture
 	ann, bob, cat, dan string
 	sales              string
+	share              string
 }
 
 func newMemberPatchState(t *testing.T, active, drifted, twin bool) memberPatchState {
@@ -156,6 +157,7 @@ func newMemberPatchState(t *testing.T, active, drifted, twin bool) memberPatchSt
 	share := mustShare(t, f.db, CreateOptions{Name: "Plans", Owner: "boss"})
 	execRaw(t, f.db, `INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_share, granted_by, granted_at)
 		VALUES(?, ?, 0, 0, 0, 'boss', 1)`, share.ID, gid)
+	s.share = share.ID
 	if drifted {
 		execRaw(t, f.db, `UPDATE groups SET external_label = 'Old' WHERE id = ?`, gid)
 	}
@@ -201,15 +203,21 @@ func TestAMemberPatchWritesWhatTheWholeGroupWrites(t *testing.T) {
 		{"a refusal", func(s memberPatchState) string { return add(s.bob) + `,{"op":"add","path":"members","value":"x"}` }},
 	}
 	for _, state := range []struct {
-		name                  string
-		active, drifted, twin bool
+		name                              string
+		active, drifted, twin, disconnect bool
 	}{
-		{"connecting", false, false, false},
-		{"active", true, false, false},
-		{"active, its group's label moved", true, true, false},
-		{"active, two rows holding ann's subject", true, false, true},
+		{"connecting", false, false, false, false},
+		{"active", true, false, false, false},
+		{"active, its group's label moved", true, true, false, false},
+		{"active, two rows holding ann's subject", true, false, true, false},
+		{"active, ann's account disconnected", true, false, false, true},
 	} {
 		base := newMemberPatchState(t, state.active, state.drifted, state.twin)
+		if state.disconnect {
+			if err := base.f.db.UnbindIdentity("ann", base.f.now); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, shape := range shapes {
 			name := state.name + ", " + shape.name
 			ops := patchOps(t, shape.ops(base))
@@ -272,8 +280,55 @@ func totalChanges(t *testing.T, db *DB) int {
 	return n
 }
 
+// wholeGroupReads answers how many reads of a whole group's members
+// (groupMemberReads) fn made. groupMemberReads counts every database of the
+// process, so a test that calls it does not run in parallel.
+func wholeGroupReads(fn func()) int64 {
+	before := groupMemberReads.Load()
+	fn()
+	return groupMemberReads.Load() - before
+}
+
+// The member patch reads no group's whole member list but the answer's,
+// and none when the answer leaves the members out; the whole-group write
+// reads several. Not parallel: wholeGroupReads.
+func TestAMemberPatchReadsNoWholeGroup(t *testing.T) {
+	s := newMemberPatchState(t, true, false, false)
+	f := s.f
+	swap := func(out, in string) scim.MemberPatch {
+		p, ok := scim.GroupMemberPatch(patchOps(t, `{"op":"remove","path":"members[value eq \"`+out+`\"]"},{"op":"add","path":"members","value":[{"value":"`+in+`"}]}`))
+		if !ok {
+			t.Fatal("scim.GroupMemberPatch did not take the patch")
+		}
+		return p
+	}
+	var g SCIMGroup
+	var err error
+	if n := wholeGroupReads(func() {
+		g, _, err = f.db.SCIMPatchGroupMembers(f.p.ID, s.sales, swap(s.ann, s.bob), true, f.now, AnySCIMToken)
+	}); err != nil || n != 1 {
+		t.Fatalf("the member patch answering the members read %d whole groups (%v)", n, err)
+	}
+	if !slices.Contains(g.Members, s.bob) || slices.Contains(g.Members, s.ann) {
+		t.Fatalf("the answer lists %q", g.Members)
+	}
+	if n := wholeGroupReads(func() {
+		g, _, err = f.db.SCIMPatchGroupMembers(f.p.ID, s.sales, swap(s.bob, s.ann), false, f.now, AnySCIMToken)
+	}); err != nil || n != 0 {
+		t.Fatalf("the member patch leaving the members out read %d whole groups (%v)", n, err)
+	}
+	if g.Members != nil || g.ID != s.sales || g.DisplayName != "Sales" {
+		t.Fatalf("the answer without members = %+v", g)
+	}
+	if n := wholeGroupReads(func() {
+		_, _, err = patchWhole(f.db, f.p.ID, s.sales, patchOps(t, `{"op":"remove","path":"members[value eq \"`+s.ann+`\"]"}`), f.now, AnySCIMToken)
+	}); err != nil || n < 3 {
+		t.Fatalf("the whole-group write read %d whole groups (%v)", n, err)
+	}
+}
+
+// Not parallel: wholeGroupReads.
 func TestAMemberPatchOfTheLargestGroupWritesOnlyItsChange(t *testing.T) {
-	t.Parallel()
 	s := newMemberPatchState(t, true, false, false)
 	f := s.f
 	big, _ := f.pushGroup(t, "Everyone at Acme", s.ann)
@@ -294,9 +349,10 @@ func TestAMemberPatchOfTheLargestGroupWritesOnlyItsChange(t *testing.T) {
 		return patchOps(t, `{"op":"remove","path":"members[value eq \"`+out+`\"]"},{"op":"add","path":"members","value":[{"value":"`+in+`"}]}`)
 	}
 	before := totalChanges(t, f.db)
-	start := time.Now()
-	g, eff, err := patchDelta(t, f.db, f.p.ID, big.ID, swap(s.ann, s.bob), f.now, AnySCIMToken)
-	deltaTook := time.Since(start)
+	var g SCIMGroup
+	var eff SCIMEffect
+	var err error
+	deltaReads := wholeGroupReads(func() { g, eff, err = patchDelta(t, f.db, f.p.ID, big.ID, swap(s.ann, s.bob), f.now, AnySCIMToken) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,19 +373,21 @@ func TestAMemberPatchOfTheLargestGroupWritesOnlyItsChange(t *testing.T) {
 	if writes > most {
 		t.Errorf("the patch wrote %d rows, more than %d", writes, most)
 	}
+	// The one read of the whole group is the answer's members.
+	if deltaReads != 1 {
+		t.Errorf("the member patch read %d whole groups", deltaReads)
+	}
 
 	before = totalChanges(t, f.db)
-	start = time.Now()
-	if _, _, err := patchWhole(f.db, f.p.ID, big.ID, swap(s.bob, s.ann), f.now, AnySCIMToken); err != nil {
+	wholeReads := wholeGroupReads(func() { _, _, err = patchWhole(f.db, f.p.ID, big.ID, swap(s.bob, s.ann), f.now, AnySCIMToken) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	wholeWrote, wholeTook := totalChanges(t, f.db)-before, time.Since(start)
-	start = time.Now()
-	if _, err := f.db.SCIMGroup(f.p.ID, big.ID, true); err != nil {
-		t.Fatal(err)
+	if wholeReads <= deltaReads {
+		t.Errorf("the whole-group write read %d whole groups, the member patch %d", wholeReads, deltaReads)
 	}
-	t.Logf("one member out and one in, of %d: the delta wrote %d rows in %v; the whole group wrote %d rows in %v; reading the answer's members alone takes %v",
-		scim.MaxMembers, writes, deltaTook, wholeWrote, wholeTook, time.Since(start))
+	t.Logf("one member out and one in, of %d: the member patch wrote %d rows and read %d whole groups; the whole-group write wrote %d rows and read %d",
+		scim.MaxMembers, writes, deltaReads, totalChanges(t, f.db)-before, wholeReads)
 }
 
 func TestAMemberPatchOfAGroupWithNoHyperDropGroupMakesIt(t *testing.T) {

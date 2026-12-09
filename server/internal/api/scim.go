@@ -409,7 +409,7 @@ func (h *handler) scimGroupPatch(w http.ResponseWriter, r *http.Request, provide
 		return
 	}
 	if p, ok := scim.GroupMemberPatch(ops); ok {
-		g, eff, err := h.scimDB().SCIMPatchGroupMembers(providerID, id, p, h.scimNow(), scimHeld(r))
+		g, eff, err := h.scimDB().SCIMPatchGroupMembers(providerID, id, p, !scimNoMembers(r), h.scimNow(), scimHeld(r))
 		h.scimGroupWritten(w, r, providerID, g, eff, err)
 		return
 	}

@@ -264,9 +264,9 @@ func (c *countingSCIMStore) SCIMUpdateGroup(providerID, id string, change func(*
 	return c.scimStore.SCIMUpdateGroup(providerID, id, change, now, held)
 }
 
-func (c *countingSCIMStore) SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
+func (c *countingSCIMStore) SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, members bool, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error) {
 	c.saw(id)
-	return c.scimStore.SCIMPatchGroupMembers(providerID, id, p, now, held)
+	return c.scimStore.SCIMPatchGroupMembers(providerID, id, p, members, now, held)
 }
 
 func (c *countingSCIMStore) SCIMDeleteGroup(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error) {

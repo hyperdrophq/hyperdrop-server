@@ -246,7 +246,7 @@ func TestASubjectBindsOnce(t *testing.T) {
 	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, false, nil, loginNow); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("bind to an unknown account: err = %v, want ErrUserNotFound", err)
 	}
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.IdentityBySubject(p.ID, "U1"); !errors.Is(err, ErrNoSuchIdentity) {
@@ -272,7 +272,7 @@ func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	share := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n := providerTokenCount(t, db, "alice"); n != 0 {
@@ -302,7 +302,7 @@ func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
 			t.Fatal(err)
 		}
 		execRaw(t, db, `UPDATE tokens SET sign_in_method = ? WHERE sha256 = ?`, SignInMethodProvider, WebSessionHash(raw))
-		if err := db.UnbindIdentity(name); err != nil {
+		if err := db.UnbindIdentity(name, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if n := providerTokenCount(t, db, name); n != 1 {
@@ -482,7 +482,7 @@ func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
 	if err := db.SetSignInOff("alice", false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrNoAccess) {
@@ -773,7 +773,7 @@ func TestABindingDeletesThePersonsPick(t *testing.T) {
 	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
 		t.Fatalf("U1's pick after the binding: err = %v, want ErrNoSuchPick", err)
 	}
-	if err := db.UnbindIdentity("anna"); err != nil {
+	if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {

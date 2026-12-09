@@ -295,12 +295,37 @@ func keepSCIMGroupsTx(tx *sql.Tx, providerID string, ids []string, now time.Time
 	return out, nil
 }
 
+// keepSubjectGroupsTx keeps, while the directory of the login is active,
+// every pushed group of the login that a row holding subject is a member of
+// (keepSCIMGroupsTx), so the HyperDrop groups hold the accounts bound to
+// their members once an account is bound to subject or unbound from it. It
+// answers the changes it made; while the directory is not active, or for a
+// login that is not stored, it changes nothing. Runs inside tx.
+func keepSubjectGroupsTx(tx *sql.Tx, providerID, subject string, now time.Time) ([]SCIMGroupChange, error) {
+	var state sql.NullString
+	err := tx.QueryRow(`SELECT directory_state FROM login_providers WHERE id = ?`, providerID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && state.String != DirectoryActive) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids, err := queryStrings(tx, `SELECT DISTINCT m.scim_group_id FROM scim_users s INDEXED BY scim_users_subject
+		JOIN scim_group_members m ON m.provider_id = s.provider_id AND m.scim_user_id = s.id
+		WHERE s.provider_id = ? AND s.subject = ? ORDER BY m.scim_group_id`, providerID, subject)
+	if err != nil {
+		return nil, err
+	}
+	return keepSCIMGroupsTx(tx, providerID, ids, now)
+}
+
 // scimGroupAccountsTx answers the accounts the HyperDrop group of the pushed
 // group id holds: the accounts bound at the login to the subjects of its
 // members that are active and in SCIMStateOK, by username. A member value
 // that named a group, another login's row or nobody was never stored
 // (setSCIMMembers), so it reaches nobody. Runs inside tx.
 func scimGroupAccountsTx(tx *sql.Tx, providerID, id string) ([]string, error) {
+	groupMemberReads.Add(1)
 	return queryStrings(tx, `SELECT DISTINCT i.username FROM scim_group_members m
 		JOIN scim_users s ON s.provider_id = m.provider_id AND s.id = m.scim_user_id
 		JOIN user_identities i ON i.provider_id = s.provider_id AND i.subject = s.subject
@@ -832,7 +857,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 				return err
 			}
 		case !samePerson:
-			if _, err := unbindSubjectTx(tx, providerID, prev.Subject); err != nil {
+			if _, err := unbindSubjectTx(tx, providerID, prev.Subject, now); err != nil {
 				return err
 			}
 		}

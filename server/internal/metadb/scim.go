@@ -1090,6 +1090,7 @@ func scimGroupTx(tx *sql.Tx, providerID, id string, members bool) (SCIMGroup, er
 // scimMembersTx is the SCIM user ids of the group id of the login, sorted.
 // Runs inside tx.
 func scimMembersTx(tx *sql.Tx, providerID, id string) ([]string, error) {
+	groupMemberReads.Add(1)
 	members, err := queryStrings(tx, `SELECT scim_user_id FROM scim_group_members
 		WHERE provider_id = ? AND scim_group_id = ? ORDER BY scim_user_id`, providerID, id)
 	if members == nil && err == nil {

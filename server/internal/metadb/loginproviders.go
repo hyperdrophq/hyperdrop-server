@@ -891,7 +891,7 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 			b := *a.Bind
 			b.ProviderID = id
 			b.LastCheck, b.LastCheckAt = "member", &now
-			if err := bindIdentityTx(tx, b, false, nil, now); err != nil {
+			if _, err := bindIdentityTx(tx, b, false, nil, now); err != nil {
 				return err
 			}
 		}

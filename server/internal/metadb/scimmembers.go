@@ -4,20 +4,26 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/scim"
 )
 
+// groupMemberReads counts the reads of a whole group's member list
+// (scimMembersTx, scimGroupAccountsTx, memberNamesTx), the reads whose cost
+// follows the group's size, in every database of the process.
+var groupMemberReads atomic.Int64
+
 // SCIMPatchGroupMembers applies p, a PATCH that only adds and removes members
 // (scim.GroupMemberPatch), to the group id of the login at now and answers
-// the group with its members, the effect and the refusals SCIMUpdateGroup
-// answers for the same PATCH. It writes only the member rows p changes and,
-// while the directory is active, moves the group's HyperDrop group by the
-// same members (keepSCIMGroupMembersTx), so the work of the write follows
-// p's size; counting the members and reading the answer's are the steps that
-// follow the group's.
-func (db *DB) SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, now time.Time, held SCIMHeld) (g SCIMGroup, eff SCIMEffect, err error) {
+// the group, with its members when members is set, the effect and the
+// refusals SCIMUpdateGroup answers for the same PATCH. It writes only the
+// member rows p changes and, while the directory is active, moves the
+// group's HyperDrop group by the same members (keepSCIMGroupMembersTx), so
+// the work of the write follows p's size; counting the members and reading
+// the answer's are the steps that follow the group's.
+func (db *DB) SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, members bool, now time.Time, held SCIMHeld) (g SCIMGroup, eff SCIMEffect, err error) {
 	if !scim.ValidID(id) {
 		return SCIMGroup{}, SCIMEffect{}, ErrNoSuchSCIM
 	}
@@ -87,7 +93,7 @@ func (db *DB) SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, n
 				eff.Groups = []SCIMGroupChange{c}
 			}
 		}
-		g, err = scimGroupTx(tx, providerID, id, true)
+		g, err = scimGroupTx(tx, providerID, id, members)
 		return err
 	})
 	if err != nil {

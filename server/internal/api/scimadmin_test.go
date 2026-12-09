@@ -458,7 +458,7 @@ func TestActivating(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"signOut":1`) {
 		t.Fatalf("the stale count's refusal = %s, want the count now", rec.Body)
 	}
-	if err := x.f.db.UnbindIdentity(metadb.DefaultAdminName); err != nil {
+	if err := x.f.db.UnbindIdentity(metadb.DefaultAdminName, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rec = x.admin(t, "POST", path, directoryBody(t, `{"active":true,"signOut":1}`, true))

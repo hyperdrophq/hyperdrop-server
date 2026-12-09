@@ -88,12 +88,12 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 			}
 		}, ErrSignInOff},
 		{"unbound", func(t *testing.T, db *DB, _ LoginProvider) {
-			if err := db.UnbindIdentity("anna"); err != nil {
+			if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrNoSuchIdentity},
 		{"bound to another account", func(t *testing.T, db *DB, p LoginProvider) {
-			if err := db.UnbindIdentity("anna"); err != nil {
+			if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			mustUser(t, db, "bob")

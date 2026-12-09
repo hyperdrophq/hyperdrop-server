@@ -172,58 +172,74 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // marker ends. A bind that keeps the password changes none of them. An id carrying a membership answer
 // (LastCheckAt set) is bound with it. The person's pick at the provider, if
 // any, is deleted in the same transaction (deletePick): a bound person is
-// nobody's pick.
+// nobody's pick. While the login's directory is active, the account joins
+// the HyperDrop groups of the pushed groups the subject's row is a member
+// of, in the same transaction (keepSubjectGroupsTx).
 func (db *DB) BindIdentity(id Identity, dropPassword bool, limited LimitedBy, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error { return bindIdentityTx(tx, id, dropPassword, limited, now) })
+	var kept bool
+	err := db.write(func(tx *sql.Tx) (err error) {
+		kept, err = bindIdentityTx(tx, id, dropPassword, limited, now)
+		return err
+	})
+	if err == nil && kept {
+		db.notify()
+	}
+	return err
 }
 
-// bindIdentityTx is BindIdentity inside the caller's transaction.
-func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, limited LimitedBy, now time.Time) error {
+// bindIdentityTx is BindIdentity inside the caller's transaction, answering
+// whether the bind changed a HyperDrop group.
+func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, limited LimitedBy, now time.Time) (kept bool, err error) {
 	u, err := scanUser(tx, id.Username)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !u.Active(now) {
-		return ErrInactive
+		return false, ErrInactive
 	}
 	if u.SignInOffAt != nil {
-		return ErrSignInOff
+		return false, ErrSignInOff
 	}
 	if err := providerExists(tx, id.ProviderID); err != nil {
-		return err
+		return false, err
 	}
 	held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
 	switch {
 	case err == nil && held.Username == id.Username:
-		return deletePick(tx, id.ProviderID, id.Subject)
+		return false, deletePick(tx, id.ProviderID, id.Subject)
 	case err == nil:
-		return ErrIdentityTaken
+		return false, ErrIdentityTaken
 	case !errors.Is(err, ErrNoSuchIdentity):
-		return err
+		return false, err
 	}
 	if _, err := identityWhere(tx, `provider_id = ? AND username = ?`, id.ProviderID, id.Username); err == nil {
-		return ErrIdentityTaken
+		return false, ErrIdentityTaken
 	} else if !errors.Is(err, ErrNoSuchIdentity) {
-		return err
+		return false, err
 	}
 	if err := insertIdentity(tx, id, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := deletePick(tx, id.ProviderID, id.Subject); err != nil {
-		return err
+		return false, err
 	}
+	changes, err := keepSubjectGroupsTx(tx, id.ProviderID, id.Subject, now)
+	if err != nil {
+		return false, err
+	}
+	kept = len(changes) > 0
 	if !dropPassword || u.IsAdmin() {
-		return nil
+		return kept, nil
 	}
 	var on bool
 	if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
-		return err
+		return kept, err
 	}
 	ends, err := limitedTx(tx, id.ProviderID, limited)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return writeMarkerTx(tx, id.Username, ends, now)
+	return kept, writeMarkerTx(tx, id.Username, ends, now)
 }
 
 // deletePick deletes the pick of subject at the provider, if any. Runs
@@ -253,23 +269,59 @@ func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
 // with a password of its own loses only the sign-ins the company login made
 // (sign_in_method 'provider'). When a token ends, every share the account
 // reaches through a grant has its grant generation bumped. A non-administrator holding the marker then
-// has no way to sign in until an administrator invites it.
-func (db *DB) UnbindIdentity(username string) error {
-	return db.write(func(tx *sql.Tx) error { return unbindIdentityTx(tx, username) })
+// has no way to sign in until an administrator invites it. At each login
+// whose directory is active, the account leaves the HyperDrop groups of the
+// pushed groups its subject's row is a member of, in the same transaction
+// (keepSubjectGroupsTx), and with them the shares those groups are granted.
+func (db *DB) UnbindIdentity(username string, now time.Time) error {
+	var kept bool
+	err := db.write(func(tx *sql.Tx) (err error) {
+		kept, err = unbindIdentityTx(tx, username, now)
+		return err
+	})
+	if err == nil && kept {
+		db.notify()
+	}
+	return err
 }
 
-// unbindIdentityTx is UnbindIdentity inside the caller's transaction.
-func unbindIdentityTx(tx *sql.Tx, username string) error {
-	res, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username)
+// unbindIdentityTx is UnbindIdentity inside the caller's transaction,
+// answering whether the unbind changed a HyperDrop group.
+func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (kept bool, err error) {
+	type bound struct{ providerID, subject string }
+	var ids []bound
+	rows, err := tx.Query(`SELECT provider_id, subject FROM user_identities WHERE username = ? ORDER BY provider_id`, username)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrNoSuchIdentity
+	for rows.Next() {
+		var b bound
+		if err := rows.Scan(&b.providerID, &b.subject); err != nil {
+			rows.Close()
+			return false, err
+		}
+		ids = append(ids, b)
 	}
-	return endUnboundSignInsTx(tx, username)
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		return false, ErrNoSuchIdentity
+	}
+	if _, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username); err != nil {
+		return false, err
+	}
+	for _, b := range ids {
+		changes, err := keepSubjectGroupsTx(tx, b.providerID, b.subject, now)
+		if err != nil {
+			return false, err
+		}
+		kept = kept || len(changes) > 0
+	}
+	return kept, endUnboundSignInsTx(tx, username)
 }
 
 // endUnboundSignInsTx signs out what company logins signed in for an account
@@ -299,13 +351,18 @@ func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 // the marker, else the sign-ins a company login made, with a bump of the
 // grant generations it reaches); while another login still vouches for it,
 // its sign-ins stay, since a sign-in does not record which login made it.
-// Runs inside tx.
-func unbindSubjectTx(tx *sql.Tx, providerID, subject string) (string, error) {
+// While the login's directory is active, the account leaves the HyperDrop
+// groups of the pushed groups a row holding subject is a member of
+// (keepSubjectGroupsTx). Runs inside tx.
+func unbindSubjectTx(tx *sql.Tx, providerID, subject string, now time.Time) (string, error) {
 	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
 	if err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, subject); err != nil {
+		return "", err
+	}
+	if _, err := keepSubjectGroupsTx(tx, providerID, subject, now); err != nil {
 		return "", err
 	}
 	var elsewhere bool

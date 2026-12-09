@@ -373,6 +373,7 @@ func (db *DB) GroupIDsByAccount() (out map[string][]string, err error) {
 }
 
 func memberNamesTx(tx *sql.Tx, id string) ([]string, error) {
+	groupMemberReads.Add(1)
 	return queryStrings(tx, `SELECT username FROM group_members WHERE group_id = ? ORDER BY username`, id)
 }
 

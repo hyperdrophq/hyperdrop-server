@@ -732,7 +732,7 @@ func TestDeletingALoginNeedsTheStepUpAndNoAccounts(t *testing.T) {
 	}
 	wantRefusal(t, "deleting a login accounts sign in with", s.admin(t, "DELETE", providerPath(id, ""), `{}`),
 		http.StatusConflict, "provider-in-use")
-	if err := s.f.db.UnbindIdentity("alice"); err != nil {
+	if err := s.f.db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantRefusal(t, "deleting without the step-up", s.admin(t, "DELETE", providerPath(id, ""), `{}`),

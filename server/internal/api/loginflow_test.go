@@ -617,7 +617,7 @@ func TestTheCodeStepRefusesAnAccountUnboundMeanwhile(t *testing.T) {
 	secret := aliceBound(t, s)
 	rec, cookie := s.signIn(t, anna.ID, false)
 	landsOn(t, rec, "/app/sign-in?step=code")
-	if err := s.f.db.UnbindIdentity("alice"); err != nil {
+	if err := s.f.db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantNoAccess(t, s.post(t, "/api/web/login/code", cookie, `{"totp":"`+nextCode(t, secret)+`"}`), "")

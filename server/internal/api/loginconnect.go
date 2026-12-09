@@ -487,7 +487,7 @@ func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerI
 		return
 	}
 	login := h.auditLoginNamed(providerID)
-	if err := h.db.UnbindIdentity(name); err != nil {
+	if err := h.db.UnbindIdentity(name, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
