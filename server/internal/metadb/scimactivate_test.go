@@ -1052,11 +1052,13 @@ func (f actFixture) pushedGroupID(t *testing.T, sg SCIMGroup) string {
 
 // Revoking the token releases the groups the login's directory pushed: in the
 // revoke's own write each becomes an ordinary group, its members kept, that
-// administrators edit by hand. Deactivating keeps them managed; another
-// login's pushed group and a group following one of the login's user groups
-// stay as they are. A later token's activation gives each pushed group a new
-// managed group, the released one keeping its name (the new one numbered when
-// the name is taken).
+// administrators edit by hand, and its pushed group still names it.
+// Deactivating keeps them managed; another login's pushed group and a group
+// following one of the login's user groups stay as they are. A later token's
+// activation takes each released group back for the pushed group that names
+// it: managed again, under the directory's name and members, with no second
+// group made. A released group an administrator deleted is made again, and
+// one whose pushed group the directory deleted stays ordinary.
 func TestARevokeReleasesThePushedGroups(t *testing.T) {
 	t.Parallel()
 	f := newActFixture(t)
@@ -1065,8 +1067,13 @@ func TestARevokeReleasesThePushedGroups(t *testing.T) {
 	ann := f.push(t, "ann@acme.example", "s-ann", "Ann")
 	sales, _ := f.pushGroup(t, "Sales", ann.ID)
 	design, _ := f.pushGroup(t, "Design", ann.ID)
+	ops, _ := f.pushGroup(t, "Ops", ann.ID)
+	gone, _ := f.pushGroup(t, "Gone", ann.ID)
 	f.activate(t, 0)
-	salesID, designID := f.pushedGroupID(t, sales), f.pushedGroupID(t, design)
+	ids := map[string]string{}
+	for _, sg := range []SCIMGroup{sales, design, ops, gone} {
+		ids[sg.DisplayName] = f.pushedGroupID(t, sg)
+	}
 
 	hand, err := f.db.CreateGroup("Hand", "boss", f.now)
 	if err != nil {
@@ -1083,36 +1090,36 @@ func TestARevokeReleasesThePushedGroups(t *testing.T) {
 	}
 	execRaw(t, f.db, `UPDATE groups SET provider_id = 'other', external_id = ? WHERE id = ?`, SCIMGroupPrefix+newSCIMID(), theirs.ID)
 
-	if err := f.db.RenameGroup(salesID, "Mine"); !errors.Is(err, ErrGroupManaged) {
+	if err := f.db.RenameGroup(ids["Sales"], "Mine"); !errors.Is(err, ErrGroupManaged) {
 		t.Fatalf("RenameGroup before the revoke = %v", err)
 	}
 	if err := f.db.DeactivateSCIM(f.p.ID, f.now); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{salesID, designID} {
+	for name, id := range ids {
 		if g := mustGroupRow(t, f.db, id); !IsSCIMGroup(g) {
-			t.Fatalf("a pushed group after the deactivation = %+v, want managed", g)
+			t.Fatalf("%s after the deactivation = %+v, want managed", name, g)
 		}
 	}
-	if err := f.db.RenameGroup(salesID, "Mine"); !errors.Is(err, ErrGroupManaged) {
+	if err := f.db.RenameGroup(ids["Sales"], "Mine"); !errors.Is(err, ErrGroupManaged) {
 		t.Fatalf("RenameGroup after the deactivation = %v", err)
 	}
 
 	if err := f.db.RevokeSCIMToken(f.p.ID, f.now); err != nil {
 		t.Fatal(err)
 	}
-	for id, name := range map[string]string{salesID: "Sales", designID: "Design"} {
+	for name, id := range ids {
 		g := mustGroupRow(t, f.db, id)
 		if IsSCIMGroup(g) || g.ProviderID != "" || g.ExternalID != "" || g.ExternalLabel != "" || g.Name != name {
-			t.Fatalf("a pushed group after the revoke = %+v, want the ordinary group %s", g, name)
+			t.Fatalf("%s after the revoke = %+v, want an ordinary group", name, g)
 		}
 		if got := f.members(t, id); !slices.Equal(got, []string{"ann"}) {
 			t.Fatalf("%s's members after the revoke = %q", name, got)
 		}
 	}
-	for _, sg := range []SCIMGroup{sales, design} {
-		if id := f.pushedGroupID(t, sg); id != "" {
-			t.Fatalf("the pushed group %s names the released group %s", sg.DisplayName, id)
+	for _, sg := range []SCIMGroup{sales, design, ops, gone} {
+		if id := f.pushedGroupID(t, sg); id != ids[sg.DisplayName] {
+			t.Fatalf("the pushed group %s names %q after the revoke, want %s", sg.DisplayName, id, ids[sg.DisplayName])
 		}
 	}
 	if g := mustGroupRow(t, f.db, hand.ID); g.ProviderID != f.p.ID || g.ExternalID != "T1/G1" {
@@ -1122,37 +1129,57 @@ func TestARevokeReleasesThePushedGroups(t *testing.T) {
 		t.Fatalf("another login's pushed group after the revoke = %+v", g)
 	}
 
-	if err := f.db.RenameGroup(salesID, "Mine"); err != nil {
+	if err := f.db.RenameGroup(ids["Sales"], "Mine"); err != nil {
 		t.Fatalf("RenameGroup after the revoke = %v", err)
 	}
-	if err := f.db.AddGroupMember(salesID, "boss", "boss", f.now); err != nil {
+	if err := f.db.AddGroupMember(ids["Sales"], "boss", "boss", f.now); err != nil {
 		t.Fatalf("AddGroupMember after the revoke = %v", err)
+	}
+	if err := f.db.DeleteGroup(ids["Ops"], "boss", f.now); err != nil {
+		t.Fatalf("DeleteGroup after the revoke = %v", err)
 	}
 
 	if err := f.db.SetSCIMToken(f.p.ID, "hash-2", f.now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.db.SCIMDeleteGroup(f.p.ID, gone.ID, f.now, AnySCIMToken); err != nil {
+		t.Fatal(err)
+	}
 	a := f.activate(t, 0)
-	created := map[string]string{}
+	changes := map[string]SCIMGroupChange{}
 	for _, c := range a.GroupChanges {
-		if c.Created {
-			created[c.Name] = c.GroupID
+		changes[c.Name] = c
+	}
+	managedAs := func(id, name string, sg SCIMGroup) {
+		t.Helper()
+		g := mustGroupRow(t, f.db, id)
+		if !IsSCIMGroup(g) || g.ProviderID != f.p.ID || g.ExternalID != SCIMGroupPrefix+sg.ID || g.Name != name ||
+			g.ExternalLabel != sg.DisplayName || f.pushedGroupID(t, sg) != id {
+			t.Fatalf("%s after the activation = %+v, want managed, following %s", name, g, sg.DisplayName)
+		}
+		if got := f.members(t, id); !slices.Equal(got, []string{"ann"}) {
+			t.Fatalf("%s's members after the activation = %q, want ann", name, got)
 		}
 	}
-	for name, sg := range map[string]SCIMGroup{"Sales": sales, "Design 2": design} {
-		id := created[name]
-		if id == "" || id != f.pushedGroupID(t, sg) || id == salesID || id == designID {
-			t.Fatalf("the activation's new groups = %+v, want %s following %s", a.GroupChanges, name, sg.DisplayName)
-		}
-		if g := mustGroupRow(t, f.db, id); !IsSCIMGroup(g) || !slices.Equal(f.members(t, id), []string{"ann"}) {
-			t.Fatalf("%s after the activation = %+v with %q, want managed with ann", name, g, f.members(t, id))
-		}
+	managedAs(ids["Sales"], "Sales", sales)
+	if c := changes["Sales"]; c.GroupID != ids["Sales"] || c.Created || c.OldName != "Mine" || !slices.Equal(c.Removed, []string{"boss"}) {
+		t.Fatalf("the taken-back Sales's change = %+v", c)
 	}
-	if g := mustGroupRow(t, f.db, salesID); IsSCIMGroup(g) || g.Name != "Mine" || !slices.Equal(f.members(t, salesID), []string{"ann", "boss"}) {
-		t.Fatalf("the released Sales after the activation = %+v with %q", g, f.members(t, salesID))
+	managedAs(ids["Design"], "Design", design)
+	if _, ok := changes["Design"]; ok {
+		t.Fatalf("the activation reports the unchanged Design: %+v", a.GroupChanges)
 	}
-	if g := mustGroupRow(t, f.db, designID); IsSCIMGroup(g) || g.Name != "Design" {
-		t.Fatalf("the released Design after the activation = %+v", g)
+	newOps := f.pushedGroupID(t, ops)
+	if newOps == ids["Ops"] || !changes["Ops"].Created || changes["Ops"].GroupID != newOps {
+		t.Fatalf("Ops after its released group was deleted: %s, changes %+v", newOps, a.GroupChanges)
+	}
+	managedAs(newOps, "Ops", ops)
+	if g := mustGroupRow(t, f.db, ids["Gone"]); IsSCIMGroup(g) || g.ProviderID != "" || g.Name != "Gone" ||
+		!slices.Equal(f.members(t, ids["Gone"]), []string{"ann"}) {
+		t.Fatalf("the released group whose pushed group was deleted = %+v with %q, want ordinary with ann", g, f.members(t, ids["Gone"]))
+	}
+	if n := countRows(t, f.db, `SELECT count(*) FROM groups WHERE name LIKE '% 2'`); n != 0 {
+		t.Fatalf("the activation made %d numbered groups beside the released ones", n)
 	}
 }
 
@@ -1172,9 +1199,6 @@ func TestDroppingTheCredentialsReleasesThePushedGroups(t *testing.T) {
 	}
 	if g := mustGroupRow(t, f.db, id); IsSCIMGroup(g) || g.ProviderID != "" || !slices.Equal(f.members(t, id), []string{"ann"}) {
 		t.Fatalf("the pushed group after dropping the credentials = %+v with %q", g, f.members(t, id))
-	}
-	if got := f.pushedGroupID(t, sales); got != "" {
-		t.Fatalf("the pushed group names the released group %s", got)
 	}
 }
 

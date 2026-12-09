@@ -606,8 +606,8 @@ func TestDeactivatingAndRevoking(t *testing.T) {
 
 // Revoking the token turns the groups the directory pushed into ordinary
 // groups, members kept, that an administrator edits; deactivating leaves
-// them managed. The revoke records what it recorded before, and nothing for
-// the groups.
+// them managed. The revoke records the token's revoke and the directory
+// going to none, and nothing for the groups.
 func TestARevokeReleasesThePushedGroups(t *testing.T) {
 	t.Parallel()
 	r := newRowFix(t, true)

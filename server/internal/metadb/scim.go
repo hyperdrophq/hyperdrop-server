@@ -158,8 +158,9 @@ type SCIMGroupInput struct {
 	Sent                    scim.Attrs
 }
 
-// SCIMGroup is a stored SCIM group: GroupID is the HyperDrop group that
-// follows it ("" none). Members are listed only when asked for, sorted.
+// SCIMGroup is a stored SCIM group: GroupID is the HyperDrop group made for
+// it ("" none), which follows it unless a revoke released it
+// (releaseSCIMGroupsTx). Members are listed only when asked for, sorted.
 type SCIMGroup struct {
 	SCIMGroupInput
 	ID, GroupID           string

@@ -325,13 +325,33 @@ func scimHyperDropGroupTx(tx *sql.Tx, providerID string, sg SCIMGroup) (g Group,
 	return g, g.ProviderID == providerID && g.ExternalID == SCIMGroupPrefix+sg.ID, nil
 }
 
+// scimReleasedGroupTx answers the group the pushed group sg names when it
+// follows nothing: one a revoke released (releaseSCIMGroupsTx) that no
+// administrator deleted or linked to a user group since. found reports false
+// otherwise. Runs inside tx.
+func scimReleasedGroupTx(tx *sql.Tx, sg SCIMGroup) (g Group, found bool, err error) {
+	if sg.GroupID == "" {
+		return Group{}, false, nil
+	}
+	g, err = loadGroup(tx, sg.GroupID)
+	if errors.Is(err, ErrNotFound) {
+		return Group{}, false, nil
+	}
+	if err != nil {
+		return Group{}, false, err
+	}
+	return g, g.Builtin == "" && g.ProviderID == "" && g.ExternalID == "", nil
+}
+
 // keepSCIMGroupTx brings the HyperDrop group of the pushed group id of the
-// login to what the directory says: made when it has none (named
-// freeGroupName of its displayName, created by the login, following
-// SCIMGroupPrefix + id, labelled with the displayName), renamed and
-// relabelled when its label is not the displayName, and holding exactly
-// scimGroupAccountsTx, written as replaceMembers writes and added by the
-// login. It answers the change, and whether there was any. Runs inside tx.
+// login to what the directory says: a group a revoke released taken back
+// (scimReleasedGroupTx), else made when it has none (named freeGroupName of
+// its displayName, created by the login), following SCIMGroupPrefix + id and
+// labelled with the displayName; renamed to freeGroupName of the displayName
+// when taken back or when its label is not the displayName; and holding
+// exactly scimGroupAccountsTx, written as replaceMembers writes and added by
+// the login. It answers the change, and whether there was any. Runs inside
+// tx.
 func keepSCIMGroupTx(tx *sql.Tx, providerID, id string, now time.Time) (c SCIMGroupChange, changed bool, err error) {
 	sg, err := scimGroupTx(tx, providerID, id, false)
 	if err != nil {
@@ -341,8 +361,14 @@ func keepSCIMGroupTx(tx *sql.Tx, providerID, id string, now time.Time) (c SCIMGr
 	if err != nil {
 		return SCIMGroupChange{}, false, err
 	}
+	released := false
+	if !found {
+		if g, released, err = scimReleasedGroupTx(tx, sg); err != nil {
+			return SCIMGroupChange{}, false, err
+		}
+	}
 	switch {
-	case !found:
+	case !found && !released:
 		name, err := freeGroupName(tx, scimGroupBase(sg.DisplayName), "")
 		if err != nil {
 			return SCIMGroupChange{}, false, err
@@ -357,7 +383,7 @@ func keepSCIMGroupTx(tx *sql.Tx, providerID, id string, now time.Time) (c SCIMGr
 			return SCIMGroupChange{}, false, err
 		}
 		c.Created = true
-	case g.ExternalLabel != sg.DisplayName:
+	case released || g.ExternalLabel != sg.DisplayName:
 		name, err := freeGroupName(tx, scimGroupBase(sg.DisplayName), g.ID)
 		if err != nil {
 			return SCIMGroupChange{}, false, err
@@ -715,14 +741,12 @@ func dropOrphanSCIMGroupsTx(tx *sql.Tx, providerID string, now time.Time) ([]SCI
 
 // releaseSCIMGroupsTx leaves every HyperDrop group that follows a pushed
 // group of the login (SCIMGroupPrefix) following nothing, its members kept,
-// so it is an ordinary group administrators change by hand, and every pushed
-// group of the login names no HyperDrop group. Runs inside tx.
+// so it is an ordinary group administrators change by hand. Each pushed
+// group still names its released group (scim_groups.group_id), which an
+// activation takes back (scimReleasedGroupTx). Runs inside tx.
 func releaseSCIMGroupsTx(tx *sql.Tx, providerID string) error {
-	if _, err := tx.Exec(`UPDATE groups SET `+unlinked+` WHERE provider_id = ?1 AND substr(external_id, 1, ?2) = ?3`,
-		providerID, len(SCIMGroupPrefix), SCIMGroupPrefix); err != nil {
-		return err
-	}
-	_, err := tx.Exec(`UPDATE scim_groups SET group_id = NULL WHERE provider_id = ?`, providerID)
+	_, err := tx.Exec(`UPDATE groups SET `+unlinked+` WHERE provider_id = ?1 AND substr(external_id, 1, ?2) = ?3`,
+		providerID, len(SCIMGroupPrefix), SCIMGroupPrefix)
 	return err
 }
 
