@@ -909,7 +909,9 @@ func TestEachKindACancelAtTheProviderSaysCancelled(t *testing.T) {
 // A proof that does not verify at the callback is a guess at a sign-in: it
 // counts on the callback lockout of its address, which then answers even a
 // right proof as expired, and leaves another address alone. A SAML answer
-// is judged at the ACS, which counts nothing (TestAForgedAnswerKeepsNothing).
+// is judged at the ACS, which counts the same guess on the posting address
+// and keeps the refused start's place, so its address's starts run out
+// first (TestTheChecksAnAddressForcesAreBounded).
 func TestEachKindATamperedProofCountsOnTheLockout(t *testing.T) {
 	eachKindIn(t, callbackKinds, func(t *testing.T, k kindFlow) {
 		k.live(t, true)

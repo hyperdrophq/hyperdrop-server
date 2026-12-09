@@ -107,11 +107,12 @@ func (a checkedAnswer) size() int64 {
 // for answerKept after its post, or until its start expires when that comes
 // first: at most max bytes of them at once (checkedAnswer.size), and of
 // those at most each key's share (answerShares) for the starts one address
-// made, whoever posts the answers. One start takes one post ever: the first
-// posted wins, and a post refused at its check, or a result that leaves
-// unused (its time past), leaves a mark of the start, holding no bytes and
-// charged nothing, until the start expires, so no later post for that start
-// is checked or kept.
+// made, whoever posts the answers. One start takes one post ever: a post
+// claims its start (claim) before its answer is checked, so a second post,
+// at the same time or later, is refused without a check; the claim then
+// holds the result (fill), or stays a mark of a post refused at its check
+// (refuse). A mark, which a result whose time is past also becomes, holds
+// no bytes, is charged nothing and stays until the start expires.
 type answerBook struct {
 	mu      sync.Mutex
 	m       map[string]keptAnswer
@@ -119,12 +120,16 @@ type answerBook struct {
 	max     int64
 	shares  answerShares
 	charged map[string]int64 // bytes kept by charge key (answerShares.of)
+	claims  uint64           // the last claim handed out
 }
 
-// keptAnswer is one checked result (nil for a mark), when it leaves, when
-// its start expires and where the start was made from.
+// keptAnswer is one start's post: its checked result (nil for a mark), the
+// claim it was made under, whether the check refused it, when the result
+// leaves, when its start expires and where the start was made from.
 type keptAnswer struct {
 	answer  *checkedAnswer
+	claim   uint64
+	refused bool
 	until   time.Time
 	expires time.Time
 	by      signInAddr
@@ -136,51 +141,79 @@ func newAnswerBook(max int64, shares answerShares) *answerBook {
 	return &answerBook{m: map[string]keptAnswer{}, max: max, shares: shares, charged: map[string]int64{}}
 }
 
-// posted reports whether the start of state raw holds a result or a mark at
-// now, after sweeping the book at now (sweep): a start that has taken its
-// one post.
-func (b *answerBook) posted(raw string, now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweep(now)
-	_, ok := b.m[loginStartKey(raw)]
-	return ok
-}
-
-// keep keeps answer for the start of state raw, made from by and expiring
-// at expires, until answerKept after now or expires, whichever comes
-// first, after sweeping the book at now (sweep); a nil answer keeps a mark
-// until expires. A start that holds a result or a mark already is
-// errAnswerKept; a result past the book's max, or past the share of any key
-// of by, is errAnswersFull. Neither changes what is kept.
-func (b *answerBook) keep(raw string, answer *checkedAnswer, by signInAddr, expires, now time.Time) error {
+// claim takes the one post of the start of state raw, made from by and
+// expiring at expires, after sweeping the book at now (sweep): a mark until
+// expires, under the claim it answers, which fill or refuse settle. A start
+// that holds a claim, a result or a mark already is errAnswerKept, the book
+// unchanged.
+func (b *answerBook) claim(raw string, by signInAddr, expires, now time.Time) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweep(now)
 	k := loginStartKey(raw)
 	if _, ok := b.m[k]; ok {
+		return 0, errAnswerKept
+	}
+	b.claims++
+	b.m[k] = keptAnswer{claim: b.claims, until: expires, expires: expires, by: by}
+	return b.claims, nil
+}
+
+// fill keeps answer under the claim c of the start of state raw, until
+// answerKept after now or the start's expiry, whichever comes first. A start
+// that no longer holds that claim unsettled (dropped meanwhile, or claimed
+// again) is errAnswerKept, the book unchanged. A result past the book's
+// max, or past the share of any key of the start's address, is
+// errAnswersFull and gives the claim up, so the start takes a post again.
+func (b *answerBook) fill(raw string, c uint64, answer *checkedAnswer, now time.Time) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := loginStartKey(raw)
+	a, ok := b.m[k]
+	if !ok || a.claim != c || a.answer != nil || a.refused {
 		return errAnswerKept
 	}
-	a := keptAnswer{answer: answer, until: expires, expires: expires, by: by}
-	n := a.bytes()
-	if b.total+n > b.max {
+	n := answer.size()
+	charges := b.shares.of(a.by)
+	full := b.total+n > b.max
+	for _, ch := range charges {
+		full = full || b.charged[ch.key]+n > ch.share
+	}
+	if full {
+		delete(b.m, k)
 		return errAnswersFull
 	}
-	charges := b.shares.of(by)
-	for _, c := range charges {
-		if b.charged[c.key]+n > c.share {
-			return errAnswersFull
-		}
-	}
-	if until := now.Add(answerKept); answer != nil && until.Before(expires) {
+	a.answer = answer
+	if until := now.Add(answerKept); until.Before(a.expires) {
 		a.until = until
 	}
 	b.m[k] = a
 	b.total += n
-	for _, c := range charges {
-		b.charged[c.key] += n
+	for _, ch := range charges {
+		b.charged[ch.key] += n
 	}
 	return nil
+}
+
+// refuse settles the claim c of the start of state raw as a post its check
+// refused: the mark stays until the start expires (refusedPost). A start that
+// no longer holds that claim unsettled is left as it is.
+func (b *answerBook) refuse(raw string, c uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := loginStartKey(raw)
+	if a, ok := b.m[k]; ok && a.claim == c && a.answer == nil {
+		a.refused = true
+		b.m[k] = a
+	}
+}
+
+// refusedPost reports whether the start of state raw holds the mark of a
+// post its check refused.
+func (b *answerBook) refusedPost(raw string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.m[loginStartKey(raw)].refused
 }
 
 // bytes is what a is charged: its result's size, and nothing for a mark.
@@ -300,7 +333,9 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 // answers by HTTP-POST (postBinding) posts its answer and the start's state.
 // In order: the request must be a page being opened (aNavigation) and not
 // one this server's own pages make (fromTheProvider; 400); the caller's
-// address must not be held back on the callback lockout; the route's id must
+// address must take a guess on its callback lockout now (loginGuessPrefix:
+// not blocked, and not every guess it has left held by its posts in
+// flight); the route's id must
 // name a login whose kind answers by HTTP-POST, before any of the body is
 // read; the body must be a form of at most postedFormMax bytes
 // (application/x-www-form-urlencoded) holding the kind's answer field
@@ -309,27 +344,39 @@ func parsePostedForm(body []byte, answerField, stateField string) (answer, state
 // start-here: a sign-in the provider started from its own app tile posts
 // no state, or one of its own. A state of that shape must name a live start
 // (metadb.LiveLoginStart: not parked, not expired) of this route's login;
-// and the start must have taken no post yet. Each of those refusals after
-// the first two lands on the sign-in page with login-expired.
+// and the post must claim the start (answerBook.claim): a start takes one
+// post ever, and a second, at the same time or later, is refused before any
+// check. Each of those refusals after the first two lands on the sign-in
+// page with login-expired.
 //
 // Then the answer is checked for the start (checkPostedAnswer), once and
 // before anything it says is used, logged or audited. An answer the check
-// refuses keeps nothing and leaves a mark of its start, so the start takes no
-// other post, and lands on the start's page (landingPage) with the code the
-// callback gives that refusal: login-mismatch for a proof that does not hold,
-// cancelled for the provider's refusal of the start, and provider-not-ready,
-// provider-unavailable or login-expired when the login, or a test's waiting
-// details, cannot judge it now. The start stays stored, holding its place on
-// its address's caps until it expires. An answer that passes keeps only its
-// checked result (checkedAnswer) for the hand-over (answerBook: answerKept,
-// or until the start expires), and the browser is sent with a 303 to the
-// login's callback with the state, which takes the start and the result
-// together. A result past the book's room, or past the share of the address
-// that made its start, lands on the sign-in page with error, which the page
-// words as a try again, nothing kept. No answer sets a cookie or counts a
-// guess: the state is rand.Text, about 130 random bits, and a provider's own
-// sign-in from its portal, or an answer anyone else posts, must not lock an
-// address out. The ACS reads no cookie and writes no audit entry.
+// refuses keeps nothing, leaves the claim as the start's mark
+// (answerBook.refuse), and lands on the start's page (landingPage) with the
+// code the callback gives that refusal: login-mismatch for a proof that does
+// not hold, cancelled for the provider's refusal of the start, and
+// provider-not-ready, provider-unavailable or login-expired when the login,
+// or a test's waiting details, cannot judge it now. A proof that does not
+// hold counts a guess on the posting address's callback lockout, as it would
+// at the callback; no other refusal counts. The refused start's place on its
+// address's caps (loginStartBook) stays until the start expires, even after
+// its callback, so a start whose check failed cannot be made again at once.
+// Together these bound the checks one address can force: at most
+// pwFailLimit refused proofs from a posting address before its 12-hour
+// block, and at most loginStartsPerAddress refused checks of any kind for
+// the starts one address makes per metadb.LoginStartTTL.
+//
+// An answer that passes keeps only its checked result (checkedAnswer) for
+// the hand-over (answerBook.fill: answerKept, or until the start expires),
+// and the browser is sent with a 303 to the login's callback with the state,
+// which takes the start and the result together. A result past the book's
+// room, or past the share of the address that made its start, lands on the
+// sign-in page with error, which the page words as a try again, nothing
+// kept and the start postable again. No answer sets a cookie; a post that
+// names no start this server made (start-here) and every refusal before the
+// check count nothing: the state is rand.Text, about 130 random bits, and a
+// provider's own sign-in from its portal must not lock an address out. The
+// ACS reads no cookie and writes no audit entry.
 func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !aNavigation(w, r) {
@@ -341,10 +388,12 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	}
 	land := func() { http.Redirect(w, r, webPath(signInPage)+"?login=login-expired", http.StatusSeeOther) }
 	now := time.Now()
-	if h.limits.login.blocked(loginGuessPrefix+addrKey(clientIP(r)), now) {
+	att, _, ok := h.limits.login.admit(now, loginGuessPrefix+addrKey(clientIP(r)))
+	if !ok {
 		land()
 		return
 	}
+	defer att.abandon()
 	p, err := h.db.LoginProvider(r.PathValue("id"))
 	if err != nil {
 		land()
@@ -374,7 +423,7 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := h.db.LiveLoginStart(state, now)
-	if err != nil || st.ProviderID != p.ID || h.postedAnswers.posted(state, now) {
+	if err != nil || st.ProviderID != p.ID {
 		land()
 		return
 	}
@@ -382,16 +431,21 @@ func (h *handler) loginACS(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		by = unheldStart
 	}
+	claim, err := h.postedAnswers.claim(state, by, st.ExpiresAt, now)
+	if err != nil {
+		land()
+		return
+	}
 	checked, err := h.checkPostedAnswer(r.Context(), st, state, k.postBinding, answer)
 	if err != nil {
-		if h.postedAnswers.keep(state, nil, by, st.ExpiresAt, now) != nil {
-			land()
-			return
+		h.postedAnswers.refuse(state, claim)
+		if errors.Is(err, errLoginMismatch) {
+			att.failed(loginRefusalTarget)
 		}
 		http.Redirect(w, r, webPath(loginPageAddress(landingPage(st.Purpose), err)), http.StatusSeeOther)
 		return
 	}
-	switch err := h.postedAnswers.keep(state, &checked, by, st.ExpiresAt, now); {
+	switch err := h.postedAnswers.fill(state, claim, &checked, now); {
 	case errors.Is(err, errAnswersFull):
 		http.Redirect(w, r, webPath(signInPage)+"?login=error", http.StatusSeeOther)
 		return
@@ -429,8 +483,10 @@ func (h *handler) checkPostedAnswer(ctx context.Context, st metadb.LoginStart, r
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
 	defer cancel()
-	idn, result := fl.prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
-		RedirectURL: redirect, Tenants: fl.tenants}, url.Values{pb.answer: {answer}})
+	if h.answerCheckHook != nil {
+		h.answerCheckHook()
+	}
+	idn, result := fl.prov.Finish(ctx, finishStart(raw, st, redirect, fl.tenants), url.Values{pb.answer: {answer}})
 	switch result {
 	case companylogin.ResultOK, companylogin.ResultOtherTenant:
 		// Each value is copied, so the result holds no part of the

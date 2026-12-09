@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -190,6 +191,17 @@ func bookMarks(b *answerBook) int {
 		}
 	}
 	return n
+}
+
+// keep claims the start of state raw in b and keeps answer under the claim,
+// as the ACS does for an answer that passes its check; a nil answer leaves
+// the claim as a mark.
+func (b *answerBook) keep(raw string, answer *checkedAnswer, by signInAddr, expires, now time.Time) error {
+	c, err := b.claim(raw, by, expires, now)
+	if err != nil || answer == nil {
+		return err
+	}
+	return b.fill(raw, c, answer, now)
 }
 
 // sized is a checked result of n bytes.
@@ -725,8 +737,8 @@ func TestASAMLTestSignIn(t *testing.T) {
 		s.idp.Tamper("signature")
 		landsRefused(t, s.samlTest(t, id), "login-mismatch")
 		s.samlStillPending(t, "a test with a forged answer", id, before)
-		if got := guesses(s.f); got != n {
-			t.Fatalf("a forged answer counted %d guesses, want none", got-n)
+		if got := guesses(s.f); got != n+1 {
+			t.Fatalf("a forged answer counted %d guesses, want 1", got-n)
 		}
 	})
 	t.Run("not a member", func(t *testing.T) {
@@ -1217,10 +1229,17 @@ func TestTheACSReadsNoBodyForNoLogin(t *testing.T) {
 // acsAddr and from every other test address.
 func samlAddr(i int) string { return fmt.Sprintf("203.0.113.%d:4000", 100+i) }
 
+// samlGuesses is how many guesses the address addr (host:port) has spent on
+// the callback lockout of f.
+func samlGuesses(f webFixture, addr string) int {
+	host, _, _ := strings.Cut(addr, ":")
+	return len(failures(f.hd.limits.login, loginGuessPrefix+addrKey(host)))
+}
+
 // A forged answer is refused at the ACS as the callback would have refused
 // it: on the sign-in page with login-mismatch, keeping nothing, setting no
-// cookie and counting no guess. Its start takes no other post, and the
-// callback that follows lands login-expired.
+// cookie and counting one guess on the posting address. Its start takes no
+// other post, and the callback that follows lands login-expired.
 func TestAForgedAnswerKeepsNothing(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
@@ -1242,8 +1261,8 @@ func TestAForgedAnswerKeepsNothing(t *testing.T) {
 		rec := s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, addr)
 		landsOn(t, rec, "/app/sign-in?login=login-expired")
 		mintsNothing(t, c.what, rec)
-		if n := len(failures(s.f.hd.limits.login, loginGuessPrefix+addrKey(strings.Split(samlAddr(i), ":")[0]))); n != 0 {
-			t.Fatalf("%s: counted %d guesses", c.what, n)
+		if n := samlGuesses(s.f, samlAddr(i)); n != 1 {
+			t.Fatalf("%s: counted %d guesses, want 1", c.what, n)
 		}
 	}
 	landsSignedIn(t, "a good sign-in after the forged ones", samlSignInRec(t, s.f, s.idp, id, false))
@@ -1321,8 +1340,10 @@ func TestTheACSRefusesWrappedAndTamperedAnswers(t *testing.T) {
 			refused(mode+"/"+tamper, func(authURL string) url.Values { return s.idp.Answer(t, authURL) })
 		}
 	}
-	if n := guesses(s.f); n != 0 {
-		t.Fatalf("the refused answers counted %d guesses", n)
+	for j := range i {
+		if n := samlGuesses(s.f, samlAddr(j)); n != 1 {
+			t.Fatalf("the refused answer from %s counted %d guesses, want 1", samlAddr(j), n)
+		}
 	}
 }
 
@@ -1372,4 +1393,127 @@ func TestARefusedAnswerReachesNoLog(t *testing.T) {
 	if got := audit.entries(t); len(got) != before {
 		t.Fatalf("the refused answers wrote %d audit entries: %+v", len(got)-before, got[before:])
 	}
+}
+
+// The checks one address can force are bounded. Each forged proof counts a
+// guess on the posting address's callback lockout, which blocks it after
+// pwFailLimit, before any further check; and a start whose answer the ACS
+// refused keeps its place on its address's caps through its callback, so a
+// loop of start, refused post and callback ends at loginStartsPerAddress
+// starts within metadb.LoginStartTTL, whatever the refusal. One failed
+// sign-in leaves its address free to sign in at once.
+func TestTheChecksAnAddressForcesAreBounded(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	var checks atomic.Int64
+	s.f.hd.answerCheckHook = func() { checks.Add(1) }
+	loop := func(addr, tamper, want string) {
+		t.Helper()
+		for i := range loginStartsPerAddress {
+			authURL, cookie := samlStart(t, s.f, id, false, from(addr))
+			s.idp.Tamper(tamper)
+			acsLandsWith(t, fmt.Sprintf("%s's post %d", addr, i), postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(addr)), want)
+			landsOn(t, s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, from(addr)), "/app/sign-in?login=login-expired")
+		}
+		rec := s.f.req(t, "GET", "/login/"+id+"/start?keep=0&purpose=sign-in", "", "", navigation("same-origin"), from(addr))
+		landsOn(t, rec, "/app/sign-in?login=locked-out")
+	}
+
+	// One failed sign-in: one guess, and the address signs in at once.
+	once := "198.51.100.90:4000"
+	authURL, _ := samlStart(t, s.f, id, false, from(once))
+	s.idp.Tamper("signature")
+	acsLandsWith(t, "one forged post", postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(once)), "login-mismatch")
+	authURL, cookie := samlStart(t, s.f, id, false, from(once))
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(once))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "a sign-in after one forged post", toCallback(t, s.f, acs, cookie, from(once)))
+	if n := samlGuesses(s.f, once); n != 1 {
+		t.Fatalf("one forged post counted %d guesses, want 1", n)
+	}
+
+	// Forged proofs: pwFailLimit checks, then the posting address is
+	// blocked before its body is read, and its start cap is spent.
+	forger := "198.51.100.91:4000"
+	checks.Store(0)
+	loop(forger, "signature", "login-mismatch")
+	if n := checks.Load(); n != loginStartsPerAddress {
+		t.Fatalf("the forger forced %d checks, want %d", n, loginStartsPerAddress)
+	}
+	if n := samlGuesses(s.f, forger); n != pwFailLimit {
+		t.Fatalf("the forger spent %d guesses, want %d", n, pwFailLimit)
+	}
+	other := "198.51.100.92:4000"
+	authURL, cookie = samlStart(t, s.f, id, false, from(other))
+	acsLands(t, "a blocked address's post", postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(forger)))
+	if n := checks.Load(); n != loginStartsPerAddress {
+		t.Fatalf("a blocked address's post was checked: %d checks", n)
+	}
+	acs = postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(other))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "the start a blocked address posted to", toCallback(t, s.f, acs, cookie, from(other)))
+
+	// The provider's refusals count no guess, and the start cap still ends
+	// the loop.
+	canceller := "198.51.100.93:4000"
+	checks.Store(0)
+	loop(canceller, "status-denied", "cancelled")
+	if n := checks.Load(); n != loginStartsPerAddress {
+		t.Fatalf("the canceller forced %d checks, want %d", n, loginStartsPerAddress)
+	}
+	if n := samlGuesses(s.f, canceller); n != 0 {
+		t.Fatalf("the provider's refusals counted %d guesses", n)
+	}
+}
+
+// Posts to one start at the same time run one check: the first claims the
+// start, and every other is refused before its answer is read as a proof.
+func TestConcurrentPostsToOneStartCheckOnce(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	var checks atomic.Int64
+	gate := make(chan struct{})
+	s.f.hd.answerCheckHook = func() {
+		checks.Add(1)
+		<-gate
+	}
+	authURL, cookie := samlStart(t, s.f, id, false)
+	body := s.idp.Answer(t, authURL).Encode()
+	const posts = 16
+	recs := make([]*httptest.ResponseRecorder, posts)
+	var wg sync.WaitGroup
+	for i := range posts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recs[i] = postToACS(t, s.f, id, body, from(fmt.Sprintf("198.51.100.%d:4000", 160+i)))
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for checks.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if n := checks.Load(); n != 1 {
+		t.Fatalf("%d posts to one start ran %d checks, want 1", posts, n)
+	}
+	var sent *httptest.ResponseRecorder
+	for i, rec := range recs {
+		if strings.HasPrefix(rec.Header().Get("Location"), "/login/") {
+			if sent != nil {
+				t.Fatalf("two posts were sent on to the callback")
+			}
+			sent = rec
+			continue
+		}
+		acsLands(t, fmt.Sprintf("post %d", i), rec)
+	}
+	if sent == nil {
+		t.Fatal("no post was sent on to the callback")
+	}
+	landsSignedIn(t, "the post that claimed the start", toCallback(t, s.f, sent, cookie))
 }

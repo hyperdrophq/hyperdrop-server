@@ -197,6 +197,10 @@ type handler struct {
 	// refresh's read of its metadata and the write of what it read, a test's
 	// seam into that moment.
 	metadataReadHook func(id string)
+	// answerCheckHook, when set, is called as the ACS checks a posted
+	// answer, just before the provider judges it: a test's count of the
+	// checks run.
+	answerCheckHook func()
 	// groupPassBudget bounds one group pass; zero is groupPassLimit.
 	groupPassBudget time.Duration
 	// groupCallBudget bounds what an admin request about user groups asks

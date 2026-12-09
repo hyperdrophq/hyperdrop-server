@@ -63,7 +63,8 @@ const (
 	// callback lockout: the address key, apart from the address's password
 	// sign-ins, with the same limit and block. Only a callback that guessed
 	// (a sign-in state that is missing, unknown, expired or not this
-	// browser's, or a proof that does not hold) counts, so an office's
+	// browser's, or a proof that does not hold) counts, and a post to an ACS
+	// whose proof does not hold (loginACS), so an office's
 	// colleagues refused for who they are, or a provider outage, lock
 	// nobody out of anything, and a burst of forged callbacks locks an
 	// address out of company sign-in, never out of signing in with a
@@ -733,7 +734,12 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.postedAnswers.drop(raw)
-	h.loginStarts.release(raw)
+	// A start whose posted answer the ACS refused keeps its place on its
+	// address's caps until it expires, so its check cannot be bought again
+	// by making a new start at once.
+	if !h.postedAnswers.refusedPost(raw) {
+		h.loginStarts.release(raw)
+	}
 	st, err := h.db.ConsumeLoginStart(raw, now)
 	if errors.Is(err, metadb.ErrLoginExpired) {
 		// A sign-in waiting in this browser at its next page keeps its
@@ -786,8 +792,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	idn, result := checked.idn, checked.result
 	if k.postBinding == nil {
-		idn, result = fl.prov.Finish(ctx, companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier,
-			RedirectURL: redirect, Tenants: fl.tenants}, callbackQuery(r))
+		idn, result = fl.prov.Finish(ctx, finishStart(raw, st, redirect, fl.tenants), callbackQuery(r))
 	}
 	idn = displayed(idn)
 	switch result {
@@ -842,6 +847,13 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if err := h.finishSignIn(w, r, st, p, idn, now); err != nil {
 		land(err)
 	}
+}
+
+// finishStart is the start st of state raw as its provider finishes it:
+// its nonce and verifier, the redirect address and the tenants the person
+// must be in.
+func finishStart(raw string, st metadb.LoginStart, redirect string, tenants []string) companylogin.Start {
+	return companylogin.Start{State: raw, Nonce: st.Nonce, PKCEVerifier: st.PKCEVerifier, RedirectURL: redirect, Tenants: tenants}
 }
 
 // finishingLogin is what a start finishes with: the provider and directory
