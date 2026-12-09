@@ -64,7 +64,8 @@ const (
 	// sign-ins, with the same limit and block. Only a callback that guessed
 	// (a sign-in state that is missing, unknown, expired or not this
 	// browser's, or a proof that does not hold) counts, and a post to an ACS
-	// whose proof does not hold (loginACS), so an office's
+	// whose proof does not hold, on the address that made its start
+	// (loginACS), so an office's
 	// colleagues refused for who they are, or a provider outage, lock
 	// nobody out of anything, and a burst of forged callbacks locks an
 	// address out of company sign-in, never out of signing in with a
@@ -733,11 +734,11 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		land(metadb.ErrLoginExpired)
 		return
 	}
-	defer h.postedAnswers.drop(raw)
-	// A start whose posted answer the ACS refused keeps its place on its
-	// address's caps until it expires, so its check cannot be bought again
-	// by making a new start at once.
-	if !h.postedAnswers.refusedPost(raw) {
+	defer h.postedAnswers.spend(raw)
+	// A start whose posted answer the ACS refused, or is checking now, keeps
+	// its place on its address's caps until it expires, so its check cannot
+	// be bought again by making a new start at once.
+	if h.postedAnswers.close(raw, now.Add(metadb.LoginStartTTL)) {
 		h.loginStarts.release(raw)
 	}
 	st, err := h.db.ConsumeLoginStart(raw, now)

@@ -204,6 +204,14 @@ func (b *answerBook) keep(raw string, answer *checkedAnswer, by signInAddr, expi
 	return b.fill(raw, c, answer, now)
 }
 
+// drop forgets whatever b holds for the start of state raw, so the start
+// takes a post again.
+func (b *answerBook) drop(raw string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.remove(loginStartKey(raw))
+}
+
 // sized is a checked result of n bytes.
 func sized(n int) *checkedAnswer {
 	return &checkedAnswer{idn: companylogin.Identity{Subject: strings.Repeat("s", n)}, result: companylogin.ResultOK}
@@ -580,8 +588,8 @@ func TestAKeptAnswerGoesWithItsStart(t *testing.T) {
 		t.Fatalf("a refusal kept the sign-in cookie: %v", rec.Header().Values("Set-Cookie"))
 	}
 	bookEmpty(t, "after the refusal", r.f)
-	if bookMarks(r.f.hd.postedAnswers) != 0 {
-		t.Fatal("the callback left a mark")
+	if bookMarks(r.f.hd.postedAnswers) != 1 {
+		t.Fatal("the callback left no mark of its start")
 	}
 	if _, err := r.f.db.LiveLoginStart(cookie, time.Now()); err == nil {
 		t.Fatal("the refused start is still live")
@@ -733,12 +741,19 @@ func TestASAMLTestSignIn(t *testing.T) {
 		id := s.createKind(t, "saml")
 		s.pendingSAML(t, id, nil)
 		before := s.stored(t, id)
-		n := guesses(s.f)
+		authURL, cookie := s.beginTest(t, id)
+		by, held := s.f.hd.loginStarts.addrOf(cookie, time.Now())
+		if !held {
+			t.Fatal("the test's start holds no address")
+		}
 		s.idp.Tamper("signature")
-		landsRefused(t, s.samlTest(t, id), "login-mismatch")
+		landsRefused(t, postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode()), "login-mismatch")
 		s.samlStillPending(t, "a test with a forged answer", id, before)
-		if got := guesses(s.f); got != n+1 {
-			t.Fatalf("a forged answer counted %d guesses, want 1", got-n)
+		if got := len(failures(s.f.hd.limits.login, loginGuessPrefix+by.addrKey)); got != 1 {
+			t.Fatalf("a forged answer counted %d guesses on the start's address, want 1", got)
+		}
+		if n := guesses(s.f); n != 0 {
+			t.Fatalf("a forged answer counted %d guesses on the posting address, want none", n)
 		}
 	})
 	t.Run("not a member", func(t *testing.T) {
@@ -1093,6 +1108,10 @@ func TestAnAnswerIsKeptForTheHandOver(t *testing.T) {
 	if _, ok := b.take("a", now.Add(answerKept)); ok {
 		t.Fatal("an answer was taken answerKept after its post")
 	}
+	if err := b.keep("a", sized(100), by, expires, now); !errors.Is(err, errAnswerKept) {
+		t.Fatalf("a post after a take = %v, want errAnswerKept: a taken start keeps its mark", err)
+	}
+	b.drop("a")
 	if err := b.keep("a", sized(100), by, expires, now); err != nil {
 		t.Fatal(err)
 	}
@@ -1172,7 +1191,8 @@ func TestAFullBookEmptiesAfterTheHandOver(t *testing.T) {
 }
 
 // A person whose browser reaches the callback after answerKept lands on
-// login-expired, and the start's second post keeps nothing.
+// login-expired, and the start keeps its mark, so a second post keeps
+// nothing.
 func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
 	t.Parallel()
 	s := newSAMLFixture(t)
@@ -1191,8 +1211,8 @@ func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
 	landsOn(t, rec, "/app/sign-in?login=login-expired")
 	mintsNothing(t, "a callback after the hand-over", rec)
 	bookEmpty(t, "after the callback", s.f)
-	if bookMarks(b) != 0 {
-		t.Fatalf("the callback left %d marks", bookMarks(b))
+	if bookMarks(b) != 1 {
+		t.Fatalf("the callback left %d marks, want its start's", bookMarks(b))
 	}
 }
 
@@ -1516,4 +1536,71 @@ func TestConcurrentPostsToOneStartCheckOnce(t *testing.T) {
 		t.Fatal("no post was sent on to the callback")
 	}
 	landsSignedIn(t, "the post that claimed the start", toCallback(t, s.f, sent, cookie))
+}
+
+// A forged proof counts on the address that made its start, never on the
+// one that posts it: any page can make a visitor's browser post forged
+// answers to its own starts, and that must lock out the starts' address
+// alone.
+func TestAForgedPostChargesTheStartsAddress(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	starter, visitor := "198.51.100.94:4000", "198.51.100.95:4000"
+	for i := range pwFailLimit {
+		authURL, _ := samlStart(t, s.f, id, false, from(starter))
+		s.idp.Tamper("signature")
+		acsLandsWith(t, fmt.Sprintf("the visitor's forged post %d", i),
+			postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(visitor)), "login-mismatch")
+	}
+	if n := samlGuesses(s.f, starter); n != pwFailLimit {
+		t.Fatalf("the starts' address spent %d guesses, want %d", n, pwFailLimit)
+	}
+	if n := samlGuesses(s.f, visitor); n != 0 {
+		t.Fatalf("the posting visitor spent %d guesses, want none", n)
+	}
+	authURL, cookie := samlStart(t, s.f, id, false, from(visitor))
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(visitor))
+	acsSends(t, acs, id, cookie)
+	landsSignedIn(t, "the visitor's own sign-in", toCallback(t, s.f, acs, cookie, from(visitor)))
+}
+
+// A callback that comes while its start's post is being checked keeps the
+// start's place on its address's caps when the check refuses the post, and
+// the check keeps nothing; a callback after a check that passed frees it.
+func TestACallbackDuringACheckKeepsTheStartsPlace(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	var checks atomic.Int64
+	gate := make(chan struct{})
+	s.f.hd.answerCheckHook = func() {
+		checks.Add(1)
+		<-gate
+	}
+	addr := "198.51.100.96:4000"
+	authURL, cookie := samlStart(t, s.f, id, false, from(addr))
+	s.idp.Tamper("status-denied")
+	body := s.idp.Answer(t, authURL).Encode()
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- postToACS(t, s.f, id, body, from(addr)) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for checks.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	landsOn(t, s.callbackAt(t, id, url.Values{"state": {cookie}}, cookie, from(addr)), "/app/sign-in?login=login-expired")
+	close(gate)
+	acsLandsWith(t, "the post checked across the callback", <-done, "cancelled")
+	if _, held := s.f.hd.loginStarts.addrOf(cookie, time.Now()); !held {
+		t.Fatal("the callback freed the place of a start whose post was being checked")
+	}
+	bookEmpty(t, "after the check", s.f)
+
+	s.f.hd.answerCheckHook = nil
+	authURL, cookie = samlStart(t, s.f, id, false, from(addr))
+	acs := postToACS(t, s.f, id, s.idp.Answer(t, authURL).Encode(), from(addr))
+	landsSignedIn(t, "a sign-in", toCallback(t, s.f, acs, cookie, from(addr)))
+	if _, held := s.f.hd.loginStarts.addrOf(cookie, time.Now()); held {
+		t.Fatal("a sign-in kept its start's place")
+	}
 }
