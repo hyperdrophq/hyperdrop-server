@@ -1775,7 +1775,7 @@ names only.
   no-store` to the same path on the current domain (or its `files.` origin), and sets no
   cookie; any other method there is `404`. The API answers in place, so `GET /api/health` on
   the old host reports the new `domain`, which is how a client still on it follows. A
-  `/download/` request carrying a bearer token is served on the old `files.` host, for a client
+  `/download/` request carrying an account's valid bearer token is served on the old `files.` host, for a client
   that has not followed yet. The redirect from any host that is not the current domain is
   temporary on purpose: a browser keeps a `308` forever, and an address can become current
   again.

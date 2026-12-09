@@ -218,10 +218,20 @@ func (h *handler) forwardedHost(host string) (app, ok bool) {
 	return ForwardedHost(h.ddns.Forwards, h.dom.Current(), host)
 }
 
-// hasBearer reports whether the request carries a bearer credential, which
-// a browser navigation never does.
-func hasBearer(r *http.Request) bool {
-	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+// oldFileOriginDownload reports whether r is the one request the old
+// address's file origin serves in place: /download/ carrying the bearer
+// token of an account of this server (bearerUser, the check the download
+// route itself authenticates a client's fetch with). Any other bearer is no
+// credential, and the request is redirected like a visitor's.
+func (h *handler) oldFileOriginDownload(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/download/") {
+		return false
+	}
+	if app, ok := h.forwardedHost(r.Host); !ok || app {
+		return false
+	}
+	_, signedIn := h.bearerUser(r)
+	return signedIn
 }
 
 // originRouter enforces the split in front of the mux. Origins are resolved
@@ -246,13 +256,15 @@ func hasBearer(r *http.Request) bool {
 // minted on such a host: an inbox, a share with its links off and a missing
 // share answer alike there.
 //
-// The old address's file origin serves one thing in place: /download/ for a
-// request carrying a bearer. A client whose registry entry still names the
-// old address fetches its own downloads from files.<old> with its token and
-// refuses a redirect to another origin, so a 307 would break them until the
-// entry follows the move. A navigation carries no Authorization header, so
-// no uploaded byte renders on the old host through this path.
-func originRouter(origins func() Origins, forwarded func(host string) (app, ok bool), next http.Handler) http.Handler {
+// One request is passed to the mux off its origin: the one servedInPlace
+// answers true for, which on a server is /download/ on the old address's
+// file origin with an account's bearer token (oldFileOriginDownload). A
+// client whose registry entry still names the old address fetches its own
+// downloads from files.<old> with its token and refuses a redirect to
+// another origin, so a 307 would break them until the entry follows the
+// move. A navigation carries no Authorization header, so no uploaded byte
+// renders on the old host through this path.
+func originRouter(origins func() Origins, servedInPlace func(*http.Request) bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o := origins()
 		want, misrouted := o.Misrouted(r.URL.Path, r.Host)
@@ -262,11 +274,9 @@ func originRouter(origins func() Origins, forwarded func(host string) (app, ok b
 		}
 		host := hostOnly(r.Host)
 		within := host == o.App || host == o.File
-		if !within && forwarded != nil && strings.HasPrefix(r.URL.Path, "/download/") && hasBearer(r) {
-			if app, ok := forwarded(r.Host); ok && !app {
-				next.ServeHTTP(w, r)
-				return
-			}
+		if !within && servedInPlace != nil && servedInPlace(r) {
+			next.ServeHTTP(w, r)
+			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			// Only GETs are links someone might hold; anything else arriving

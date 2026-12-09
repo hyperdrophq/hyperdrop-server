@@ -16,8 +16,9 @@ import (
 // old address is old.example.com. Whatever they are:
 //
 //   - a path pinned to an origin is passed to the mux only on that origin,
-//     the one exception being /download/ with a bearer on the old address's
-//     file origin;
+//     the one exception being /download/ on the old address's file origin
+//     for a request the router's caller vouches for (here, any bearer; the
+//     server asks for an account's token);
 //   - a redirect names one of the two current origins and nothing else, so
 //     neither the Host header nor the path chooses where a visitor is sent;
 //   - a redirect from a host that is not a current origin is temporary and
@@ -33,7 +34,10 @@ func FuzzOriginRouterOnAnyHost(f *testing.F) {
 	served := false
 	router := originRouter(
 		func() Origins { return OriginsFor(guardApp) },
-		func(host string) (bool, bool) { return ForwardedHost(fwd, guardApp, host) },
+		func(r *http.Request) bool {
+			app, ok := ForwardedHost(fwd, guardApp, r.Host)
+			return ok && !app && strings.HasPrefix(r.URL.Path, "/download/") && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+		},
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served = true }))
 
 	for _, seed := range []struct {

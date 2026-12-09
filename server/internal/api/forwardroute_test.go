@@ -189,6 +189,9 @@ func TestTheOldFileOriginServesABearerDownloadInPlace(t *testing.T) {
 	wantForward(t, "bearer view", reqBearer(t, r.h, "GET", oldFile, view, testToken), file+view)
 	zip := "/zip/" + id
 	wantForward(t, "bearer zip", reqBearer(t, r.h, "GET", oldFile, zip, testToken), file+zip)
+	// A bearer that is no account's token is no credential.
+	wantForward(t, "a junk bearer", reqBearer(t, r.h, "GET", oldFile, path, "hd_u_"+strings.Repeat("x", 59)), file+path)
+	wantForward(t, "an empty bearer", reqBearer(t, r.h, "GET", oldFile, path, " "), file+path)
 	// A host that is not the old address gets no such service.
 	wantForward(t, "bearer on a foreign host", reqBearer(t, r.h, "GET", "files.evil.example", path, testToken), file+path)
 }

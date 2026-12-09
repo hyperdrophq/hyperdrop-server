@@ -286,7 +286,7 @@ at worst a stray file, never a row pointing at nothing:
 - **Old addresses.** From 1.10 the address a server left keeps redirecting to the new one. No
   page and no uploaded byte is rendered on an old host: every such request is redirected before
   any share is looked up, no cookie is set there, and the only thing served in place besides the
-  API is a download for a request carrying a bearer token. A domain of your own that you let
+  API is a download for a request carrying an account's valid bearer token. A domain of your own that you let
   lapse can be registered by someone else, who then receives the requests of people still
   holding its links; stop forwarding before giving a domain up.
 - **Administrators cannot lock themselves out**, and the server always keeps an active,
