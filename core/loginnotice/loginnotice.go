@@ -38,7 +38,7 @@ func ChecksFailing(id, label string, since time.Time) Notice {
 		Key:   "failing:" + id + ":" + strconv.FormatInt(since.UnixNano(), 10),
 		Title: label + " checks are failing",
 		Body: "For a day this server has not been able to ask " + label + " who still belongs to your company, " +
-			"so someone who left keeps their sign-ins until it answers again. Open Team settings of HyperDrop on the web to see what to fix.",
+			"so someone who left keeps their sign-ins until it answers again. Open Team Settings of HyperDrop on the web to see what to fix.",
 	}
 }
 
@@ -50,6 +50,6 @@ func NeedsAddress(id, label, redirectURL string) Notice {
 		Key:   "address:" + id + ":" + redirectURL,
 		Title: label + " sign-in needs the new address",
 		Body: "This server's address changed, so sign-in with " + label + " is hidden until its app is given the new address " +
-			redirectURL + ". Open Team settings of HyperDrop on the web for the steps.",
+			redirectURL + ". Open Team Settings of HyperDrop on the web for the steps.",
 	}
 }

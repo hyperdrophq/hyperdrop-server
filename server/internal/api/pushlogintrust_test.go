@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"hyperdrop/core/loginnotice"
+	"hyperdrop/server/internal/metadb"
 )
 
 // The daily metadata read taking up other certificates or another sign-in
@@ -26,7 +28,7 @@ func trustRig(t *testing.T) (*pushRig, samlFixture) {
 	return r, s
 }
 
-const trustBody = "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team settings."
+const trustBody = "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team Settings."
 
 func TestANewCertificateIsPushedToAdminsOnce(t *testing.T) {
 	t.Parallel()
@@ -164,5 +166,47 @@ func TestTheSettingsCarryTheTrustChanges(t *testing.T) {
 	}
 	if got := settings(); len(got) != 0 {
 		t.Fatalf("a deleted login's change is still carried: %+v", got)
+	}
+}
+
+// An administrator re-entering the metadata is not a change: the daily read
+// that follows compares with what the re-entry stored and pushes nothing,
+// though the certificates differ from the ones held before the re-entry.
+func TestAReEntryThenADailyReadPushesNothing(t *testing.T) {
+	t.Parallel()
+	r, s := trustRig(t)
+	id := s.refreshableSAML(t, nil)
+	r.pass()
+	before := s.storedCertificates(t, id)
+
+	s.idp.RotateKeys(false)
+	if rec := s.credentials(t, id, jsonBody(t, s.byAddress(nil), true)); rec.Code != http.StatusOK {
+		t.Fatalf("re-entering the details = %d %s", rec.Code, rec.Body)
+	}
+	redirect, err := s.f.hd.redirectURL(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := s.f.db.PendingCredentials(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.AdoptPendingCredentials(id, metadb.Adoption{Proven: pc, RedirectURL: redirect}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if after := s.storedCertificates(t, id); slices.Equal(after, before) {
+		t.Fatal("the re-entry did not take the new certificates")
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("the re-entry pushed %d", len(sent))
+	}
+	if n := s.refreshAt(s.fetchedAt(t, id).Add(24*time.Hour + time.Second)); n != 0 {
+		t.Fatalf("the daily read after the re-entry changed %d logins", n)
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("the daily read after the re-entry pushed %d", len(sent))
+	}
+	if list, err := s.f.db.LoginTrustChanges(time.Now()); err != nil || len(list) != 0 {
+		t.Fatalf("trust changes recorded: %+v, %v", list, err)
 	}
 }

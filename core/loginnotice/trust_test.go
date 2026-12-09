@@ -59,7 +59,7 @@ func TestTheTrustWordsSayWhatChanged(t *testing.T) {
 	if n.Title != "Example ID's sign-in certificate changed" {
 		t.Errorf("title %q", n.Title)
 	}
-	const body = "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team settings."
+	const body = "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team Settings."
 	if n.Body != body {
 		t.Errorf("body %q", n.Body)
 	}

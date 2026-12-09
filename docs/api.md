@@ -2277,7 +2277,7 @@ expired account is not pushed to. A device's muted kinds are never sent to it. T
 evaluation for an account only records what exists, so a newly registered phone is not told about
 last month; a server back from a long absence (about four minutes without its heartbeat, as when a
 previous release ran meanwhile) records everything and pushes nothing but a change of its address
-made within those minutes, which is news rather than backlog, and a lowered audit-log retention
+or a SAML login's trust change made within those minutes, which is news rather than backlog, and a lowered audit-log retention
 still waiting that was not yet told (each lowering is told once, whatever the absence). Each announcement is
 recorded before it is sent and sent only once the record is durable, so a crash loses a
 notification rather than repeating it. `shareAdded` is the exception: its owed notice is

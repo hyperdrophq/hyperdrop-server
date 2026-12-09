@@ -76,7 +76,7 @@ func TrustChanged(c TrustChange, label string) TrustNotice {
 	return TrustNotice{
 		Key:   "trust:" + c.Login + ":" + c.Digest + ":" + strconv.FormatInt(c.At.Unix(), 10),
 		Title: title,
-		Body:  "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team settings.",
+		Body:  "HyperDrop took up the change from the provider's metadata. If you didn't expect it, check the login's page in Team Settings.",
 		At:    c.At,
 	}
 }

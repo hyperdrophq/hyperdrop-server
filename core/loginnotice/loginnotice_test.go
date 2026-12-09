@@ -57,3 +57,15 @@ func TestTheWordsNameTheLoginByItsLabel(t *testing.T) {
 		t.Errorf("the address notice does not name the address: %q", n.Body)
 	}
 }
+
+// Every notice names the screen as the web app's navigation labels it.
+func TestTheNoticesNameTeamSettingsAsItsLabelReads(t *testing.T) {
+	for _, n := range []Notice{
+		ChecksFailing("p1", "Example ID", time.Unix(2_000_000_000, 0)),
+		NeedsAddress("p1", "Example ID", "https://new.example/login/p1/callback"),
+	} {
+		if !strings.Contains(n.Body, "Open Team Settings of HyperDrop on the web") {
+			t.Errorf("%q does not name Team Settings", n.Body)
+		}
+	}
+}
