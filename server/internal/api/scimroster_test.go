@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/scim"
@@ -657,4 +660,107 @@ func TestASAMLLoginMatchedByUserNameAsksByIt(t *testing.T) {
 		k.person("U0DAN", "dan@example.test", "Dan")
 		landsOn(t, k.signIn(t, false).rec, "/app/sign-in?login=no-access&reason=not-picked")
 	})
+}
+
+// A pushed person an administrator disconnected, then picked, signs in to a
+// new account, which joins the HyperDrop groups of their pushed groups. The
+// changes a disconnect, a connect and the sign-in make to those groups are
+// audited: the administrator's as theirs, the sign-in's as the server's.
+func TestAPickedPushedPersonSignsInToTheirGroups(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, true)
+	k := newOIDCKindFlow(t, f, "microsoft")
+	p := newPushedFlow(t, k, false)
+	f.hd.auditLog.Close()
+	f.hd.auditLog = auditlog.New(auditlog.Options{Dir: f.dir})
+	t.Cleanup(f.hd.auditLog.Close)
+	var mu sync.Mutex
+	var entries []auditlog.Entry
+	f.hd.auditAppended = func(e auditlog.Entry) {
+		mu.Lock()
+		entries = append(entries, e)
+		mu.Unlock()
+	}
+	auditOn(t, f.hd)
+	synced := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, e := range entries {
+			if g, ok := e.Detail.(auditlog.GroupSynced); ok && e.Action == auditlog.ActGroupSynced {
+				out = append(out, fmt.Sprintf("%s %s %s +%d -%d %v", e.ActorKind, e.Actor, e.Target, g.Added, g.Removed, g.Names))
+			}
+		}
+		entries = nil
+		return out
+	}
+
+	bindTo(t, f, p.id, "alice", anna.ID)
+	row := p.push(t, "anna", anna.ID, true)
+	p.state(t, metadb.DirectoryActive)
+	pushed, _, err := f.db.SCIMCreateGroup(p.id, metadb.SCIMGroupInput{DisplayName: "Design", Members: []string{row.ID}}, time.Now(), metadb.AnySCIMToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushed, err = f.db.SCIMGroup(p.id, pushed.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	members := func() []string {
+		t.Helper()
+		_, people, err := f.db.GroupMembersPage(pushed.GroupID, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, m := range people {
+			out = append(out, m.Username)
+		}
+		return out
+	}
+	if got := members(); !slices.Equal(got, []string{"alice"}) {
+		t.Fatalf("the pushed group holds %q", got)
+	}
+	synced()
+	disconnect := func() {
+		t.Helper()
+		if rec := doReq(t, f.h, "DELETE", "/api/users/alice/identities/"+p.id, testToken, ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("the disconnect = %d %s", rec.Code, rec.Body)
+		}
+		if got := members(); len(got) != 0 {
+			t.Fatalf("after the disconnect the pushed group holds %q", got)
+		}
+		if got := synced(); !slices.Equal(got, []string{"user admin Design +0 -1 [alice]"}) {
+			t.Fatalf("the disconnect's group entries = %q", got)
+		}
+	}
+	disconnect()
+
+	link := `{"provider":"` + p.id + `","subject":"` + anna.ID + `"` + adminStepUp(t) + `}`
+	if rec := doReq(t, f.h, "POST", "/api/users/alice/identities", testToken, link); rec.Code != http.StatusNoContent {
+		t.Fatalf("the connect = %d %s", rec.Code, rec.Body)
+	}
+	if got := members(); !slices.Equal(got, []string{"alice"}) {
+		t.Fatalf("after the connect the pushed group holds %q", got)
+	}
+	if got := synced(); !slices.Equal(got, []string{"user admin Design +1 -0 [alice]"}) {
+		t.Fatalf("the connect's group entries = %q", got)
+	}
+	disconnect()
+
+	if _, err := f.db.PutPick(metadb.Pick{ProviderID: p.id, Subject: anna.ID, DisplayName: anna.RealName, Email: anna.Email,
+		PickedBy: "admin", PickedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	asAnna(k)
+	landsOn(t, k.signIn(t, false).rec, "/app/")
+	id, err := f.db.IdentityBySubject(p.id, anna.ID)
+	if err != nil || id.Username == "alice" {
+		t.Fatalf("anna's account = %+v, %v; want a new one", id, err)
+	}
+	if got := members(); !slices.Equal(got, []string{id.Username}) {
+		t.Fatalf("after anna's sign-in the pushed group holds %q, want %q", got, id.Username)
+	}
+	if got := synced(); !slices.Equal(got, []string{"system  Design +1 -0 [" + id.Username + "]"}) {
+		t.Fatalf("the sign-in's group entries = %q", got)
+	}
 }

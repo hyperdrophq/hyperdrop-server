@@ -176,70 +176,77 @@ func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdenti
 // the HyperDrop groups of the pushed groups the subject's row is a member
 // of, in the same transaction (keepSubjectGroupsTx).
 func (db *DB) BindIdentity(id Identity, dropPassword bool, limited LimitedBy, now time.Time) error {
-	var kept bool
-	err := db.write(func(tx *sql.Tx) (err error) {
-		kept, err = bindIdentityTx(tx, id, dropPassword, limited, now)
-		return err
-	})
-	if err == nil && kept {
-		db.notify()
-	}
+	_, err := db.BindIdentityGroups(id, dropPassword, limited, now)
 	return err
 }
 
+// BindIdentityGroups is BindIdentity answering the changes the bind made to
+// the HyperDrop groups, which wake the change watchers.
+func (db *DB) BindIdentityGroups(id Identity, dropPassword bool, limited LimitedBy, now time.Time) (groups []SCIMGroupChange, err error) {
+	err = db.write(func(tx *sql.Tx) (err error) {
+		groups, err = bindIdentityTx(tx, id, dropPassword, limited, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) > 0 {
+		db.notify()
+	}
+	return groups, nil
+}
+
 // bindIdentityTx is BindIdentity inside the caller's transaction, answering
-// whether the bind changed a HyperDrop group.
-func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, limited LimitedBy, now time.Time) (kept bool, err error) {
+// the changes the bind made to the HyperDrop groups.
+func bindIdentityTx(tx *sql.Tx, id Identity, dropPassword bool, limited LimitedBy, now time.Time) (groups []SCIMGroupChange, err error) {
 	u, err := scanUser(tx, id.Username)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if !u.Active(now) {
-		return false, ErrInactive
+		return nil, ErrInactive
 	}
 	if u.SignInOffAt != nil {
-		return false, ErrSignInOff
+		return nil, ErrSignInOff
 	}
 	if err := providerExists(tx, id.ProviderID); err != nil {
-		return false, err
+		return nil, err
 	}
 	held, err := identityWhere(tx, `provider_id = ? AND subject = ?`, id.ProviderID, id.Subject)
 	switch {
 	case err == nil && held.Username == id.Username:
-		return false, deletePick(tx, id.ProviderID, id.Subject)
+		return nil, deletePick(tx, id.ProviderID, id.Subject)
 	case err == nil:
-		return false, ErrIdentityTaken
+		return nil, ErrIdentityTaken
 	case !errors.Is(err, ErrNoSuchIdentity):
-		return false, err
+		return nil, err
 	}
 	if _, err := identityWhere(tx, `provider_id = ? AND username = ?`, id.ProviderID, id.Username); err == nil {
-		return false, ErrIdentityTaken
+		return nil, ErrIdentityTaken
 	} else if !errors.Is(err, ErrNoSuchIdentity) {
-		return false, err
+		return nil, err
 	}
 	if err := insertIdentity(tx, id, now); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := deletePick(tx, id.ProviderID, id.Subject); err != nil {
-		return false, err
+		return nil, err
 	}
-	changes, err := keepSubjectGroupsTx(tx, id.ProviderID, id.Subject, now)
-	if err != nil {
-		return false, err
+	if groups, err = keepSubjectGroupsTx(tx, id.ProviderID, id.Subject, now); err != nil {
+		return nil, err
 	}
-	kept = len(changes) > 0
 	if !dropPassword || u.IsAdmin() {
-		return kept, nil
+		return groups, nil
 	}
 	var on bool
 	if err := tx.QueryRow(`SELECT enabled FROM login_providers WHERE id = ?`, id.ProviderID).Scan(&on); err != nil || !on {
-		return kept, err
+		return groups, err
 	}
 	ends, err := limitedTx(tx, id.ProviderID, limited)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return kept, writeMarkerTx(tx, id.Username, ends, now)
+	return groups, writeMarkerTx(tx, id.Username, ends, now)
 }
 
 // deletePick deletes the pick of subject at the provider, if any. Runs
@@ -274,54 +281,64 @@ func insertIdentity(tx *sql.Tx, id Identity, now time.Time) error {
 // pushed groups its subject's row is a member of, in the same transaction
 // (keepSubjectGroupsTx), and with them the shares those groups are granted.
 func (db *DB) UnbindIdentity(username string, now time.Time) error {
-	var kept bool
-	err := db.write(func(tx *sql.Tx) (err error) {
-		kept, err = unbindIdentityTx(tx, username, now)
-		return err
-	})
-	if err == nil && kept {
-		db.notify()
-	}
+	_, err := db.UnbindIdentityGroups(username, now)
 	return err
 }
 
+// UnbindIdentityGroups is UnbindIdentity answering the changes the unbind
+// made to the HyperDrop groups, which wake the change watchers.
+func (db *DB) UnbindIdentityGroups(username string, now time.Time) (groups []SCIMGroupChange, err error) {
+	err = db.write(func(tx *sql.Tx) (err error) {
+		groups, err = unbindIdentityTx(tx, username, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) > 0 {
+		db.notify()
+	}
+	return groups, nil
+}
+
 // unbindIdentityTx is UnbindIdentity inside the caller's transaction,
-// answering whether the unbind changed a HyperDrop group.
-func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (kept bool, err error) {
+// answering the changes the unbind made to the HyperDrop groups, login by
+// login.
+func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (groups []SCIMGroupChange, err error) {
 	type bound struct{ providerID, subject string }
 	var ids []bound
 	rows, err := tx.Query(`SELECT provider_id, subject FROM user_identities WHERE username = ? ORDER BY provider_id`, username)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	for rows.Next() {
 		var b bound
 		if err := rows.Scan(&b.providerID, &b.subject); err != nil {
 			rows.Close()
-			return false, err
+			return nil, err
 		}
 		ids = append(ids, b)
 	}
 	if err := rows.Close(); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(ids) == 0 {
-		return false, ErrNoSuchIdentity
+		return nil, ErrNoSuchIdentity
 	}
 	if _, err := tx.Exec(`DELETE FROM user_identities WHERE username = ?`, username); err != nil {
-		return false, err
+		return nil, err
 	}
 	for _, b := range ids {
 		changes, err := keepSubjectGroupsTx(tx, b.providerID, b.subject, now)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		kept = kept || len(changes) > 0
+		groups = append(groups, changes...)
 	}
-	return kept, endUnboundSignInsTx(tx, username)
+	return groups, endUnboundSignInsTx(tx, username)
 }
 
 // endUnboundSignInsTx signs out what company logins signed in for an account
@@ -353,26 +370,27 @@ func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 // its sign-ins stay, since a sign-in does not record which login made it.
 // While the login's directory is active, the account leaves the HyperDrop
 // groups of the pushed groups a row holding subject is a member of
-// (keepSubjectGroupsTx). Runs inside tx.
-func unbindSubjectTx(tx *sql.Tx, providerID, subject string, now time.Time) (string, error) {
+// (keepSubjectGroupsTx), whose changes it answers too. Runs inside tx.
+func unbindSubjectTx(tx *sql.Tx, providerID, subject string, now time.Time) (string, []SCIMGroupChange, error) {
 	id, err := identityWhere(tx, `provider_id = ? AND subject = ?`, providerID, subject)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, subject); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if _, err := keepSubjectGroupsTx(tx, providerID, subject, now); err != nil {
-		return "", err
+	groups, err := keepSubjectGroupsTx(tx, providerID, subject, now)
+	if err != nil {
+		return "", nil, err
 	}
 	var elsewhere bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM user_identities WHERE username = ?)`, id.Username).Scan(&elsewhere); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if elsewhere {
-		return id.Username, nil
+		return id.Username, groups, nil
 	}
-	return id.Username, endUnboundSignInsTx(tx, id.Username)
+	return id.Username, groups, endUnboundSignInsTx(tx, id.Username)
 }
 
 // RecordCheck stores the provider's answer about the subject's membership,
@@ -713,11 +731,21 @@ type NewWebSession struct {
 //   - with Session set, a web session marked SignInMethodProvider, limited
 //     when Session.Limited answers so of the login as this transaction
 //     reads it, is minted and its raw value answered (""
-//     otherwise).
+//     otherwise);
+//   - while the login's pushed directory is active, the account joins the
+//     HyperDrop groups of the pushed groups the person's row is a member of
+//     (keepSubjectGroupsTx).
 //
 // Two finishes of one sign-in serialize on the write transaction, so exactly
 // one creates the account.
 func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawSession string, err error) {
+	u, rawSession, _, err = db.CreateBoundAccountGroups(a, now)
+	return u, rawSession, err
+}
+
+// CreateBoundAccountGroups is CreateBoundAccount answering the changes it
+// made to the HyperDrop groups, which wake the change watchers.
+func (db *DB) CreateBoundAccountGroups(a NewBoundAccount, now time.Time) (u User, rawSession string, groups []SCIMGroupChange, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if err := providerExists(tx, a.ProviderID); err != nil {
 			return err
@@ -729,12 +757,19 @@ func (db *DB) CreateBoundAccount(a NewBoundAccount, now time.Time) (u User, rawS
 			return err
 		}
 		u, rawSession, err = createBoundAccountTx(tx, a, UsernameFrom(a.Identity.DisplayName, a.Identity.Email), now)
+		if err != nil {
+			return err
+		}
+		groups, err = keepSubjectGroupsTx(tx, a.ProviderID, a.Identity.Subject, now)
 		return err
 	})
 	if err != nil {
-		return User{}, "", err
+		return User{}, "", nil, err
 	}
-	return u, rawSession, nil
+	if len(groups) > 0 {
+		db.notify()
+	}
+	return u, rawSession, groups, nil
 }
 
 // createBoundAccountTx is CreateBoundAccount inside the caller's

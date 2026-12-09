@@ -858,9 +858,11 @@ type Adoption struct {
 // a.Bind (a member answer at now), seals the secret, replaces the tenants,
 // and writes the client id, issuer, label, settings and redirect address,
 // verified_at = now, clearing the pending slot and needs_redirect. Any
-// refusal leaves everything as it was.
+// refusal leaves everything as it was. A bind that changed a HyperDrop group
+// (bindIdentityTx) wakes the change watchers.
 func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) error {
-	return db.write(func(tx *sql.Tx) error {
+	var groups []SCIMGroupChange
+	err := db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
 			return err
@@ -891,7 +893,7 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 			b := *a.Bind
 			b.ProviderID = id
 			b.LastCheck, b.LastCheckAt = "member", &now
-			if _, err := bindIdentityTx(tx, b, false, nil, now); err != nil {
+			if groups, err = bindIdentityTx(tx, b, false, nil, now); err != nil {
 				return err
 			}
 		}
@@ -926,6 +928,10 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 		}
 		return nil
 	})
+	if err == nil && len(groups) > 0 {
+		db.notify()
+	}
+	return err
 }
 
 // RefreshSAMLMetadata writes a read of a saml login's metadata, in one

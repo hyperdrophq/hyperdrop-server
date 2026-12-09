@@ -1031,11 +1031,11 @@ func (h *handler) finishSignIn(w http.ResponseWriter, r *http.Request, st metadb
 			session = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
 				Limited: h.limited}
 		}
-		u, raw, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
+		u, raw, groups, err := h.db.CreateBoundAccountGroups(metadb.NewBoundAccount{ProviderID: p.ID,
 			Identity:   memberAnswer(metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now),
 			QuotaBytes: pick.QuotaBytes, PickKey: idn.Subject, Session: session}, now)
 		if err == nil {
-			h.auditProvisioned(u.Username)
+			h.auditProvisioned(u.Username, groups)
 		}
 		switch {
 		case errors.Is(err, metadb.ErrIdentityTaken):
@@ -1240,7 +1240,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		newSession = &metadb.NewWebSession{Label: webSignInLabelPrefix + uaSummary(r.UserAgent()), Keep: st.Keep,
 			Limited: h.limited}
 	}
-	u, session, err := h.db.CreateBoundAccount(metadb.NewBoundAccount{ProviderID: p.ID,
+	u, session, groups, err := h.db.CreateBoundAccountGroups(metadb.NewBoundAccount{ProviderID: p.ID,
 		Identity: memberAnswer(metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail, DisplayName: st.VerifiedName},
 			st.StartedAt()),
 		QuotaBytes: p.DefaultQuotaBytes, Session: newSession}, now)
@@ -1256,7 +1256,7 @@ func (h *handler) loginChoose(w http.ResponseWriter, r *http.Request) {
 		h.endLogin(w, "", err)
 		return
 	}
-	h.auditProvisioned(u.Username)
+	h.auditProvisioned(u.Username, groups)
 	if device {
 		st.Username = u.Username
 		if err := h.db.ParkLoginStart(st, "device", now); err != nil {

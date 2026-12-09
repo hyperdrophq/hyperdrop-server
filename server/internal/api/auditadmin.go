@@ -404,12 +404,14 @@ func (h *handler) auditLoginNamed(id string) string {
 }
 
 // auditProvisioned records the account name created by a company sign-in,
-// as the server's.
-func (h *handler) auditProvisioned(name string) {
+// and the changes its joining the pushed groups made to the HyperDrop groups
+// (metadb.CreateBoundAccountGroups), as the server's.
+func (h *handler) auditProvisioned(name string, groups []metadb.SCIMGroupChange) {
 	if !h.auditLog.On() {
 		return
 	}
 	h.auditBy(auditlog.KindSystem, auditlog.ActAccountProvisioned, auditWhat{Target: name})
+	auditGroupChanges(groups, func(action string, w auditWhat) { h.auditBy(auditlog.KindSystem, action, w) })
 }
 
 // auditMembership records the directory's answer about the account name,

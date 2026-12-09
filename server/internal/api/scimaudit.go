@@ -51,21 +51,42 @@ func (h *handler) auditSCIMEffect(r *http.Request, p metadb.LoginProvider, e met
 		h.auditDirectory(r, p, auditlog.ActMemberReturned, auditWhat{Target: e.Account,
 			Detail: auditlog.MemberChange{By: "scim"}})
 	}
-	for _, c := range e.Groups {
+	auditGroupChanges(e.Groups, func(action string, w auditWhat) { h.auditDirectory(r, p, action, w) })
+}
+
+// auditGroupChanges hands record, in order, the entries each HyperDrop group
+// change in changes makes: group-created, group-renamed, group-deleted and
+// group-synced, as a SCIM write's effect records them.
+func auditGroupChanges(changes []metadb.SCIMGroupChange, record func(action string, w auditWhat)) {
+	for _, c := range changes {
 		if c.Created {
-			h.auditDirectory(r, p, auditlog.ActGroupCreated, auditWhat{Target: c.Name})
+			record(auditlog.ActGroupCreated, auditWhat{Target: c.Name})
 		}
 		if c.OldName != "" && c.OldName != c.Name {
-			h.auditDirectory(r, p, auditlog.ActGroupRenamed, auditWhat{Target: c.OldName,
+			record(auditlog.ActGroupRenamed, auditWhat{Target: c.OldName,
 				Detail: auditlog.FieldChanged{Field: "name", Old: c.OldName, New: c.Name}})
 		}
 		if c.Deleted {
-			h.auditDirectory(r, p, auditlog.ActGroupDeleted, auditWhat{Target: c.Name})
+			record(auditlog.ActGroupDeleted, auditWhat{Target: c.Name})
 		}
 		if len(c.Added)+len(c.Removed) > 0 {
-			h.auditDirectory(r, p, auditlog.ActGroupSynced, auditWhat{Target: c.Name, Detail: groupSyncedDetail(c.Added, c.Removed)})
+			record(auditlog.ActGroupSynced, auditWhat{Target: c.Name, Detail: groupSyncedDetail(c.Added, c.Removed)})
 		}
 	}
+}
+
+// auditBoundGroups records the changes a connect or a disconnect made to the
+// HyperDrop groups (metadb.BindIdentityGroups, UnbindIdentityGroups) as the
+// request r's, by actor through via as auditEntry reads them ("" for the
+// request's own).
+func (h *handler) auditBoundGroups(r *http.Request, actor, via string, changes []metadb.SCIMGroupChange) {
+	if !h.auditLog.On() {
+		return
+	}
+	auditGroupChanges(changes, func(action string, w auditWhat) {
+		w.Actor, w.Via = actor, via
+		h.audit(r, action, w)
+	})
 }
 
 // scimEffectZero reports whether e changed nothing beyond the SCIM rows.

@@ -810,7 +810,8 @@ func (db *DB) DeactivateSCIM(providerID string, now time.Time) error {
 // row's subject moves to the row's current match value (ErrIdentityTaken
 // when another identity of the login holds it); without, the account bound
 // to the subject is unbound at this login alone (unbindSubjectTx: Unbound
-// names it). Either way the row's subject becomes its current match value,
+// names it, and the changes the unbind made to the HyperDrop groups come
+// first in Groups). Either way the row's subject becomes its current match value,
 // its state SCIMStateOK and its conflict reason none; while the directory is
 // active the row then admits its person as any write does
 // (scimUserEffectTx: the account bound to the value, or one made for it). A
@@ -830,6 +831,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 		if err != nil {
 			return err
 		}
+		var unbound []SCIMGroupChange
 		if prev.State != SCIMStateConflict {
 			return ErrNoSuchSCIM
 		}
@@ -857,7 +859,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 				return err
 			}
 		case !samePerson:
-			if _, err := unbindSubjectTx(tx, providerID, prev.Subject, now); err != nil {
+			if _, unbound, err = unbindSubjectTx(tx, providerID, prev.Subject, now); err != nil {
 				return err
 			}
 		}
@@ -874,6 +876,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 		if !samePerson {
 			eff.Unbound = old
 		}
+		eff.Groups = append(unbound, eff.Groups...)
 		return nil
 	})
 	if err != nil {

@@ -57,7 +57,9 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // transaction reads it), every sign-in the account already holds is given
 // an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
 // new binding carries that answer, given at answered (memberAnswer). A
-// binding it makes is recorded as the account's own, by the request r.
+// binding it makes, and what it changes in the HyperDrop groups of the
+// login's pushed groups (metadb.BindIdentityGroups), is recorded as the
+// account's own, by the request r.
 func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
 	u, err := h.db.User(username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
@@ -71,7 +73,8 @@ func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginPr
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
 	had := h.auditBound(u.Username, p.ID, id.Subject)
-	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, h.limited, now); {
+	groups, err := h.db.BindIdentityGroups(memberAnswer(id, answered), true, h.limited, now)
+	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
 	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
@@ -81,13 +84,14 @@ func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginPr
 	case err != nil:
 		return err
 	}
+	via := ""
+	if reqUser(r).Username == "" {
+		via = auditlog.ViaWebSession
+	}
 	if !had {
-		via := ""
-		if reqUser(r).Username == "" {
-			via = auditlog.ViaWebSession
-		}
 		h.auditLinked(r, u.Username, via, u.Username, loginName(p))
 	}
+	h.auditBoundGroups(r, u.Username, via, groups)
 	return nil
 }
 
@@ -328,7 +332,9 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // binding stores the name and email the directory answered and keeps an
 // administrator's password; a non-administrator's is dropped (the marker)
 // when the login is on as the binding is written, and kept while it is
-// off, until turning the login on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204.
+// off, until turning the login on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204,
+// recorded as the caller's with what the bind changed in the HyperDrop
+// groups of the login's pushed groups (metadb.BindIdentityGroups).
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`
@@ -398,7 +404,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		called = m.DisplayName
 	}
 	had := h.auditBound(target.Username, p.ID, req.Subject)
-	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
+	groups, err := h.db.BindIdentityGroups(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
 		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
@@ -413,6 +419,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	if !had {
 		h.auditLinked(r, "", "", target.Username, loginName(p))
 	}
+	h.auditBoundGroups(r, "", "", groups)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -470,12 +477,13 @@ func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
 
 // unlink removes the identity of the account name, which must be bound at
 // the login providerID (404 not-found otherwise), and signs out what the
-// login signed in (metadb.UnbindIdentity): every token of an account
+// login signed in (metadb.UnbindIdentityGroups): every token of an account
 // holding the marker, and of an account with a password only the sign-ins
 // the login made. An administrator keeps the password, and a
 // non-administrator holding the marker has no way to sign in until an
 // administrator sets a password or sends an invite. → 204, recorded as the
-// caller's (r).
+// caller's (r), with what the unbind changed in the HyperDrop groups of the
+// login's pushed groups.
 func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerID string) {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) || (err == nil && id.ProviderID != providerID) {
@@ -487,7 +495,8 @@ func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerI
 		return
 	}
 	login := h.auditLoginNamed(providerID)
-	if err := h.db.UnbindIdentity(name, time.Now()); err != nil {
+	groups, err := h.db.UnbindIdentityGroups(name, time.Now())
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -495,6 +504,7 @@ func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerI
 		h.audit(r, auditlog.ActIdentityUnlinked, auditWhat{Target: name,
 			Detail: auditlog.FieldChanged{Field: "identity", Old: login}})
 	}
+	h.auditBoundGroups(r, "", "", groups)
 	w.WriteHeader(http.StatusNoContent)
 }
 

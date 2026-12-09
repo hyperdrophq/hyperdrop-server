@@ -138,3 +138,88 @@ func TestAResolveAsAnotherPersonTakesTheAccountOutOfThePushedGroups(t *testing.T
 		t.Fatalf("after ann's subject is unbound Ops's HyperDrop group holds %q", got)
 	}
 }
+
+// woken reports whether the change watchers sub were woken, draining it.
+func woken(sub <-chan struct{}) bool {
+	select {
+	case <-sub:
+		return true
+	default:
+		return false
+	}
+}
+
+// A person an administrator disconnected and picked again signs in to a new
+// account, which joins the pushed groups the person's row is a member of.
+func TestANewAccountForAPushedPersonJoinsTheirGroups(t *testing.T) {
+	t.Parallel()
+	s := newMemberPatchState(t, true, false, false)
+	f := s.f
+	gid := f.pushedGroupID(t, SCIMGroup{ID: s.sales})
+	if err := f.db.UnbindIdentity("ann", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.PutPick(Pick{ProviderID: f.p.ID, Subject: "s-ann", DisplayName: "Ann", Email: "ann@acme.example",
+		PickedBy: "boss", PickedAt: f.now}); err != nil {
+		t.Fatal(err)
+	}
+	sub, done := f.db.Subscribe()
+	defer done()
+	u, _, groups, err := f.db.CreateBoundAccountGroups(NewBoundAccount{ProviderID: f.p.ID,
+		Identity: Identity{Subject: "s-ann", Email: "ann@acme.example", DisplayName: "Ann"}, PickKey: "s-ann"}, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Username == "ann" {
+		t.Fatalf("the new account took the disconnected account's name")
+	}
+	if got := f.members(t, gid); !slices.Equal(got, []string{u.Username}) {
+		t.Fatalf("Sales's HyperDrop group holds %q, want %q", got, u.Username)
+	}
+	if !views(t, f.db, s.share, u.Username) {
+		t.Fatal("the new account does not view the share Sales is granted")
+	}
+	if len(groups) != 1 || groups[0].GroupID != gid || !slices.Equal(groups[0].Added, []string{u.Username}) {
+		t.Fatalf("the changes = %+v", groups)
+	}
+	if !woken(sub) {
+		t.Fatal("the change watchers were not woken")
+	}
+}
+
+// A disconnect and a connect answer the changes they made to the HyperDrop
+// groups and wake the change watchers; one that changed none answers none.
+func TestABindAndAnUnbindAnswerTheirGroupChanges(t *testing.T) {
+	t.Parallel()
+	s := newMemberPatchState(t, true, false, false)
+	f := s.f
+	gid := f.pushedGroupID(t, SCIMGroup{ID: s.sales})
+	sub, done := f.db.Subscribe()
+	defer done()
+	groups, err := f.db.UnbindIdentityGroups("ann", f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].GroupID != gid || groups[0].Name != "Sales" || !slices.Equal(groups[0].Removed, []string{"ann"}) ||
+		len(groups[0].Added) != 0 {
+		t.Fatalf("the disconnect's changes = %+v", groups)
+	}
+	if !woken(sub) {
+		t.Fatal("the disconnect did not wake the change watchers")
+	}
+	groups, err = f.db.BindIdentityGroups(Identity{ProviderID: f.p.ID, Subject: "s-ann", Username: "ann"}, true, limitedIf(true), f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].GroupID != gid || !slices.Equal(groups[0].Added, []string{"ann"}) {
+		t.Fatalf("the connect's changes = %+v", groups)
+	}
+	if !woken(sub) {
+		t.Fatal("the connect did not wake the change watchers")
+	}
+	// No row holds s-zed: binding it changes no group.
+	mustUser(t, f.db, "zed")
+	if groups, err = f.db.BindIdentityGroups(Identity{ProviderID: f.p.ID, Subject: "s-zed", Username: "zed"}, true, limitedIf(true), f.now); err != nil || groups != nil {
+		t.Fatalf("a connect of a person in no group = %+v, %v", groups, err)
+	}
+}
