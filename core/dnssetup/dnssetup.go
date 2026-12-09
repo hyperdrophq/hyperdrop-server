@@ -8,6 +8,7 @@ package dnssetup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 
@@ -75,11 +76,69 @@ func Wait(ctx context.Context, w *Waiter, names []string, ip netip.Addr, onAttem
 	return nil
 }
 
-// CheckServerIP refuses a server that reported no public address: a custom
-// domain needs the HTTPS setup, which a plain-HTTP server does not have.
-func CheckServerIP(ip string) error {
-	if ip == "" {
-		return errors.New("the server has no public IP (plain-HTTP mode) — a custom domain needs the HTTPS setup")
+// AddressHelp is the page that explains the two records, a router's forwards
+// and what an ISP's shared address means.
+const AddressHelp = "https://gethyperdrop.com/docs/address/"
+
+// Server is what a client knows about where a server can be reached, read
+// from GET /api/domain and GET /api/ddns.
+type Server struct {
+	// IP is the server's own public IPv4; "" behind a router and on a server
+	// started without HTTPS.
+	IP string
+	// BehindRouter is the server's own word that it runs behind a router.
+	BehindRouter bool
+	// NAT is the server's verdict on the network above it; "" when it did
+	// not probe one.
+	NAT string
+	// Observed is the public IPv4 the server saw itself leave from, and
+	// FreeNameIP the one its free name was last published at.
+	Observed, FreeNameIP string
+	// Override is an address the person typed for the router.
+	Override string
+}
+
+// Target is the address a domain's two records point at.
+type Target struct {
+	IP string
+	// BehindRouter says IP is the router's public address: the server cannot
+	// check that a name points at it, so the name is adopted.
+	BehindRouter bool
+}
+
+// TargetOf answers the address a domain's records must carry for this
+// server, or the reason it cannot take a domain and what to do about it.
+func TargetOf(s Server) (Target, error) {
+	if s.IP != "" {
+		if s.Override != "" && s.Override != s.IP {
+			return Target{}, fmt.Errorf("this server's public address is %s: an address of your own is only for a server behind a router", s.IP)
+		}
+		return Target{IP: s.IP}, nil
 	}
-	return nil
+	behind := s.BehindRouter || s.NAT != "" || s.Observed != "" || s.FreeNameIP != "" || s.Override != ""
+	if !behind {
+		return Target{}, errors.New("This server was started without HTTPS, so it cannot take a domain. " +
+			"Install it on a machine with a public IPv4, or behind a router that forwards port 443 to it: " + AddressHelp)
+	}
+	if s.NAT == "cgnat" && s.Override == "" {
+		return Target{}, errors.New("Your internet provider shares one public address between several customers (carrier-grade NAT), " +
+			"so a domain cannot reach this server. Ask the provider for a public IPv4 address, then set up the domain again: " + AddressHelp + "#cgnat")
+	}
+	ip := s.Override
+	if ip == "" {
+		ip = s.FreeNameIP
+	}
+	if ip == "" {
+		ip = s.Observed
+	}
+	if ip == "" {
+		return Target{}, errors.New("This server is behind a router and has not learned the router's public address yet. " +
+			"Try again in a few minutes. If this stays, update the server, or look up your public IPv4 and run " +
+			"`hyperdrop domain set <domain> --ip <IPv4>`: " + AddressHelp + "#own-domain")
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || !addr.Is4() || addr.IsPrivate() || addr.IsLoopback() || addr.IsUnspecified() {
+		return Target{}, fmt.Errorf("%q is not a public IPv4 address. Use the address your router has on the internet: "+AddressHelp+"#own-domain", ip)
+	}
+	return Target{IP: addr.String(), BehindRouter: true}, nil
 }

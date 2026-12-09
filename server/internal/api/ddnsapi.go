@@ -57,7 +57,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.ddns == nil {
-		writeError(w, http.StatusServiceUnavailable, "this server has no ddns updater")
+		writeError(w, http.StatusServiceUnavailable, "this server cannot use a free hyperdrop.link address: it was started without the names service")
 		return
 	}
 	if h.heldNameConfirmation(w, r, req.Name, req.Replace) {

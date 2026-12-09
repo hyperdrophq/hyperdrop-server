@@ -203,6 +203,33 @@ func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
 	}
 }
 
+// Behind a router the server has no address of its own: it says so and names
+// the public address it was seen leaving from, and a domain sent without
+// adopt is refused for that reason, never as a server without HTTPS.
+func TestDomainBehindARouterSaysSoAndNamesItsPublicAddress(t *testing.T) {
+	h, dom := newDomainAPI(t, "")
+	dom.BehindNAT = true
+	var out struct {
+		IP        string `json:"ip"`
+		BehindNAT bool   `json:"behindNAT"`
+		PublicIP  string `json:"publicIP"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/domain", testToken, ""), &out)
+	if !out.BehindNAT || out.PublicIP != "" || out.IP != "" {
+		t.Fatalf("before a probe: %+v", out)
+	}
+	dom.SetPublicIP("198.51.100.4")
+	dom.SetPublicIP("")
+	unmarshal(t, doReq(t, h, "GET", "/api/domain", testToken, ""), &out)
+	if out.PublicIP != "198.51.100.4" {
+		t.Fatalf("after a probe and a failed one: %+v", out)
+	}
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"share.example.com"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "behind a router") {
+		t.Fatalf("PUT without adopt = %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestDomainStatusOmitsEmptyDiagnostics(t *testing.T) {
 	h, _ := newDomainAPI(t, "203.0.113.7")
 	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
@@ -216,6 +243,11 @@ func TestDomainStatusOmitsEmptyDiagnostics(t *testing.T) {
 	}
 	if _, ok := raw["ports"]; ok {
 		t.Fatal("ports must be omitted when never probed")
+	}
+	for _, k := range []string{"behindNAT", "publicIP"} {
+		if _, ok := raw[k]; ok {
+			t.Fatalf("%s must be omitted on a server with its own address", k)
+		}
 	}
 }
 

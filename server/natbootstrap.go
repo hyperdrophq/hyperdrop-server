@@ -90,6 +90,7 @@ func probeNetwork(ctx context.Context, routerIP func(context.Context) (string, e
 	router, _ := routerIP(ctx)
 	public, _ := names.PublicIPv4(ctx)
 	dom.SetNAT(netprobe.Verdict(router, public))
+	dom.SetPublicIP(public)
 	host := dom.Current()
 	obs, err := names.Ports(ctx, host)
 	if err != nil {

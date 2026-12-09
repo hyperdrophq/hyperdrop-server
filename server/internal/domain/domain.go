@@ -21,8 +21,11 @@ import (
 )
 
 var (
-	ErrNoTLS     = errors.New("server has no public IP: a domain needs the HTTPS (public IPv4) mode")
-	ErrBadDomain = errors.New("invalid domain")
+	ErrNoTLS = errors.New("this server was started without HTTPS, so it cannot take a domain: install it on a machine with a public IPv4, or behind a router that forwards port 443 to it")
+	// ErrBehindRouter refuses the points-here check on a server that has no
+	// address of its own to compare a name against.
+	ErrBehindRouter = errors.New("this server is behind a router, so it cannot check where a domain points: send the domain with \"adopt\": true and your password, which `hyperdrop domain set` does on its own")
+	ErrBadDomain    = errors.New("not a domain name this server can use (it needs at least two labels of letters, digits and hyphens, like share.example.com)")
 )
 
 // ErrNotPointing: the domain's A records don't (yet) include the server's
@@ -37,7 +40,7 @@ func (e *ErrNotPointing) Error() string {
 	if len(e.Got) > 0 {
 		got = "resolves to " + strings.Join(e.Got, ", ")
 	}
-	return fmt.Sprintf("%s does not point at this server yet (%s, need %s): check the DNS record and allow time to propagate", e.Domain, got, e.IP)
+	return fmt.Sprintf("%s does not point at this server yet (%s, need an A record with the value %s): check the record where the domain's DNS is managed and allow time for it to spread", e.Domain, got, e.IP)
 }
 
 // Manager is the domain state machine. Zero value is not usable: construct
@@ -68,11 +71,12 @@ type Manager struct {
 	// Manager. Loading the stored domain is not a commit.
 	Moved func(from, to string)
 
-	mu      sync.Mutex
-	current string
-	certs   map[string]CertState
-	nat     string
-	ports   *Ports
+	mu       sync.Mutex
+	current  string
+	certs    map[string]CertState
+	nat      string
+	publicIP string
+	ports    *Ports
 }
 
 // CertState is one certificate subject's lifecycle as CertMagic reported it:
@@ -225,8 +229,8 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	if err != nil {
 		return err
 	}
-	if m.IP == "" {
-		return ErrNoTLS
+	if err := m.noOwnAddress(); err != nil {
+		return err
 	}
 	if err := m.checkPointsHere(ctx, d); err != nil {
 		return err
@@ -243,10 +247,22 @@ func (m *Manager) CheckPointsHere(ctx context.Context, d string) error {
 	if err != nil {
 		return err
 	}
-	if m.IP == "" {
-		return ErrNoTLS
+	if err := m.noOwnAddress(); err != nil {
+		return err
 	}
 	return m.checkPointsHere(ctx, d)
+}
+
+// noOwnAddress is the refusal of a points-here check on a server with no
+// public address of its own, worded for the reason it has none.
+func (m *Manager) noOwnAddress() error {
+	switch {
+	case m.IP != "":
+		return nil
+	case m.BehindNAT:
+		return ErrBehindRouter
+	}
+	return ErrNoTLS
 }
 
 // Adopt configures the domain WITHOUT the points-here pre-check, for a domain
@@ -310,6 +326,26 @@ func (m *Manager) SetNAT(v string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nat = v
+}
+
+// SetPublicIP records the public IPv4 the names service saw this server
+// leave from; an empty reading keeps the last one. PublicIP reads it.
+func (m *Manager) SetPublicIP(ip string) {
+	if m == nil || ip == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.publicIP = ip
+}
+
+func (m *Manager) PublicIP() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.publicIP
 }
 
 // Ports is the names service's dial back to this server's public address:

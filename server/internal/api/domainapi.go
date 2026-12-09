@@ -21,6 +21,15 @@ func (h *handler) domainOut() map[string]any {
 	if v := h.dom.NAT(); v != "" {
 		out["nat"] = v
 	}
+	// Behind a router the server has no address of its own to report, so it
+	// says so and names the public address it was seen leaving from, which
+	// is what a domain's records carry.
+	if h.dom.BehindNAT {
+		out["behindNAT"] = true
+		if ip := h.dom.PublicIP(); ip != "" {
+			out["publicIP"] = ip
+		}
+	}
 	// What the router's 443 and 80 forwards reach, seen from outside.
 	if p, ok := h.dom.Ports(); ok {
 		out["ports"] = p
@@ -69,7 +78,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
 	var applyErr error
 	if h.ddns != nil && ddns.InFreeZone(strings.ToLower(strings.TrimSuffix(req.Domain, "."))) {
-		writeError(w, 400, "connect managed domains through account approval")
+		writeError(w, 400, "a hyperdrop.link name is connected through your HyperDrop account: choose it as a free address (PUT /api/ddns), not as a domain of your own")
 		return
 	}
 	// Adopting moves every link and the certificate onto a name nothing has
@@ -113,7 +122,7 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, domain.ErrNoTLS), errors.As(err, &np):
+	case errors.Is(err, domain.ErrNoTLS), errors.Is(err, domain.ErrBehindRouter), errors.As(err, &np):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeRefusal(w, err)
