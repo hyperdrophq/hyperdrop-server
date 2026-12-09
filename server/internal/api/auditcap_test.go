@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,7 +561,7 @@ func TestASummaryPassOverFullTablesFitsTheQueue(t *testing.T) {
 		t.Fatalf("%d summaries of %d bytes, want %d over the queue's %d entries and %d bytes",
 			len(list), cost, auditVisitCapAddresses, auditlog.AccessQueue, auditlog.AccessQueueBytes)
 	}
-	x.hd.appendSummaries(list)
+	x.hd.appendSummaries(context.Background(), list, time.Time{})
 	x.log.FlushNow()
 	counts, gaps, named := 0, 0, 0
 	for _, e := range allEntries(t, x.log) {
@@ -599,4 +601,124 @@ func allEntries(t *testing.T, l *auditlog.Log) []auditlog.Entry {
 		}
 		before = next
 	}
+}
+
+// holdCounts fills x's cap with counts at now: big addresses each naming
+// every share it may, read again, and small ones each holding one count.
+// It answers how many reads it counted.
+func holdCounts(t *testing.T, x *capFix, big, small int) int {
+	t.Helper()
+	now := x.clock.now()
+	counted := 0
+	admit := func(addr string, share int) {
+		v := visitSeen{address: addr, agent: "Robot/1.0", via: auditlog.ViaLink, action: 1, shareID: capShare(share).ID, shareName: "S"}
+		if w, _ := x.hd.auditVisitCap.admit(addr, "", now, v, x.log.On); !w {
+			counted++
+		}
+	}
+	for i := range big {
+		addr := fmt.Sprintf("192.0.%d.%d", 2+i>>8, i&255)
+		for range 2 {
+			for s := range auditVisitCap + auditVisitSharesCap {
+				admit(addr, i*10_000+s)
+			}
+		}
+	}
+	for i := range small {
+		addr := fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)
+		for range auditVisitCap + 1 {
+			admit(addr, 0)
+		}
+	}
+	return counted
+}
+
+// stallLog makes x's file stop answering until the test ends or release
+// is called; stalled is signalled at each write it holds.
+func stallLog(t *testing.T, x *capFix) (stalled chan struct{}, release func()) {
+	t.Helper()
+	stalled = make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	x.log.SetWriteHook(func() error {
+		select {
+		case stalled <- struct{}{}:
+		default:
+		}
+		<-gate
+		return nil
+	})
+	return stalled, release
+}
+
+// wantAllAccountedFor fails unless the file's visits-counted entries and
+// the reads its audit-gap entries dropped come to want summaries, with a
+// gap among them.
+func wantAllAccountedFor(t *testing.T, x *capFix, want int) {
+	t.Helper()
+	x.log.SetWriteHook(nil)
+	x.log.FlushNow()
+	counts, dropped := 0, 0
+	for _, e := range allEntries(t, x.log) {
+		switch e.Action {
+		case auditlog.ActVisitsCounted:
+			counts++
+		case auditlog.ActAuditGap:
+			if g, ok := e.Detail.(auditlog.Gap); ok && g.Why == "queue full" {
+				dropped += g.Dropped
+			}
+		}
+	}
+	if dropped == 0 || counts+dropped != want {
+		t.Errorf("the file holds %d summaries and gaps of %d, want %d in all with a gap", counts, dropped, want)
+	}
+}
+
+func TestTheDrainWaitsOnAStalledLogOnlyAsLongAsItsLimit(t *testing.T) {
+	was := auditVisitDrainLimit
+	auditVisitDrainLimit = 200 * time.Millisecond
+	t.Cleanup(func() { auditVisitDrainLimit = was })
+	x := newCapFix(t)
+	x.hd.auditAppended = nil
+	holdCounts(t, x, 24, 2_100)
+	_, release := stallLog(t, x)
+	start := time.Now()
+	(&Server{h: x.hd}).Drain()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the drain over a stalled log took %s", took)
+	}
+	release()
+	wantAllAccountedFor(t, x, 24+2_100)
+}
+
+func TestTheSummaryPassStopsWaitingWhenTheDrainBegins(t *testing.T) {
+	x := newCapFix(t)
+	var appended atomic.Int64
+	x.hd.auditAppended = func(auditlog.Entry) { appended.Add(1) }
+	holdCounts(t, x, 24, 2_100)
+	stalled, release := stallLog(t, x)
+	x.hd.visitSummaries.start(time.Millisecond, time.Hour, x.hd.summaryPass)
+	deadline := time.After(20 * time.Second)
+	for waiting := false; !waiting; {
+		select {
+		case <-stalled:
+			waiting = appended.Load() > 0
+		case <-deadline:
+			t.Fatal("the pass never waited on the stalled log")
+		case <-time.After(10 * time.Millisecond):
+			waiting = appended.Load() > 0 && len(stalled) > 0
+		}
+	}
+	start := time.Now()
+	x.hd.stopVisitSummaries()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("stopping a pass waiting on a stalled log took %s", took)
+	}
+	if n := appended.Load(); n != 24+2_100 {
+		t.Errorf("the pass handed the log %d summaries before it stopped, want %d", n, 24+2_100)
+	}
+	release()
+	wantAllAccountedFor(t, x, 24+2_100)
 }

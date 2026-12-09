@@ -564,6 +564,13 @@ func (l *Log) FlushNow() {
 	_ = l.do(func() error { l.cycle(true, true); return nil }) // closed: nothing to flush
 }
 
+// SetWriteHook makes hook run before every store write, on the writer
+// itself; an error from it fails the write. It is for tests outside this
+// package that stall or fail the file.
+func (l *Log) SetWriteHook(hook func() error) {
+	_ = l.do(func() error { l.writeHook = hook; return nil })
+}
+
 func (l *Log) do(fn func() error) error {
 	return l.send(command{fn: fn, reply: make(chan error, 1)})
 }

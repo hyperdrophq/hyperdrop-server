@@ -2178,8 +2178,9 @@ retention and exports), `directory` (a company login's directory moving its memb
   typed right or wrong, an inbox upload and every other entry are never capped. The counts are
   held in memory (16,384 addresses, 4,096 /48s and 65,536 holder-and-share pairs, about 41 MB at
   worst; past a bound the one seen longest ago is dropped, its count written, and starts again at
-  zero), handed to the log in batches its queue holds, written before the log turns off and at
-  shutdown, and a restart starts every count at zero.
+  zero), handed to the log in batches its queue holds (waiting at most 5 seconds in all at shutdown and
+  when the log turns off; past that, what the queue cannot hold is written as an `audit-gap`),
+  written before the log turns off and at shutdown, and a restart starts every count at zero.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
   `receive-full`. A right password for an account that is suspended, expired or has its sign-in off is

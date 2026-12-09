@@ -3,6 +3,7 @@ package api
 import (
 	"container/list"
 	"context"
+	"log"
 	"net/http"
 	"sort"
 	"sync"
@@ -112,22 +113,42 @@ func (h *handler) capVisit(r *http.Request, action string, v shareView, who read
 	return write
 }
 
-// writeVisitSummaries writes every count and clears it: the summary pass.
+// auditVisitDrainLimit is how long the drain, and turning the log off, wait
+// in all for the log to write the counts' batches: past it the rest are
+// handed over without waiting, and what the access queue cannot hold is
+// written as an audit-gap. A variable so a test can shorten it.
+var auditVisitDrainLimit = 5 * time.Second
+
+// writeVisitSummaries writes every count and clears it, waiting for each
+// batch however long the log takes.
 func (h *handler) writeVisitSummaries() {
-	h.appendSummaries(h.auditVisitCap.take(h.auditLog.Now(), false))
+	h.appendSummaries(context.Background(), h.auditVisitCap.take(h.auditLog.Now(), false), time.Time{})
+}
+
+// summaryPass is one summary pass of the loop: writeVisitSummaries, which
+// stops waiting when ctx ends (the drain has begun) and hands the rest over
+// at once.
+func (h *handler) summaryPass(ctx context.Context) {
+	h.appendSummaries(ctx, h.auditVisitCap.take(h.auditLog.Now(), false), time.Time{})
 }
 
 // appendSummaries hands the log the entries of list in batches of at most
 // auditVisitSummaryBatch entries and auditVisitSummaryBatchBytes, waiting
 // for the log to write each batch before the next, so the summaries never
-// fill its access queue whatever the tables held.
-func (h *handler) appendSummaries(list []*visitSummary) {
-	n, bytes := 0, 0
+// fill its access queue whatever the tables held. Once ctx ends or deadline
+// (zero: none) passes it waits no more and hands the rest over at once, as
+// any entry is handed: one the queue cannot hold is counted in the next
+// audit-gap.
+func (h *handler) appendSummaries(ctx context.Context, list []*visitSummary, deadline time.Time) {
+	n, bytes, wait := 0, 0, true
 	for _, s := range list {
 		e := h.visitSummaryEntry(s)
 		cost := auditlog.EntryCost(&e)
 		if n > 0 && (n >= auditVisitSummaryBatch || bytes+cost > auditVisitSummaryBatchBytes) {
-			h.auditLog.FlushNow()
+			if wait && !h.flushWithin(ctx, deadline) {
+				wait = false
+				log.Printf("audit log: the counts of visits past the cap were handed over without waiting for the file")
+			}
 			n, bytes = 0, 0
 		}
 		h.appendAudit(e)
@@ -135,23 +156,48 @@ func (h *handler) appendSummaries(list []*visitSummary) {
 	}
 }
 
-// drainVisitCap writes every count still held; from then on, until the
-// tables are cleared, a capped read writes its own entry, since no summary
-// pass is left to count it. The drain and turning the log off both call it,
-// so no read is counted after its last summary.
+// flushWithin waits for the log to write what it holds, and reports
+// whether it did before ctx ended or deadline (zero: none) passed. A write
+// still running then goes on alone.
+func (h *handler) flushWithin(ctx context.Context, deadline time.Time) bool {
+	done := make(chan struct{})
+	go func() {
+		h.auditLog.FlushNow()
+		close(done)
+	}()
+	var limit <-chan time.Time
+	if !deadline.IsZero() {
+		t := time.NewTimer(time.Until(deadline))
+		defer t.Stop()
+		limit = t.C
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-limit:
+		return false
+	}
+}
+
+// drainVisitCap writes every count still held, waiting at most
+// auditVisitDrainLimit for the log; from then on, until the tables are
+// cleared, a capped read writes its own entry, since no summary pass is
+// left to count it. The drain and turning the log off both call it, so no
+// read is counted after its last summary.
 func (h *handler) drainVisitCap() {
-	h.appendSummaries(h.auditVisitCap.take(h.auditLog.Now(), true))
+	h.appendSummaries(context.Background(), h.auditVisitCap.take(h.auditLog.Now(), true), time.Now().Add(auditVisitDrainLimit))
 }
 
 // startVisitSummaries runs the summary pass every auditVisitSummaryEvery
 // until stopVisitSummaries.
 func (h *handler) startVisitSummaries() {
-	h.visitSummaries.start(auditVisitSummaryEvery, auditVisitSummaryEvery, func(context.Context) {
-		h.writeVisitSummaries()
-	})
+	h.visitSummaries.start(auditVisitSummaryEvery, auditVisitSummaryEvery, h.summaryPass)
 }
 
-// stopVisitSummaries ends the summary pass, after one in flight.
+// stopVisitSummaries ends the summary pass; a pass in flight stops waiting
+// on the log at once and hands its counts over.
 func (h *handler) stopVisitSummaries() { h.visitSummaries.stop() }
 
 // visitSummaryEntry is the visits-counted entry of s: a visitor's, from the
