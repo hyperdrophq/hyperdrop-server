@@ -780,7 +780,7 @@ func (h *handler) loginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k, _ := kindOf(p.Kind)
-	if k.postBinding != nil && !kept {
+	if k.postBinding != nil && (!kept || !checked.checkedUnder(p)) {
 		land(metadb.ErrLoginExpired)
 		return
 	}

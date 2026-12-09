@@ -91,13 +91,25 @@ var (
 
 // checkedAnswer is what the ACS keeps of an answer that passed every check
 // (checkPostedAnswer): the person it proved, with the email and the display
-// name as the callback shows them (displayed), and the outcome, ResultOK or
+// name as the callback shows them (displayed), the outcome, ResultOK or
 // ResultOtherTenant (a person proved without the login's required attribute
-// value, whose refusal the callback words and audits). Nothing else of the
-// answer is kept.
+// value, whose refusal the callback words and audits), and when the
+// login's details it was checked against were verified (nil for a login
+// holding none in use), which the callback holds the result to
+// (checkedUnder). Nothing else of the answer is kept.
 type checkedAnswer struct {
-	idn    companylogin.Identity
-	result companylogin.Result
+	idn        companylogin.Identity
+	result     companylogin.Result
+	verifiedAt *time.Time
+}
+
+// checkedUnder reports whether a was checked against the details the login
+// p uses now: details adopted since its check (another verified_at) void it.
+func (a checkedAnswer) checkedUnder(p metadb.LoginProvider) bool {
+	if a.verifiedAt == nil || p.VerifiedAt == nil {
+		return a.verifiedAt == nil && p.VerifiedAt == nil
+	}
+	return a.verifiedAt.Equal(*p.VerifiedAt)
 }
 
 // size is the bytes the result a holds, which the book charges for it: at
@@ -562,7 +574,7 @@ func (h *handler) checkPostedAnswer(ctx context.Context, st metadb.LoginStart, r
 		idn = displayed(idn)
 		idn = companylogin.Identity{Subject: strings.Clone(idn.Subject), Tenant: strings.Clone(idn.Tenant),
 			Email: strings.Clone(idn.Email), DisplayName: strings.Clone(idn.DisplayName)}
-		checked := checkedAnswer{idn: idn, result: result}
+		checked := checkedAnswer{idn: idn, result: result, verifiedAt: fl.p.VerifiedAt}
 		if checked.size() > pb.resultMax {
 			return checkedAnswer{}, errLoginMismatch
 		}

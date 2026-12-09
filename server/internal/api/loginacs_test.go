@@ -1227,6 +1227,44 @@ func TestACallbackAfterTheHandOverIsExpired(t *testing.T) {
 	}
 }
 
+// A result the ACS checked against the login's details in use is taken by
+// the callback only while those details are still in use: details adopted
+// between the post and the callback refuse it, as login-expired on the
+// start's page, counting no guess and keeping nothing.
+func TestAResultCheckedUnderOtherDetailsIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	id := s.liveSAML(t)
+	authURL, cookie := samlStart(t, s.f, id, false)
+	posted := s.idp.Answer(t, authURL)
+	acs := postToACS(t, s.f, id, posted.Encode())
+	acsSends(t, acs, id, cookie)
+	before, err := s.f.db.LoginProvider(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s.adoptSAML(t, id)
+		after, err := s.f.db.LoginProvider(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after.VerifiedAt.Equal(*before.VerifiedAt) {
+			break
+		}
+	}
+	rec := toCallback(t, s.f, acs, cookie)
+	landsOn(t, rec, "/app/sign-in?login=login-expired")
+	mintsNothing(t, "a result checked under other details", rec)
+	if n := guesses(s.f); n != 0 {
+		t.Fatalf("the refused result counted %d guesses, want none", n)
+	}
+	if n := bookEntries(s.f.hd.postedAnswers); n != 0 {
+		t.Fatalf("the callback left %d entries in the book, want none", n)
+	}
+	landsSignedIn(t, "a sign-in under the details now in use", samlSignInRec(t, s.f, s.idp, id, false))
+}
+
 // countingBody counts the reads of a request body.
 type countingBody struct {
 	r     io.Reader

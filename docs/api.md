@@ -705,7 +705,8 @@ document is never read again.
 The callback (§ Signing a browser in with a company login) takes a `saml` login's answer only from
 the ACS, never from its query: a `SAMLResponse` in the query is dropped for every kind, and for a
 `saml` login the result the ACS checked for the start the sign-in cookie names is taken with the
-start, once; none kept → `login-expired`. The answer is judged once, at the ACS: a signature,
+start, once; none kept, or one checked against details the login no longer uses (details adopted
+between the post and the callback) → `login-expired`, counting nothing. The answer is judged once, at the ACS: a signature,
 audience, recipient, destination, issuer, time (60 s of skew either way) or `InResponseTo` that
 does not hold → `login-mismatch` there, counted on the callback lockout of the address that made the start; the provider's refusal of this start (a
 non-success status answering its request) → `cancelled` there; a person without the required
