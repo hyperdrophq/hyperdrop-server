@@ -12,6 +12,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 )
 
 func TestReachableFollowsTheAddressKind(t *testing.T) {
@@ -140,5 +141,87 @@ func TestBindFailureOtherErrorNamesThePort(t *testing.T) {
 	got := readStatus(t, path).LastError
 	if !strings.HasPrefix(got, "HyperDrop could not open port 5443: ") || !strings.HasSuffix(got, ".") {
 		t.Fatalf("lastError = %q", got)
+	}
+}
+
+// The status file lists the old address with its state, and drops the key
+// when the server forwards from none.
+func TestTheStatusFileListsTheOldAddress(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	st := newStatusWriter(path)
+	st.Set(Status{Version: "9.9.9"})
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(dir, "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dom.Adopt("new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	old := &oldAddressStatus{st: st, fwd: fwd, dom: dom}
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	old.write()
+	if got := read(); strings.Contains(got, "oldAddresses") {
+		t.Fatalf("a server with no old address lists one: %s", got)
+	}
+	_ = fwd.Put(forward.Entry{Domain: "alice.hyperdrop.link", Kind: forward.KindFree, Name: "alice", Token: "tok-secret"})
+	// The current domain's parked entry is not an old address.
+	_ = fwd.Put(forward.Entry{Domain: "new.example.com", Kind: forward.KindOwn})
+	_, _ = fwd.Change("alice.hyperdrop.link", func(e *forward.Entry) {
+		e.State, e.Detail = forward.StateFailing, "the names service is unreachable"
+	})
+	old.write()
+	got := read()
+	want := `"oldAddresses":[{"address":"alice.hyperdrop.link","state":"failing","detail":"the names service is unreachable"}]`
+	if !strings.Contains(got, want) || strings.Contains(got, "tok-secret") || strings.Contains(got, `"address":"new.example.com"`) {
+		t.Fatalf("status = %s\nwant it to carry %s and no token", got, want)
+	}
+	_, _, _ = fwd.Remove("alice.hyperdrop.link")
+	old.write()
+	if got := read(); strings.Contains(got, "oldAddresses") {
+		t.Fatalf("the ended address stayed: %s", got)
+	}
+}
+
+// The forwards file's own hook brings the status file up to date without
+// anyone asking.
+func TestTheStatusFileFollowsTheForwardsFile(t *testing.T) {
+	dir := t.TempDir()
+	st := newStatusWriter(filepath.Join(dir, "status.json"))
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(dir, "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &oldAddressStatus{st: st, fwd: fwd, dom: dom}
+	fwd.Changed = old.sync
+	if err := dom.Adopt("new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	_ = fwd.Put(forward.Entry{Domain: "old.example.com", Kind: forward.KindOwn})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if got := st.Current().OldAddresses; len(got) == 1 && got[0] == (OldAddress{Address: "old.example.com", State: "forwarding"}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status = %+v", st.Current().OldAddresses)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

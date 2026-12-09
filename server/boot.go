@@ -589,6 +589,10 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	if err != nil {
 		log.Fatalf("reading the old address: %v", err)
 	}
+	// The Synology package's page reads the old address from the status
+	// file, which follows every write of the forwards file.
+	oldStatus := &oldAddressStatus{st: status, fwd: forwards, dom: dom}
+	forwards.Changed = oldStatus.sync
 	dom.Moved = func(from, to string) {
 		now := time.Now()
 		if err := db.RecordDomainChange(domainconn.Change{From: from, To: to, At: now}, now); err != nil {
@@ -660,6 +664,7 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	// A stop between two of a move's writes (the forwards file, the domain,
 	// the free-name slot) is completed here, before anything serves.
 	updater.Settle()
+	oldStatus.write()
 	// The persisted domain wins over the conf's seed, so the conf may name an
 	// older address until now.
 	conf.Sync(dom.Current())

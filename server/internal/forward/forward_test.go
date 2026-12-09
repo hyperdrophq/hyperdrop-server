@@ -245,3 +245,32 @@ func TestTheFileNamesItsVersion(t *testing.T) {
 		t.Fatalf("file = %s\nwant   %s", b, want)
 	}
 }
+
+func TestChangedIsToldAfterEveryWriteAndOnlyThen(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, filepath.Join(dir, "forwards"))
+	told := 0
+	s.Changed = func() {
+		told++
+		// The lock is released: the hook reads the list it was told about.
+		_ = s.Entries()
+	}
+	_ = s.Put(Entry{Domain: "a.hyperdrop.link", Kind: KindFree, Name: "a", Token: "ta"})
+	_ = s.Put(Entry{Domain: "b.example.com", Kind: KindOwn})
+	_, _ = s.Change("b.example.com", func(e *Entry) { e.State = StateWaiting })
+	_, _ = s.Trim("c.example.com")
+	_ = s.Released(Release{Name: "a", Token: "ta"})
+	_, _, _ = s.Remove("b.example.com")
+	if told != 6 {
+		t.Fatalf("told %d times, want once per write", told)
+	}
+	_, _ = s.Change("missing.example.com", func(*Entry) {})
+	_, _ = s.Trim("c.example.com")
+	_ = s.Released(Release{Name: "a", Token: "ta"})
+	_, _, _ = s.Remove("b.example.com")
+	s.path = filepath.Join(dir, "missing", "forwards")
+	_ = s.Put(Entry{Domain: "d.example.com", Kind: KindOwn})
+	if told != 6 {
+		t.Fatalf("told %d times after calls that wrote nothing", told)
+	}
+}

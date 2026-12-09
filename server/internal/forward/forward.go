@@ -85,9 +85,26 @@ type document struct {
 // Store is the forwards file and its copy in memory. A nil Store holds
 // nothing and refuses every write.
 type Store struct {
-	path string
-	mu   sync.RWMutex
-	doc  document
+	// Changed, when set, is told after every write, once the store's lock is
+	// released. It can run under the domain manager's lock (a move writes the
+	// list from the manager's hooks), so it must not call into the manager.
+	// Set it before the store is shared.
+	Changed func()
+
+	path  string
+	mu    sync.RWMutex
+	doc   document
+	dirty bool
+}
+
+// unlock releases the write lock and reports a write made under it.
+func (s *Store) unlock() {
+	wrote := s.dirty
+	s.dirty = false
+	s.mu.Unlock()
+	if wrote && s.Changed != nil {
+		s.Changed()
+	}
 }
 
 var errNoStore = errors.New("forward: no store")
@@ -224,7 +241,7 @@ func (s *Store) Put(e Entry) error {
 		e.State = StateForwarding
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	next := s.copyLocked()
 	next.Names = append(without(next.Names, e.Domain), e)
 	return s.commitLocked(next)
@@ -238,7 +255,7 @@ func (s *Store) Change(domain string, edit func(*Entry)) (bool, error) {
 	}
 	domain = normalize(domain)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	next := s.copyLocked()
 	for i := range next.Names {
 		if next.Names[i].Domain != domain {
@@ -260,7 +277,7 @@ func (s *Store) Remove(domain string) (Entry, bool, error) {
 	}
 	domain = normalize(domain)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	for _, e := range s.doc.Names {
 		if e.Domain == domain {
 			next := s.copyLocked()
@@ -281,7 +298,7 @@ func (s *Store) Trim(current string) ([]Entry, error) {
 	}
 	current = normalize(current)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	newest := -1
 	for i, e := range s.doc.Names {
 		if e.Domain != current {
@@ -319,7 +336,7 @@ func (s *Store) Released(r Release) error {
 		return errNoStore
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	next := s.copyLocked()
 	next.Releasing = next.Releasing[:0]
 	found := false
@@ -368,5 +385,6 @@ func (s *Store) commitLocked(next document) error {
 		return err
 	}
 	s.doc = next
+	s.dirty = true
 	return nil
 }
