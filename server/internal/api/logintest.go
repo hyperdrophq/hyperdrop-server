@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/metadb"
 )
@@ -299,16 +300,17 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 // account's identity at p decides the binding: with none, the person is bound
 // to the account (identity-taken when they are another account's); bound to the
 // same person, nothing is bound; bound to someone else, errTestOtherPerson.
-// Then, in one write (metadb.AdoptPendingCredentials), proven becomes the
+// Then, in one write (metadb.AdoptPendingCredentialsGroups), proven becomes the
 // login's credentials, stamped verified at now with redirect as their redirect
 // address; that write refuses, changing nothing, when the slot no longer holds
 // proven (login-expired), the credentials belong to another workspace than the
 // accounts bound to p (tenant-mismatch), or they carry another SCIM match than
 // the live details while p holds a SCIM token (conflict). On success the
 // registry forgets the login, so its next sign-in builds from the new
-// credentials, and the test, the adoption and any binding are recorded as the
-// administrator's, by the callback request r. Nothing here mints a session or a
-// token.
+// credentials, and the test, the adoption, any binding and the changes that
+// binding made to the HyperDrop groups of the login's pushed groups are recorded
+// as the administrator's, by the callback request r. Nothing here mints a
+// session or a token.
 func (h *handler) finishTest(r *http.Request, st metadb.LoginStart, p metadb.LoginProvider, proven metadb.PendingCredentials, redirect string,
 	idn companylogin.Identity, now time.Time) error {
 	if err := h.requireLoginUnlock(); err != nil {
@@ -350,7 +352,7 @@ func (h *handler) finishTest(r *http.Request, st metadb.LoginStart, p metadb.Log
 		}
 		bind = &metadb.Identity{Subject: idn.Subject, Username: u.Username, Email: idn.Email, DisplayName: idn.DisplayName}
 	}
-	err = h.db.AdoptPendingCredentials(p.ID, metadb.Adoption{Proven: proven, RedirectURL: redirect, Bind: bind}, now)
+	groups, err := h.db.AdoptPendingCredentialsGroups(p.ID, metadb.Adoption{Proven: proven, RedirectURL: redirect, Bind: bind}, now)
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, idn.Subject, u.Username)
@@ -364,5 +366,6 @@ func (h *handler) finishTest(r *http.Request, st metadb.LoginStart, p metadb.Log
 	h.logins.forget(p.ID)
 	h.logins.dropProof(p.ID)
 	h.auditAdopted(r, u.Username, p.ID, bind != nil)
+	h.auditBoundGroups(r, u.Username, auditlog.ViaWebSession, groups)
 	return nil
 }

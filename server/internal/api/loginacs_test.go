@@ -12,12 +12,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
 	"hyperdrop/server/internal/login/saml"
 	"hyperdrop/server/internal/login/samltest"
@@ -1801,5 +1803,58 @@ func TestAPostAfterItsCallbackIsNotChecked(t *testing.T) {
 	}
 	if _, held := s.f.hd.loginStarts.addrOf(cookie, time.Now()); !held {
 		t.Fatal("the callback freed the place of a start a post had claimed")
+	}
+}
+
+// An administrator's test sign-in that binds their account at a login whose
+// pushed directory is active puts the account in the pushed groups its
+// person is a member of, and the audit log records those group changes as
+// the administrator's, as a connect's.
+func TestATestSignInRecordsTheGroupsItsBindJoins(t *testing.T) {
+	t.Parallel()
+	s := newSAMLFixture(t)
+	a := s.auditOnFor(t)
+	id := s.createKind(t, "saml")
+	s.adoptSAML(t, id)
+	now := time.Now()
+	if err := s.f.db.SetSCIMToken(id, scimTokenHash("hdscim_test-sign-in-groups"), now); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := s.f.db.SCIMCreateUser(id, metadb.SCIMUserInput{UserName: "boss@acme.example", ExternalID: "u-1",
+		DisplayName: "Boss", Email: "boss@acme.example"}, now, metadb.AnySCIMToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.f.db.SCIMCreateGroup(id, metadb.SCIMGroupInput{DisplayName: "Sales", Members: []string{u.ID}},
+		now, metadb.AnySCIMToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: "u-1", Username: metadb.DefaultAdminName}, false, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.SetSCIMMatchDone(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.f.db.ActivateSCIM(id, metadb.DefaultAdminName, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.f.db.UnbindIdentity(metadb.DefaultAdminName, now); err != nil {
+		t.Fatal(err)
+	}
+	s.pendingSAML(t, id, nil)
+	landsOn(t, s.samlTest(t, id), "/app/admin/teams/logins?tested="+id)
+	var synced []auditlog.Entry
+	for _, e := range a.waitFor(t, auditlog.ActGroupSynced) {
+		if e.Action == auditlog.ActGroupSynced {
+			synced = append(synced, e)
+		}
+	}
+	if len(synced) != 1 || synced[0].Target != "Sales" || synced[0].Actor != metadb.DefaultAdminName ||
+		synced[0].ActorKind != auditlog.KindUser {
+		t.Fatalf("the group entries = %+v, want Sales synced by the administrator", synced)
+	}
+	if d, ok := synced[0].Detail.(auditlog.GroupSynced); !ok || d.Added != 1 ||
+		!slices.Equal(d.Names, []string{metadb.DefaultAdminName}) {
+		t.Fatalf("the entry's detail = %#v, want the administrator added", synced[0].Detail)
 	}
 }

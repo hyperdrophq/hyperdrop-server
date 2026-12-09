@@ -892,8 +892,9 @@ passing the match step `login-setting` `directoryMatchDone`. A resolve writes `i
 and `account-provisioned` for an account it made. Connecting an account to a pushed person while
 the directory is `active`, or disconnecting one in any state (while it is not `active`, the account
 leaves the groups a deactivation froze and joins none), writes the group entries of the pushed
-groups it changed as the caller's, and a sign-in that makes an account for a picked pushed person writes them
-as the server's after its `account-provisioned`. While the directory is `active` the endpoint's own
+groups it changed as the caller's, an administrator's test sign-in that binds their account writes them as
+the administrator's after its `identity-linked`, and a sign-in that makes an account for a picked pushed
+person writes them as the server's after its `account-provisioned`. While the directory is `active` the endpoint's own
 requests write, as the directory's with the provider's address, `account-provisioned`, `member-left`,
 `member-returned` (a person it signed out let in again under their account: reactivated, created
 again after a `DELETE`, or out of a conflict) and the group entries (`group-created`, `group-renamed`, `group-deleted`,

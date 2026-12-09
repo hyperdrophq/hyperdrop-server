@@ -861,8 +861,14 @@ type Adoption struct {
 // refusal leaves everything as it was. A bind that changed a HyperDrop group
 // (bindIdentityTx) wakes the change watchers.
 func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) error {
-	var groups []SCIMGroupChange
-	err := db.write(func(tx *sql.Tx) error {
+	_, err := db.AdoptPendingCredentialsGroups(id, a, now)
+	return err
+}
+
+// AdoptPendingCredentialsGroups is AdoptPendingCredentials answering the
+// changes its bind of a.Bind made to the HyperDrop groups.
+func (db *DB) AdoptPendingCredentialsGroups(id string, a Adoption, now time.Time) (groups []SCIMGroupChange, err error) {
+	err = db.write(func(tx *sql.Tx) error {
 		cur, err := loadProvider(tx, id)
 		if err != nil {
 			return err
@@ -928,10 +934,13 @@ func (db *DB) AdoptPendingCredentials(id string, a Adoption, now time.Time) erro
 		}
 		return nil
 	})
-	if err == nil && len(groups) > 0 {
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) > 0 {
 		db.notify()
 	}
-	return err
+	return groups, nil
 }
 
 // RefreshSAMLMetadata writes a read of a saml login's metadata, in one
