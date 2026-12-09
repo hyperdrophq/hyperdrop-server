@@ -42,9 +42,6 @@ var (
 	// RefreshSAMLMetadata with no sign-in address or no certificate: a
 	// failed read hands back the stored ones.
 	ErrEmptyMetadataRead = errors.New("metadb: a metadata read needs a sign-in address and a certificate")
-	// ErrLoginHasDetails is a SAML provider choice for a login that holds
-	// details in use or waiting: the choice is made before them.
-	ErrLoginHasDetails = errors.New("the company login holds details")
 )
 
 // providerKinds maps each provider kind to the issuer a new row of it starts
@@ -103,8 +100,8 @@ type ProviderSettings struct {
 	// SCIMMatch is the pushed attribute a SCIM row's subject is read from:
 	// SCIMMatchUserName, or "" for SCIMMatchExternalID. It is written
 	// through the pending slot and adopted with it, so each adoption carries
-	// the match its details hold, and, while the login holds no details, by
-	// its SAML provider choice (SetSAMLProvider).
+	// the match its details hold, and by a saml login's provider choice
+	// (SetSAMLProvider), in use and waiting alike.
 	SCIMMatch string `json:"scimMatch,omitempty"`
 	// SAMLProvider is the provider a saml login is set up with, as the
 	// administrator chose it (okta, entra, google or other); "" when none
@@ -953,17 +950,18 @@ func settingsJSON(s ProviderSettings) (any, error) {
 
 // SetSAMLProvider records provider as the login id's SAML provider choice
 // with match as its SCIM match ("" for SCIMMatchExternalID), in one
-// transaction: it refuses ErrLoginHasDetails while the login holds details
-// in use or waiting, and ErrSCIMMatchFixed (matchKeptTx) for another match
-// than the login's while it holds a SCIM token. Every other setting stays.
+// transaction, in the details in use and in the details waiting in the
+// pending slot alike, so a test adopting them keeps both. It refuses
+// ErrSCIMMatchFixed (matchKeptTx) for another match than the login's while
+// it holds a SCIM token. The waiting details keep everything else, their
+// time and whether they were pasted included, and are sealed anew, so the
+// digest a test names changes; a slot that does not open is left as it is.
+// Every other setting stays.
 func (db *DB) SetSAMLProvider(id, provider, match string) error {
 	return db.write(func(tx *sql.Tx) error {
 		p, err := loadProvider(tx, id)
 		if err != nil {
 			return err
-		}
-		if p.HasCredentials || p.HasPending {
-			return ErrLoginHasDetails
 		}
 		s := p.Settings
 		s.SAMLProvider, s.SCIMMatch = provider, match
@@ -974,7 +972,26 @@ func (db *DB) SetSAMLProvider(id, provider, match string) error {
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id)
+		if _, err := tx.Exec(`UPDATE login_providers SET settings = ? WHERE id = ?`, settings, id); err != nil {
+			return err
+		}
+		pend, err := db.openPendingTx(tx, id)
+		switch {
+		case errors.Is(err, ErrLoginExpired), errors.Is(err, volsecret.ErrUnreadable):
+			return nil
+		case err != nil:
+			return err
+		}
+		pend.Settings.SAMLProvider, pend.Settings.SCIMMatch = provider, match
+		body, err := json.Marshal(pend.json(pend.At))
+		if err != nil {
+			return err
+		}
+		sealed, err := sealLogin(db.loginKey, id, body)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE login_providers SET pending_credentials_sealed = ? WHERE id = ?`, sealed, id)
 		return err
 	})
 }

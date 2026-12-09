@@ -54,9 +54,6 @@ const (
 	samlSignedRequests = "This provider asks for signed sign-in requests. Turn that off in its app: HyperDrop's requests are not signed."
 	samlOwnMetadata    = "This is HyperDrop's own metadata. Paste the metadata of your identity provider's app."
 	samlMatchFixed     = "Revoke the SCIM token before changing how people are matched."
-	// samlChoiceFixed refuses a provider choice for a login that holds
-	// details in use or waiting (metadb.ErrLoginHasDetails).
-	samlChoiceFixed = "Discard the login's details before choosing another provider."
 	// samlPasteNoMatch refuses a paste naming a SCIM match: how pushed
 	// people are tied to sign-ins is the administrator's to set.
 	samlPasteNoMatch = "A paste takes no scimMatch: only an administrator sets how people are matched."
@@ -268,7 +265,7 @@ func samlPasted(h *handler, ctx context.Context, p metadb.LoginProvider, req cre
 // samlNoDocument or the sentence without its quote) are 400 invalid. The
 // details are the entity id as the issuer and the one tenant, the label, the
 // required attribute, the SCIM match, the login's provider choice (which
-// only PATCH samlProvider sets, before any details) and the provider's
+// only PATCH samlProvider sets) and the provider's
 // sign-in address and certificates, with the metadata address and when it
 // was read when it was fetched. Nothing is stored.
 func samlDetails(h *handler, ctx context.Context, p metadb.LoginProvider, req credentialsRequest, pasted bool) (metadb.PendingCredentials, error) {

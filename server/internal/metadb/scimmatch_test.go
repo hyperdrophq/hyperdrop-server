@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -172,7 +173,7 @@ func TestAnAdoptionKeepsTheMatchUnderAToken(t *testing.T) {
 	}
 }
 
-func TestTheSAMLProviderChoiceIsMadeBeforeTheDetails(t *testing.T) {
+func TestTheSAMLProviderChoiceMovesTheMatchWhereverTheDetailsAre(t *testing.T) {
 	db := openTest(t)
 	p, err := db.CreateLoginProvider("saml", 0, loginNow)
 	if err != nil {
@@ -199,16 +200,41 @@ func TestTheSAMLProviderChoiceIsMadeBeforeTheDetails(t *testing.T) {
 		t.Fatalf("the same match under a token = %v", err)
 	}
 
-	// Details waiting, or in use, fix the choice.
-	if err := db.SavePendingCredentials(p.ID, samlPending()); err != nil {
+	// Pasted details waiting take the choice and its match, and stay pasted.
+	db2 := openTest(t)
+	q, err := db2.CreateLoginProvider("saml", 0, loginNow)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetSAMLProvider(p.ID, "okta", SCIMMatchUserName); !errors.Is(err, ErrLoginHasDetails) {
-		t.Fatalf("a choice with details waiting = %v, want ErrLoginHasDetails", err)
+	raw, err := db2.MintSetupLink(q.ID, loginNow)
+	if err != nil {
+		t.Fatal(err)
 	}
-	db2 := openTest(t)
-	r := adoptedSAML(t, db2)
-	if err := db2.SetSAMLProvider(r.ID, "okta", SCIMMatchUserName); !errors.Is(err, ErrLoginHasDetails) {
-		t.Fatalf("a choice with details in use = %v, want ErrLoginHasDetails", err)
+	if err := db2.StorePendingCredentials(raw, samlPending(), loginNow); err != nil {
+		t.Fatal(err)
+	}
+	_, digest, err := db2.PendingSlot(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db2.SetSAMLProvider(q.ID, "entra", ""); err != nil {
+		t.Fatalf("a choice with details waiting = %v", err)
+	}
+	pc, after, err := db2.PendingSlot(q.ID)
+	want := samlPending().Settings
+	want.SAMLProvider, want.SCIMMatch = "entra", ""
+	if err != nil || !pc.Pasted || !reflect.DeepEqual(pc.Settings, want) || pc.Issuer != samlPending().Issuer || after == digest {
+		t.Fatalf("the waiting details after the choice = %+v %v (digest moved: %v)", pc, err, after != digest)
+	}
+
+	// Details in use take it too.
+	db3 := openTest(t)
+	r := adoptedSAML(t, db3)
+	if err := db3.SetSAMLProvider(r.ID, "google", ""); err != nil {
+		t.Fatalf("a choice with details in use = %v", err)
+	}
+	live, err := db3.LoginProvider(r.ID)
+	if err != nil || live.Settings.SAMLProvider != "google" || live.Settings.SCIMMatch != "" || live.Settings.SAML == nil {
+		t.Fatalf("the details in use after the choice = %+v %v", live.Settings, err)
 	}
 }

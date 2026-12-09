@@ -636,10 +636,22 @@ func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
 	if got != (samlChoice{"okta", "userName"}) {
 		t.Fatalf("with details waiting the login answers %+v", got)
 	}
+
+	// Another choice while the details wait moves them too.
 	rec := s.chooseProvider(t, id, `"entra"`)
-	wantRefusal(t, "another choice while details wait", rec, http.StatusConflict, "conflict")
-	if !strings.Contains(rec.Body.String(), "Discard the login's details before choosing another provider.") {
-		t.Fatalf("the refusal = %s", rec.Body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("choosing entra with details waiting = %d %s", rec.Code, rec.Body)
+	}
+	var waiting samlSaved
+	unmarshal(t, rec, &waiting.Provider)
+	if string(waiting.Provider.Pending.SAML["scimMatch"]) != `"externalId"` {
+		t.Fatalf("the waiting details answer the match %s, want externalId", waiting.Provider.Pending.SAML["scimMatch"])
+	}
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || !pc.Pasted || pc.Settings.SCIMMatch != "" || pc.Settings.SAMLProvider != "entra" {
+		t.Fatalf("the waiting details after choosing entra = %+v %v", pc.Settings, err)
+	}
+	if rec := s.chooseProvider(t, id, `"okta"`); rec.Code != http.StatusOK {
+		t.Fatalf("choosing okta again = %d %s", rec.Code, rec.Body)
 	}
 
 	body := withFields(s.byAddress(nil), map[string]any{"test": true, "currentPassword": testAdminPassword})
@@ -649,12 +661,15 @@ func TestTheSAMLProviderChoiceSurvivesAPasteAndTheTest(t *testing.T) {
 	if !p.HasCredentials || p.Settings.SAMLProvider != "okta" || p.Settings.SCIMMatch != metadb.SCIMMatchUserName {
 		t.Fatalf("after the test the login is %+v, want Okta's choice and match", p.Settings)
 	}
-	wantRefusal(t, "another choice once details are in use", s.chooseProvider(t, id, `"other"`), http.StatusConflict, "conflict")
-	if rec := s.admin(t, "DELETE", providerPath(id, "/credentials"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
-		t.Fatalf("discarding = %d %s", rec.Code, rec.Body)
-	}
+
+	// Another choice with the details in use moves them, the rest kept.
 	if rec := s.chooseProvider(t, id, `"other"`); rec.Code != http.StatusOK {
-		t.Fatalf("another choice once discarded = %d %s", rec.Code, rec.Body)
+		t.Fatalf("choosing other with details in use = %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &got)
+	if after := s.stored(t, id); got != (samlChoice{"other", "externalId"}) || after.Settings.SCIMMatch != "" ||
+		after.Settings.SAML == nil || after.Issuer != p.Issuer || !after.HasCredentials {
+		t.Fatalf("after choosing other the login answers %+v and stores %+v", got, after)
 	}
 }
 
@@ -672,11 +687,18 @@ func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
 	if p := s.stored(t, id); p.Settings != (metadb.ProviderSettings{}) {
 		t.Fatalf("a refused choice was stored: %+v", p.Settings)
 	}
+	if rec := s.credentials(t, id, jsonBody(t, s.byDocument(nil), true)); rec.Code != http.StatusOK {
+		t.Fatalf("details under the token = %d %s", rec.Code, rec.Body)
+	}
 	for _, same := range []string{"entra", "google", "other"} {
 		if rec := s.chooseProvider(t, id, `"`+same+`"`); rec.Code != http.StatusOK {
-			t.Fatalf("choosing %s, the same match = %d %s", same, rec.Code, rec.Body)
+			t.Fatalf("choosing %s, the same match, with details waiting = %d %s", same, rec.Code, rec.Body)
 		}
 	}
+	if pc, err := s.f.db.PendingCredentials(id); err != nil || pc.Settings.SAMLProvider != "other" || pc.Settings.SCIMMatch != "" {
+		t.Fatalf("the waiting details = %+v %v", pc.Settings, err)
+	}
+	wantRefusal(t, "Okta with details waiting under the token", s.chooseProvider(t, id, `"okta"`), http.StatusConflict, "conflict")
 	if rec := s.admin(t, "DELETE", providerPath(id, "/scim-token"), withStepUpIn(t, "{}")); rec.Code != http.StatusOK {
 		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
 	}
@@ -695,6 +717,7 @@ func TestTheSAMLProviderChoiceKeepsTheMatchUnderAToken(t *testing.T) {
 		pc.Settings.SAMLProvider != "okta" {
 		t.Fatalf("the saved details = %+v %v, want Okta's choice and match", pc.Settings, err)
 	}
+	wantRefusal(t, "Entra under Okta's token", s.chooseProvider(t, id, `"entra"`), http.StatusConflict, "conflict")
 }
 
 func TestTheSAMLProviderChoiceWritesItsEntry(t *testing.T) {
