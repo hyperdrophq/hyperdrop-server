@@ -361,6 +361,12 @@ func (h *handler) scimGroupWrite(w http.ResponseWriter, r *http.Request, provide
 			Sent: cur.Sent}
 		return nil
 	}, h.scimNow(), scimHeld(r))
+	h.scimGroupWritten(w, r, providerID, g, eff, err)
+}
+
+// scimGroupWritten answers a group update: its refusal, or 200 with the
+// group g once the write's audit entries are made from eff.
+func (h *handler) scimGroupWritten(w http.ResponseWriter, r *http.Request, providerID string, g metadb.SCIMGroup, eff metadb.SCIMEffect, err error) {
 	if err != nil {
 		scimFail(w, err, scim.Groups)
 		return
@@ -388,7 +394,10 @@ func (h *handler) scimGroupPut(w http.ResponseWriter, r *http.Request, providerI
 }
 
 // scimGroupPatch answers PATCH /scim/v2/Groups/{id}: the operations applied
-// to the current group, what they touched written.
+// to the current group, what they touched written. A patch that only adds
+// and removes named members (scim.GroupMemberPatch) writes those members
+// alone (SCIMPatchGroupMembers); any other reads and writes the whole group.
+// Both answer alike.
 func (h *handler) scimGroupPatch(w http.ResponseWriter, r *http.Request, providerID string) {
 	id, ok := scimID(w, r)
 	if !ok {
@@ -397,6 +406,11 @@ func (h *handler) scimGroupPatch(w http.ResponseWriter, r *http.Request, provide
 	ops, err := scim.DecodePatch(scimBody(r))
 	if err != nil {
 		scimFail(w, err, scim.Groups)
+		return
+	}
+	if p, ok := scim.GroupMemberPatch(ops); ok {
+		g, eff, err := h.scimDB().SCIMPatchGroupMembers(providerID, id, p, h.scimNow(), scimHeld(r))
+		h.scimGroupWritten(w, r, providerID, g, eff, err)
 		return
 	}
 	h.scimGroupWrite(w, r, providerID, id, func(cur *scim.Group) error {

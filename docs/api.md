@@ -755,7 +755,7 @@ one of another login is `404` from a lookup that reads this login's rows alone.
 | `POST /scim/v2/Groups` | Creates a group → `201` with `Location`; an existing `displayName` → `409 uniqueness`; past the login's most groups or a group's most members → `403` naming the bound. |
 | `GET /scim/v2/Groups/{id}` | The group, `excludedAttributes=members` dropping the members. |
 | `PUT /scim/v2/Groups/{id}` | Replaces the name and the members the body sends → `200` with the group. |
-| `PATCH /scim/v2/Groups/{id}` | Renames it, adds and removes members → `200` with the group. |
+| `PATCH /scim/v2/Groups/{id}` | Renames it, adds and removes members → `200` with the group. A patch whose every operation adds members or removes named ones (a list of values, or `members[value eq "<id>"]`) writes only those members; a `replace` of `members`, a `remove` of every member and any other attribute rewrite the whole group. |
 | `DELETE /scim/v2/Groups/{id}` | → `204`. |
 | `GET /scim/v2/{path...}`, `POST /scim/v2/{path...}`, `PUT /scim/v2/{path...}`, `PATCH /scim/v2/{path...}`, `DELETE /scim/v2/{path...}` | `/Bulk` and `/Me` → `501`; any other path → `404`. |
 

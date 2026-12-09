@@ -69,6 +69,7 @@ type scimStore interface {
 	SCIMUsers(providerID string, f metadb.SCIMFilter, start, count int) ([]metadb.SCIMUser, int, error)
 	SCIMCreateGroup(providerID string, in metadb.SCIMGroupInput, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error)
 	SCIMUpdateGroup(providerID, id string, change func(*metadb.SCIMGroupInput) error, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error)
+	SCIMPatchGroupMembers(providerID, id string, p scim.MemberPatch, now time.Time, held metadb.SCIMHeld) (metadb.SCIMGroup, metadb.SCIMEffect, error)
 	SCIMDeleteGroup(providerID, id string, now time.Time, held metadb.SCIMHeld) (metadb.SCIMEffect, error)
 	SCIMGroup(providerID, id string, members bool) (metadb.SCIMGroup, error)
 	SCIMGroups(providerID string, f metadb.SCIMFilter, start, count int, members bool) ([]metadb.SCIMGroup, int, error)

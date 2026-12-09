@@ -185,6 +185,8 @@ func FuzzPatch(f *testing.F) {
 		patchOf(`{"op":"replace","path":"members","value":{"value":"5c2d2b3f-2222-4333-9444-555566667777"}}`),
 		patchOf(`{"op":"remove","path":"userName"}`),
 		patchOf(`{"op":"replace","value":{"displayName":"G","members":[]}}`),
+		patchOf(`{"op":"add","path":"members","value":[{"value":"5c2d2b3f-2222-4333-9444-555566667777"}]},{"op":"remove","path":"members[value eq \"5c2d2b3f-2222-4333-9444-555566667777\"]"}`),
+		patchOf(`{"op":"add","value":{"members":[{"value":"4b1c1a2e-1111-4222-8333-444455556666"}]}},{"op":"add","path":"members","value":"x"}`),
 		patchOf(`{"op":"replace","path":"name","value":` + nested(200) + `}`),
 		patchOf(`{"op":"replace","value":{"name":` + nested(200) + `,"active":false}}`),
 		patchOf(`{"op":"replace","path":"active","value":false},{"op":"replace","path":"name.formatted","value":"\u202e"}`),
@@ -227,5 +229,6 @@ func FuzzPatch(f *testing.F) {
 			t.Fatalf("an accepted group patch changed an attribute it did not mark sent: %+v", g)
 		}
 		checkMembers(t, g.Members)
+		memberPatchAgrees(t, gBefore.Members, ops)
 	})
 }
