@@ -2165,20 +2165,21 @@ retention and exports), `directory` (a company login's directory moving its memb
   images, the cards a link unfurler gets and health checks write nothing; an unfurler's fetch of
   a card's video is an entry like any other read.
 - **A visitor's reads are capped, and the rest counted**: a visitor's reads (`share-opened`,
-  `file-viewed`, `file-downloaded`, `zip-downloaded`, `live-relayed`) from one address, an IPv6
-  address by its /64, write their first 600 entries in a rolling hour; past them its first read of
-  each share in the hour is still written, up to 2,000 more, and a repeat of a share already written
-  is counted against that share. An IPv6 /48 writes at most 6,000 entries an hour over all its
-  addresses. A read no cap writes is counted, and once a minute each address and each /48 with
-  reads counted writes one `visits-counted` entry: the address and browser string of the first
-  read counted, and in `detail` how many reads, the first and the last, the address, /64 or /48,
-  how many of each action, the reads of each share by id (for an address, only shares an entry
-  from it already named; for a /48, the first 20) and the reads not listed. An account's reads, a
-  share password typed right or wrong, an inbox upload and every other entry are never capped. The
-  counts are held in memory (16,384 addresses, 4,096 /48s and 65,536 address-and-share pairs,
-  about 40 MB at worst; past a bound the one seen longest ago is dropped, its count written, and
-  starts again at zero), written before the log turns off and at shutdown, and a restart starts
-  every count at zero.
+  `file-viewed`, `file-downloaded`, `zip-downloaded`, `live-relayed`) are capped per rolling hour
+  by their address, an IPv6 address by its /64, and for IPv6 by their /48 too. Each writes its
+  first reads (600 for an address, 6,000 for a /48 over all its addresses); past them its first
+  read of each share in the hour is still written, up to 2,000 more, a repeat of a share already
+  written is counted against that share, and past the 2,000 every read is counted as unlisted. A
+  read is written only when both write it. Once a minute each address and each /48 with reads
+  counted writes one `visits-counted` entry: the address and browser string of the first read
+  counted, and in `detail` how many reads, the first and the last, the address, /64 or /48, how
+  many of each action, the reads of each share by id (only shares an entry from it already named)
+  and the reads not listed with how many shares they were. An account's reads, a share password
+  typed right or wrong, an inbox upload and every other entry are never capped. The counts are
+  held in memory (16,384 addresses, 4,096 /48s and 65,536 holder-and-share pairs, about 41 MB at
+  worst; past a bound the one seen longest ago is dropped, its count written, and starts again at
+  zero), handed to the log in batches its queue holds, written before the log turns off and at
+  shutdown, and a restart starts every count at zero.
 - **Only four actions record a refusal**, each bounded (by the lockouts, or for a full inbox once a
   minute) so a stranger cannot flood the log: `sign-in-refused`, `step-up-refused`, `password-wrong` and an `inbox-upload` refused as
   `receive-full`. A right password for an account that is suspended, expired or has its sign-in off is

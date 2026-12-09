@@ -11,19 +11,18 @@ import (
 	"hyperdrop/server/internal/auditlog"
 )
 
-// The cap on a visitor's reads (cappedVisit), in three tiers per rolling
-// hour, counted to the minute:
+// The cap on a visitor's reads (cappedVisit), per rolling hour counted to
+// the minute, applied to two holders of each read: its address (an IPv6
+// address by its /64, addrKey) and, for IPv6, its /48 (netAddrKey); an IPv4
+// address has no wider holder. A holder writes its first reads as entries,
+// auditVisitCap for an address and auditVisitNetCap for a /48 over all its
+// addresses; past them, its first read of each share in the hour is still
+// written, up to auditVisitSharesCap more entries, and a repeat of a share
+// it already wrote an entry for is counted against that share. A read is
+// written only when both its holders write it; the address decides first,
+// and a read the address counts never reaches its /48.
 //
-//   - each address (an IPv6 address by its /64, addrKey) writes its first
-//     auditVisitCap reads as entries;
-//   - past them, the first read of each share by that address in the hour
-//     is still written, up to auditVisitSharesCap more entries; a repeat of
-//     a share it already wrote an entry for is counted against that share;
-//   - each IPv6 /48 (netAddrKey) writes at most auditVisitNetCap entries
-//     over all its addresses, whatever the tables above have forgotten; an
-//     IPv4 address has no wider tier.
-//
-// A read none of them writes is counted, and the counts are written as
+// A read neither writes is counted, and the counts are written as
 // visits-counted entries, one per address and one per /48 that holds any,
 // at each summary pass (auditVisitSummaryEvery), when the address or /48
 // leaves its table, before the log turns off and at the drain. An
@@ -32,8 +31,8 @@ import (
 // in memory only, so a restart starts every count at zero.
 const (
 	auditVisitCap = 600
-	// auditVisitSharesCap is the most entries past auditVisitCap one
-	// address writes in the hour, one per share it had not read.
+	// auditVisitSharesCap is the most entries past its first ones a holder
+	// writes in the hour, one per share it had not read.
 	auditVisitSharesCap = 2_000
 	// auditVisitNetCap is the most entries one IPv6 /48 writes in the
 	// hour.
@@ -48,15 +47,17 @@ const (
 	// auditVisitCapNets is the most /48s the table holds, dropped the same
 	// way.
 	auditVisitCapNets = 4_096
-	// auditVisitCapPairs is the most (address, share) pairs remembered as
+	// auditVisitCapPairs is the most (holder, share) pairs remembered as
 	// written this hour. A pair with a count waiting for the summary is
 	// never dropped; past the bound with every pair waiting, a read of a
 	// new share is written, or past auditVisitSharesCap counted, without
 	// being remembered.
 	auditVisitCapPairs = 65_536
-	// auditVisitNetShares is the most shares a /48's summary names; its
-	// other reads are counted as unlisted.
-	auditVisitNetShares = 20
+	// auditVisitSummaryBatch and auditVisitSummaryBatchBytes bound the
+	// summaries handed to the log between two of its writes: a quarter of
+	// its access queue, so a pass over full tables never fills it.
+	auditVisitSummaryBatch      = auditlog.AccessQueue / 4
+	auditVisitSummaryBatchBytes = auditlog.AccessQueueBytes / 4
 	// auditVisitSummaryEvery is how often the summary pass writes the
 	// counts.
 	auditVisitSummaryEvery = time.Minute
@@ -113,8 +114,24 @@ func (h *handler) capVisit(r *http.Request, action string, v shareView, who read
 
 // writeVisitSummaries writes every count and clears it: the summary pass.
 func (h *handler) writeVisitSummaries() {
-	for _, s := range h.auditVisitCap.take(h.auditLog.Now(), false) {
-		h.appendAudit(h.visitSummaryEntry(s))
+	h.appendSummaries(h.auditVisitCap.take(h.auditLog.Now(), false))
+}
+
+// appendSummaries hands the log the entries of list in batches of at most
+// auditVisitSummaryBatch entries and auditVisitSummaryBatchBytes, waiting
+// for the log to write each batch before the next, so the summaries never
+// fill its access queue whatever the tables held.
+func (h *handler) appendSummaries(list []*visitSummary) {
+	n, bytes := 0, 0
+	for _, s := range list {
+		e := h.visitSummaryEntry(s)
+		cost := auditlog.EntryCost(&e)
+		if n > 0 && (n >= auditVisitSummaryBatch || bytes+cost > auditVisitSummaryBatchBytes) {
+			h.auditLog.FlushNow()
+			n, bytes = 0, 0
+		}
+		h.appendAudit(e)
+		n, bytes = n+1, bytes+cost
 	}
 }
 
@@ -123,9 +140,7 @@ func (h *handler) writeVisitSummaries() {
 // pass is left to count it. The drain and turning the log off both call it,
 // so no read is counted after its last summary.
 func (h *handler) drainVisitCap() {
-	for _, s := range h.auditVisitCap.take(h.auditLog.Now(), true) {
-		h.appendAudit(h.visitSummaryEntry(s))
-	}
+	h.appendSummaries(h.auditVisitCap.take(h.auditLog.Now(), true))
 }
 
 // startVisitSummaries runs the summary pass every auditVisitSummaryEvery
@@ -173,10 +188,9 @@ type visitSeen struct {
 	action                                  int
 }
 
-// visitSummary is the reads one address, or one /48, had counted since its
-// last summary.
+// visitSummary is the reads one holder had counted since its last summary.
 type visitSummary struct {
-	key            string // addrKey of the address, or the /48
+	key            string // the holder: addrKey of the address, or the /48
 	address, agent string // the first counted visit's
 	via            string
 	mixedVia       bool
@@ -184,7 +198,7 @@ type visitSummary struct {
 	from, to       time.Time
 	actions        [len(cappedActions)]int
 	shares         map[string]int // reads per share named
-	shareName      string         // the first named share's name
+	shareName      string         // the first counted visit's share's name
 	unlisted       int            // reads of shares not named
 	unlistedShares int            // how many shares those were, as far as the pairs know
 }
@@ -192,21 +206,13 @@ type visitSummary struct {
 // add counts v, a read at now, in the totals.
 func (s *visitSummary) add(v visitSeen, now time.Time) {
 	if s.visits == 0 {
-		s.address, s.agent, s.via, s.from = v.address, v.agent, v.via, now
+		s.address, s.agent, s.via, s.from, s.shareName = v.address, v.agent, v.via, now, v.shareName
 	} else if v.via != s.via {
 		s.mixedVia = true
 	}
 	s.visits++
 	s.to = now
 	s.actions[v.action]++
-}
-
-// name counts n reads of the share id, named name.
-func (s *visitSummary) name(id, name string, n int) {
-	if s.shares == nil {
-		s.shares, s.shareName = map[string]int{}, name
-	}
-	s.shares[id] += n
 }
 
 // hourRing is how many entries were written in each minute of the last
@@ -241,59 +247,75 @@ func (r *hourRing) add() {
 	r.sum++
 }
 
-// capAddress is one address's entries written this hour, first
-// (auditVisitCap) and one per new share past them (auditVisitSharesCap),
-// its counts since its last summary and the pairs holding its per-share
-// counts.
-type capAddress struct {
+// capHolder is one address's or one /48's entries written this hour,
+// first (its first ones) and one per new share past them
+// (auditVisitSharesCap), its counts since its last summary and the pairs
+// holding its per-share counts.
+type capHolder struct {
 	key           string
 	first, shares hourRing
 	counted       *visitSummary // nil: nothing counted
 	pending       []*capPair
 }
 
-// capNet is one /48's entries written this hour and its counts.
-type capNet struct {
-	key     string
-	written hourRing
-	counted *visitSummary
+// summary is h's summary, made when it has none.
+func (h *capHolder) summary() *visitSummary {
+	if h.counted == nil {
+		h.counted = &visitSummary{key: h.key}
+	}
+	return h.counted
 }
 
-type pairKey struct{ addr, share string }
+// holderTable is the addresses or the /48s, at most max of them, least
+// recently seen first.
+type holderTable struct {
+	max   int
+	byKey map[string]*list.Element // of *capHolder
+	order list.List
+}
 
-// capPair is a share one address read this hour: written (an entry named
+type pairKey struct{ holder, share string }
+
+// capPair is a share one holder read this hour: written (an entry named
 // it) or unlisted (read past auditVisitSharesCap, never named), until the
-// hour from its first read passes. pending counts its repeats by action
-// since the last summary; a pair with any is off the idle list.
+// hour from its last entry passes. pending counts its repeats since the
+// last summary; a pair with any is off the idle list.
 type capPair struct {
 	key      pairKey
-	name     string
 	until    time.Time
 	unlisted bool
-	pending  [len(cappedActions)]uint32
+	pending  uint32
 	waiting  bool
 	idle     *list.Element
 }
 
-// visitCap holds the cap's three tables: addresses, /48s and pairs, each
-// bounded, least recently seen first. Its zero value is empty and ready.
+// visitCap holds the cap's tables: addresses, /48s and pairs, each bounded.
+// Its zero value is empty and ready.
 type visitCap struct {
 	mu      sync.Mutex
-	addrs   map[string]*list.Element // of *capAddress
-	order   list.List
-	nets    map[string]*list.Element // of *capNet
-	netList list.List
+	addrs   holderTable
+	nets    holderTable
 	pairs   map[pairKey]*capPair
-	idle    list.List // of *capPair, the pairs with nothing pending, least recently read first
+	idle    list.List // of *capPair, the pairs with nothing pending, least recently settled first
 	drained bool
 }
 
+// tier is where a holder puts a read: written as one of its first, written
+// as a new share past them, or counted.
+type tier int
+
+const (
+	tierFirst tier = iota
+	tierShare
+	tierCounted
+)
+
 // admit reports whether a visit v from the address addr (and the /48 net,
 // "" for none) at now writes its own entry, and counts it when it does
-// not; dropped are the counts of an address or /48 dropped to make room,
-// for the caller to write. It admits nothing, and counts nothing, unless on
-// answers true, asked under the lock. After take with drain it admits every
-// visit and counts none until clear.
+// not; dropped are the counts of a holder dropped to make room, for the
+// caller to write. It admits nothing, and counts nothing, unless on answers
+// true, asked under the lock. After take with drain it admits every visit
+// and counts none until clear.
 func (c *visitCap) admit(addr, net string, now time.Time, v visitSeen, on func() bool) (write bool, dropped []*visitSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -303,136 +325,122 @@ func (c *visitCap) admit(addr, net string, now time.Time, v visitSeen, on func()
 	if c.drained {
 		return true, nil
 	}
+	c.addrs.max, c.nets.max = auditVisitCapAddresses, auditVisitCapNets
 	minute := now.Unix() / 60
-	a, s := c.address(addr, minute)
+	a, s := c.holder(&c.addrs, addr, minute)
 	if s != nil {
 		dropped = append(dropped, s)
 	}
-	var n *capNet
+	at := c.place(a, auditVisitCap, v, now)
+	if at == tierCounted {
+		return false, dropped
+	}
+	var n *capHolder
+	nt := tierFirst
 	if net != "" {
-		n, s = c.network(net, minute)
+		n, s = c.holder(&c.nets, net, minute)
 		if s != nil {
 			dropped = append(dropped, s)
 		}
-		n.written.advance(minute)
-	}
-	a.first.advance(minute)
-	a.shares.advance(minute)
-	p := c.pairs[pairKey{addr, v.shareID}]
-	if p != nil && !now.Before(p.until) {
-		if !p.waiting {
-			c.forget(p)
+		if nt = c.place(n, auditVisitNetCap, v, now); nt == tierCounted {
+			return false, dropped
 		}
-		p = nil
 	}
-
-	firstTier := a.first.sum < auditVisitCap
-	switch {
-	case firstTier:
-	case p != nil && !p.unlisted:
-		c.summaryOf(a).add(v, now)
-		c.wait(a, p)
-		p.pending[v.action]++
-		return false, dropped
-	case p != nil:
-		s := c.summaryOf(a)
-		s.add(v, now)
-		s.unlisted++
-		return false, dropped
-	case a.shares.sum >= auditVisitSharesCap:
-		s := c.summaryOf(a)
-		s.add(v, now)
-		s.unlisted++
-		if c.remember(addr, v, now, true) != nil {
-			s.unlistedShares++
-		}
-		return false, dropped
-	}
-	if n != nil && n.written.sum >= auditVisitNetCap {
-		if n.counted == nil {
-			n.counted = &visitSummary{key: net}
-		}
-		s := n.counted
-		s.add(v, now)
-		if _, named := s.shares[v.shareID]; named || len(s.shares) < auditVisitNetShares {
-			s.name(v.shareID, v.shareName, 1)
-		} else {
-			s.unlisted++
-		}
-		return false, dropped
-	}
-	if firstTier {
-		a.first.add()
-	} else {
-		a.shares.add()
-	}
+	c.wrote(a, at, v.shareID, now)
 	if n != nil {
-		n.written.add()
-	}
-	if p := c.pairs[pairKey{addr, v.shareID}]; p != nil {
-		p.unlisted, p.until = false, now.Add(auditVisitCapWindow*time.Minute)
-	} else {
-		c.remember(addr, v, now, false)
+		c.wrote(n, nt, v.shareID, now)
 	}
 	return true, dropped
 }
 
-// summaryOf is a's summary, made when it has none.
-func (c *visitCap) summaryOf(a *capAddress) *visitSummary {
-	if a.counted == nil {
-		a.counted = &visitSummary{key: a.key}
+// place is the tier h, whose first ones are first, puts v in at now; a
+// read it counts is counted here.
+func (c *visitCap) place(h *capHolder, first int, v visitSeen, now time.Time) tier {
+	minute := now.Unix() / 60
+	h.first.advance(minute)
+	h.shares.advance(minute)
+	if h.first.sum < first {
+		return tierFirst
 	}
-	return a.counted
+	p := c.pair(h.key, v.shareID, now)
+	switch {
+	case p != nil && !p.unlisted:
+		h.summary().add(v, now)
+		c.wait(h, p)
+		p.pending++
+		return tierCounted
+	case p != nil:
+		s := h.summary()
+		s.add(v, now)
+		s.unlisted++
+		return tierCounted
+	case h.shares.sum >= auditVisitSharesCap:
+		s := h.summary()
+		s.add(v, now)
+		s.unlisted++
+		if c.remember(h.key, v.shareID, now, true) != nil {
+			s.unlistedShares++
+		}
+		return tierCounted
+	}
+	return tierShare
 }
 
-// address is the address key at minute, made, and the least recently seen
-// dropped to make room, when it is new; s is the dropped address's count.
-func (c *visitCap) address(key string, minute int64) (a *capAddress, s *visitSummary) {
-	if c.addrs == nil {
-		c.addrs = map[string]*list.Element{}
+// wrote counts an entry h wrote in tier t, naming share, and remembers the
+// pair for the hour from now.
+func (c *visitCap) wrote(h *capHolder, t tier, share string, now time.Time) {
+	if t == tierFirst {
+		h.first.add()
+	} else {
+		h.shares.add()
 	}
-	if el, ok := c.addrs[key]; ok {
-		c.order.MoveToBack(el)
-		return el.Value.(*capAddress), nil
+	if p := c.pairs[pairKey{h.key, share}]; p != nil {
+		p.unlisted, p.until = false, now.Add(auditVisitCapWindow*time.Minute)
+		return
 	}
-	if len(c.addrs) >= auditVisitCapAddresses {
-		front := c.order.Front()
-		old := front.Value.(*capAddress)
-		c.order.Remove(front)
-		delete(c.addrs, old.key)
+	c.remember(h.key, share, now, false)
+}
+
+// pair is the live pair of holder and share at now, or nil; a pair whose
+// hour has passed is forgotten unless a count waits on it.
+func (c *visitCap) pair(holder, share string, now time.Time) *capPair {
+	p := c.pairs[pairKey{holder, share}]
+	if p == nil || now.Before(p.until) {
+		return p
+	}
+	if !p.waiting {
+		c.forget(p)
+	}
+	return nil
+}
+
+// holder is the holder key of t at minute, made, and the least recently
+// seen dropped to make room, when it is new; s is the dropped one's count.
+func (c *visitCap) holder(t *holderTable, key string, minute int64) (h *capHolder, s *visitSummary) {
+	if t.byKey == nil {
+		t.byKey = map[string]*list.Element{}
+	}
+	if el, ok := t.byKey[key]; ok {
+		t.order.MoveToBack(el)
+		return el.Value.(*capHolder), nil
+	}
+	if len(t.byKey) >= t.max {
+		front := t.order.Front()
+		old := front.Value.(*capHolder)
+		t.order.Remove(front)
+		delete(t.byKey, old.key)
 		s = c.settle(old)
 	}
-	a = &capAddress{key: key, first: hourRing{minute: minute}, shares: hourRing{minute: minute}}
-	c.addrs[key] = c.order.PushBack(a)
-	return a, s
+	h = &capHolder{key: key, first: hourRing{minute: minute}, shares: hourRing{minute: minute}}
+	t.byKey[key] = t.order.PushBack(h)
+	return h, s
 }
 
-// network is address's counterpart for a /48.
-func (c *visitCap) network(key string, minute int64) (n *capNet, s *visitSummary) {
-	if c.nets == nil {
-		c.nets = map[string]*list.Element{}
-	}
-	if el, ok := c.nets[key]; ok {
-		c.netList.MoveToBack(el)
-		return el.Value.(*capNet), nil
-	}
-	if len(c.nets) >= auditVisitCapNets {
-		front := c.netList.Front()
-		old := front.Value.(*capNet)
-		c.netList.Remove(front)
-		delete(c.nets, old.key)
-		s = old.counted
-	}
-	n = &capNet{key: key, written: hourRing{minute: minute}}
-	c.nets[key] = c.netList.PushBack(n)
-	return n, s
-}
-
-// remember records the pair of addr and v's share as written, or unlisted,
-// for the hour from now, dropping the least recently read idle pair when
-// the table is full; it answers nil when every pair is waiting for a
+// remember records the pair of holder and share as written, or unlisted,
+// for the hour from now, dropping the least recently settled idle pair
+// when the table is full; it answers nil when every pair is waiting for a
 // summary.
-func (c *visitCap) remember(addr string, v visitSeen, now time.Time, unlisted bool) *capPair {
+func (c *visitCap) remember(holder, share string, now time.Time, unlisted bool) *capPair {
 	if c.pairs == nil {
 		c.pairs = map[pairKey]*capPair{}
 	}
@@ -443,7 +451,7 @@ func (c *visitCap) remember(addr string, v visitSeen, now time.Time, unlisted bo
 		}
 		c.forget(front.Value.(*capPair))
 	}
-	p := &capPair{key: pairKey{addr, v.shareID}, name: v.shareName, until: now.Add(auditVisitCapWindow * time.Minute), unlisted: unlisted}
+	p := &capPair{key: pairKey{holder, share}, until: now.Add(auditVisitCapWindow * time.Minute), unlisted: unlisted}
 	p.idle = c.idle.PushBack(p)
 	c.pairs[p.key] = p
 	return p
@@ -458,8 +466,8 @@ func (c *visitCap) forget(p *capPair) {
 	delete(c.pairs, p.key)
 }
 
-// wait takes p off the idle list and onto a's pending ones.
-func (c *visitCap) wait(a *capAddress, p *capPair) {
+// wait takes p off the idle list and onto h's pending ones.
+func (c *visitCap) wait(h *capHolder, p *capPair) {
 	if p.waiting {
 		return
 	}
@@ -468,69 +476,60 @@ func (c *visitCap) wait(a *capAddress, p *capPair) {
 		c.idle.Remove(p.idle)
 		p.idle = nil
 	}
-	a.pending = append(a.pending, p)
+	h.pending = append(h.pending, p)
 }
 
-// settle answers a's summary with its pairs' counts named in it, and
+// settle answers h's summary with its pairs' counts named in it, and
 // clears both; the pairs go back on the idle list.
-func (c *visitCap) settle(a *capAddress) *visitSummary {
-	s := a.counted
-	a.counted = nil
-	for _, p := range a.pending {
-		total := 0
-		for i, k := range p.pending {
-			total += int(k)
-			p.pending[i] = 0
+func (c *visitCap) settle(h *capHolder) *visitSummary {
+	s := h.counted
+	h.counted = nil
+	for _, p := range h.pending {
+		if s != nil && p.pending > 0 {
+			if s.shares == nil {
+				s.shares = map[string]int{}
+			}
+			s.shares[p.key.share] += int(p.pending)
 		}
-		p.waiting = false
-		if s != nil && total > 0 {
-			s.name(p.key.share, p.name, total)
-		}
+		p.pending, p.waiting = 0, false
 		if c.pairs[p.key] == p {
 			p.idle = c.idle.PushBack(p)
 		}
 	}
-	a.pending = nil
+	h.pending = nil
 	return s
 }
 
-// take answers every count held and clears them; an address or /48 with
-// nothing written in its window at now, and a pair whose hour has passed,
-// leaves its table. With drain, the
-// tables are emptied and admit every visit until clear.
+// takeFrom settles every holder of t into out, and drops one with nothing
+// written in its window at minute.
+func (c *visitCap) takeFrom(t *holderTable, minute int64, out []*visitSummary) []*visitSummary {
+	for el := t.order.Front(); el != nil; {
+		next := el.Next()
+		h := el.Value.(*capHolder)
+		if s := c.settle(h); s != nil {
+			out = append(out, s)
+		}
+		h.first.advance(minute)
+		h.shares.advance(minute)
+		if h.first.sum == 0 && h.shares.sum == 0 {
+			t.order.Remove(el)
+			delete(t.byKey, h.key)
+		}
+		el = next
+	}
+	return out
+}
+
+// take answers every count held and clears them; a holder with nothing
+// written in its window at now, and a pair whose hour has passed, leaves
+// its table. With drain, the tables are emptied and admit every visit
+// until clear.
 func (c *visitCap) take(now time.Time, drain bool) []*visitSummary {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	minute := now.Unix() / 60
-	var out []*visitSummary
-	for el := c.order.Front(); el != nil; {
-		next := el.Next()
-		a := el.Value.(*capAddress)
-		if s := c.settle(a); s != nil {
-			out = append(out, s)
-		}
-		a.first.advance(minute)
-		a.shares.advance(minute)
-		if a.first.sum == 0 && a.shares.sum == 0 {
-			c.order.Remove(el)
-			delete(c.addrs, a.key)
-		}
-		el = next
-	}
-	for el := c.netList.Front(); el != nil; {
-		next := el.Next()
-		n := el.Value.(*capNet)
-		if n.counted != nil {
-			out = append(out, n.counted)
-			n.counted = nil
-		}
-		n.written.advance(minute)
-		if n.written.sum == 0 {
-			c.netList.Remove(el)
-			delete(c.nets, n.key)
-		}
-		el = next
-	}
+	out := c.takeFrom(&c.addrs, minute, nil)
+	out = c.takeFrom(&c.nets, minute, out)
 	for el := c.idle.Front(); el != nil; {
 		next := el.Next()
 		if p := el.Value.(*capPair); !now.Before(p.until) {
@@ -556,9 +555,9 @@ func (c *visitCap) clear() {
 }
 
 func (c *visitCap) reset() {
-	c.addrs, c.nets, c.pairs = nil, nil, nil
-	c.order.Init()
-	c.netList.Init()
+	c.addrs.byKey, c.nets.byKey, c.pairs = nil, nil, nil
+	c.addrs.order.Init()
+	c.nets.order.Init()
 	c.idle.Init()
 }
 
@@ -566,12 +565,12 @@ func (c *visitCap) reset() {
 func (c *visitCap) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.addrs)
+	return len(c.addrs.byKey)
 }
 
 // sizes is how many /48s and pairs the tables hold.
 func (c *visitCap) sizes() (nets, pairs int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.nets), len(c.pairs)
+	return len(c.nets.byKey), len(c.pairs)
 }

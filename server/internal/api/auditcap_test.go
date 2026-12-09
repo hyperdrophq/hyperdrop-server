@@ -313,8 +313,12 @@ func TestTheVisitCapCountsAnIPv6Slash48(t *testing.T) {
 		t.Fatalf("the summary pass wrote %d entries, want 1", len(got))
 	}
 	d := counted(t, got[0])
-	if d.Visits != 20_000-auditVisitNetCap || d.Address != "2001:db8:7::/48" || len(d.Shares) != auditVisitNetShares || d.Unlisted == 0 {
-		t.Errorf("the summary %+v", d)
+	sum := 0
+	for _, n := range d.Shares {
+		sum += n
+	}
+	if d.Visits != 20_000-auditVisitNetCap || d.Address != "2001:db8:7::/48" || len(d.Shares) != 30 || sum != d.Visits || d.Unlisted != 0 {
+		t.Errorf("the summary %+v, want its 14,000 repeats counted against the 30 shares written", d)
 	}
 	// Another /48 is unaffected, and an IPv4 address has no wider tier.
 	x.visit("[2001:db8:8::1]:1", 0, auditlog.ActFileViewed, x.v, linkVisitor)
@@ -327,6 +331,63 @@ func TestTheVisitCapCountsAnIPv6Slash48(t *testing.T) {
 	x.visit("[2001:db8:7:1::1]:1", 30_000, auditlog.ActFileViewed, x.v, linkVisitor)
 	if got := x.taken(); len(got) != 1 {
 		t.Errorf("the /48 an hour on wrote %d entries, want 1", len(got))
+	}
+}
+
+func TestPastASlash48sCapTheFirstReadOfEachShareIsWritten(t *testing.T) {
+	t.Parallel()
+	x := newCapFix(t)
+	next := 0
+	fresh := func() string { // a /64 of the /48 not seen before
+		next++
+		return fmt.Sprintf("[2001:db8:9:%x::1]:1", next)
+	}
+	for range auditVisitNetCap / auditVisitCap {
+		x.visits(fresh(), 0, auditVisitCap)
+	}
+	if got := x.taken(); len(got) != auditVisitNetCap {
+		t.Fatalf("the /48's first reads wrote %d entries, want %d", len(got), auditVisitNetCap)
+	}
+	// A share it wrote is counted, twenty decoys and then the share that
+	// matters are each written.
+	x.visit(fresh(), 0, auditlog.ActFileViewed, x.v, linkVisitor)
+	if got := x.taken(); len(got) != 0 {
+		t.Fatalf("a repeat of a share the /48 wrote wrote %+v", got)
+	}
+	for s := range 20 {
+		x.visit(fresh(), 1000+s, auditlog.ActShareOpened, capShare(s), linkVisitor)
+	}
+	x.visit(fresh(), 2000, auditlog.ActFileDownloaded, capShare(99), linkVisitor)
+	got := x.taken()
+	if len(got) != 21 || got[20].ShareID != capShare(99).ID || got[20].FileSlug == "" {
+		t.Fatalf("21 first reads past the /48's cap wrote %d entries, the last %+v", len(got), got[len(got)-1])
+	}
+	for s := range 20 {
+		x.visit(fresh(), 3000+s, auditlog.ActShareOpened, capShare(s), linkVisitor)
+	}
+	if got := x.taken(); len(got) != 0 {
+		t.Fatalf("repeats of the decoys wrote %+v", got)
+	}
+	// Up to auditVisitSharesCap new shares in all; past them, counted.
+	for s := 21; s < auditVisitSharesCap; s++ {
+		x.visit(fresh(), 5000+s, auditlog.ActShareOpened, capShare(10_000+s), linkVisitor)
+	}
+	if got := x.taken(); len(got) != auditVisitSharesCap-21 {
+		t.Fatalf("new shares up to the bound wrote %d entries, want %d", len(got), auditVisitSharesCap-21)
+	}
+	x.visit(fresh(), 9000, auditlog.ActShareOpened, capShare(50_000), linkVisitor)
+	if got := x.taken(); len(got) != 0 {
+		t.Fatalf("a new share past the bound wrote %+v", got)
+	}
+	x.hd.writeVisitSummaries()
+	got = x.taken()
+	if len(got) != 1 {
+		t.Fatalf("the summary pass wrote %+v", got)
+	}
+	d := counted(t, got[0])
+	if d.Address != "2001:db8:9::/48" || d.Visits != 22 || len(d.Shares) != 21 || d.Shares[x.v.ID] != 1 ||
+		d.Shares[capShare(0).ID] != 1 || d.Unlisted != 1 || d.UnlistedShares != 1 {
+		t.Errorf("the /48's summary %+v", d)
 	}
 }
 
@@ -454,5 +515,88 @@ func TestTheServerRunsTheSummaryPass(t *testing.T) {
 	case <-srv.h.visitSummaries.done:
 	default:
 		t.Error("the drain left the summary pass running")
+	}
+}
+
+// A pass over full tables hands the log more summaries than its access
+// queue holds, in entries and in bytes, and none is dropped.
+func TestASummaryPassOverFullTablesFitsTheQueue(t *testing.T) {
+	t.Parallel()
+	x := newCapFix(t)
+	x.hd.auditAppended = nil
+	now := x.clock.now()
+	seen := func(addr string, share int) visitSeen {
+		return visitSeen{address: addr, agent: "Robot/1.0", via: auditlog.ViaLink, action: 1, shareID: capShare(share).ID, shareName: "S"}
+	}
+	admit := func(addr string, share int) bool {
+		w, _ := x.hd.auditVisitCap.admit(addr, "", now, seen(addr, share), x.log.On)
+		return w
+	}
+	// One address names every share it may, each read again.
+	big := "192.0.2.1"
+	for s := range auditVisitCap + auditVisitSharesCap {
+		admit(big, s)
+	}
+	for s := range auditVisitCap + auditVisitSharesCap {
+		if admit(big, s) {
+			t.Fatalf("a repeat of share %d was written", s)
+		}
+	}
+	// Every other address of the table has a count.
+	for i := 1; i < auditVisitCapAddresses; i++ {
+		addr := fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)
+		for range auditVisitCap + 1 {
+			admit(addr, 0)
+		}
+	}
+	list := x.hd.auditVisitCap.take(now, false)
+	cost := 0
+	for _, s := range list {
+		e := x.hd.visitSummaryEntry(s)
+		cost += auditlog.EntryCost(&e)
+	}
+	if len(list) != auditVisitCapAddresses || len(list) <= auditlog.AccessQueue || cost <= auditlog.AccessQueueBytes {
+		t.Fatalf("%d summaries of %d bytes, want %d over the queue's %d entries and %d bytes",
+			len(list), cost, auditVisitCapAddresses, auditlog.AccessQueue, auditlog.AccessQueueBytes)
+	}
+	x.hd.appendSummaries(list)
+	x.log.FlushNow()
+	counts, gaps, named := 0, 0, 0
+	for _, e := range allEntries(t, x.log) {
+		switch e.Action {
+		case auditlog.ActVisitsCounted:
+			counts++
+			if d, ok := e.Detail.(auditlog.VisitsCounted); ok && e.Address == big {
+				named = len(d.Shares)
+			}
+		case auditlog.ActAuditGap:
+			gaps++
+		}
+	}
+	if counts != auditVisitCapAddresses || gaps != 0 || named != auditVisitCap+auditVisitSharesCap {
+		t.Errorf("the file holds %d summaries and %d gaps, the big one naming %d shares; want %d, none and %d",
+			counts, gaps, named, auditVisitCapAddresses, auditVisitCap+auditVisitSharesCap)
+	}
+}
+
+// allEntries answers every entry in l's file, newest first, page by page.
+func allEntries(t *testing.T, l *auditlog.Log) []auditlog.Entry {
+	t.Helper()
+	s, err := l.Reader()
+	if err != nil || s == nil {
+		t.Fatalf("the log's reader: %v", err)
+	}
+	defer s.Close()
+	var all []auditlog.Entry
+	for before := int64(0); ; {
+		page, next, err := s.Query(auditlog.Filter{Before: before})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, page...)
+		if next == 0 {
+			return all
+		}
+		before = next
 	}
 }

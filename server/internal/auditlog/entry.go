@@ -25,9 +25,10 @@ const AgentMax = 200
 // GroupSyncedNamesMax is the most group names a GroupSynced detail keeps.
 const GroupSyncedNamesMax = 50
 
-// VisitsCountedSharesMax is the most shares a VisitsCounted detail names;
-// the reads of the others are kept as Unlisted.
-const VisitsCountedSharesMax = 2_600
+// VisitsCountedSharesMax is the most shares a VisitsCounted detail names,
+// the most a /48 writes entries for in an hour (6,000 first and 2,000 new
+// shares past them); the reads of the others are kept as Unlisted.
+const VisitsCountedSharesMax = 8_000
 
 // Who an entry names (Entry.ActorKind).
 const (

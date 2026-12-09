@@ -376,6 +376,10 @@ func (l *Log) Append(e Entry) {
 	}
 }
 
+// EntryCost is what e costs its queue, as Append counts it against
+// AccessQueueBytes or SecurityQueueBytes.
+func EntryCost(e *Entry) int { return entryBytes(e) }
+
 // entryBytes is what e costs its queue: the struct and its text, a detail's
 // included.
 func entryBytes(e *Entry) int {
@@ -554,7 +558,8 @@ func (l *Log) Close() {
 
 // FlushNow runs one writer cycle, access queue included, and waits for it:
 // what is queued is in the file when it returns. Tests use it in place of
-// waiting for the flush tickers.
+// waiting for the flush tickers, and a caller handing the log more than its
+// queue holds at once waits on it between batches.
 func (l *Log) FlushNow() {
 	_ = l.do(func() error { l.cycle(true, true); return nil }) // closed: nothing to flush
 }
