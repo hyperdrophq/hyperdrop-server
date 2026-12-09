@@ -40,15 +40,17 @@ func ChangesShown(list []Change, now time.Time) []Change {
 	return out
 }
 
-// ChangeNotice is the words an administrator is told a change in, with the
-// two addresses of the change: From is absent when the server had no domain.
+// ChangeNotice is the words an administrator is told a change in. From and
+// To are the two addresses of the change, for the server's push, which
+// carries them to a phone; From is "" when the server had no domain. They
+// are not part of the document a client reads the notice from.
 type ChangeNotice struct {
 	Key   string    `json:"key"`
 	Title string    `json:"title"`
 	Body  string    `json:"body"`
 	At    time.Time `json:"at"`
-	From  string    `json:"from,omitempty"`
-	To    string    `json:"to,omitempty"`
+	From  string    `json:"-"`
+	To    string    `json:"-"`
 }
 
 // NoticeOf words a change. Its Key is stable per change, so a client
