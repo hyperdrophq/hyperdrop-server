@@ -179,8 +179,15 @@ func TestAdoptingADomainNeedsTheCallersStepUp(t *testing.T) {
 func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
 	h, dom := newDomainAPI(t, "")
 	dom.BehindNAT = true
+	if err := dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
 	dom.RecordCertEvent("cert_failed", map[string]any{
 		"identifier": "files.share.example.com", "error": errors.New("dial tcp: i/o timeout")})
+	// Another name's certificate is not the current domain's news.
+	dom.RecordCertEvent("cert_failed", map[string]any{
+		"identifier": "old.example.com", "error": errors.New("no valid A records")})
+	dom.RecordCertEvent("cert_obtained", map[string]any{"identifier": "203.0.113.7"})
 	dom.SetNAT("cgnat")
 	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
 	if rec.Code != 200 {
@@ -200,6 +207,9 @@ func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
 	st := out.CertStatus["files.share.example.com"]
 	if st.State != "failed" || !strings.Contains(st.LastError, "timeout") {
 		t.Fatalf("certStatus = %+v", out.CertStatus)
+	}
+	if _, listed := out.CertStatus["old.example.com"]; listed || out.CertStatus["203.0.113.7"].State != "issued" {
+		t.Fatalf("certStatus = %+v, want the current names and the IP alone", out.CertStatus)
 	}
 }
 

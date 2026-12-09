@@ -561,6 +561,7 @@ type addressing struct {
 	dstore   *ddns.Store
 	names    *ddns.Client
 	updater  *ddns.Updater
+	forwards *forward.Store
 	requests *addressRequests // nil unless HYPERDROP_ADDRESS_REQUEST is set
 	// domainName is the domain this boot serves: the persisted one, else
 	// bc.Domain; "" on a development server.
@@ -669,7 +670,7 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
 	}
 	return addressing{dom: dom, dstore: dstore, names: namesClient, updater: updater,
-		requests: addressReqs, domainName: domainName}
+		forwards: forwards, requests: addressReqs, domainName: domainName}
 }
 
 // webClient is the web client's install store, why it could not be opened
@@ -839,8 +840,8 @@ type certificates struct {
 // setupCertificates runs in HTTPS mode only, after the API exists and before
 // either listener binds. It configures CertMagic, puts the boot domain (and
 // the public IP) under certificate management, routes every later domain
-// change through that management, starts the DDNS update loop and keeps a
-// free name's certificate. Its order is load-bearing:
+// change through that management, starts the DDNS update loop and keeps the
+// old address's certificate. Its order is load-bearing:
 //
 //   - every certmagic.Default field the certificate pair depends on (storage,
 //     key source, subject transformer, event hook, fallback name) is set
@@ -855,8 +856,8 @@ type certificates struct {
 //   - the boot subjects enter management here, because the boot adoption
 //     (openAddressing) runs while dom.Manage is unset and updater.Connected
 //     still refuses; dom.Manage and updater.Connected are wired after them,
-//     the update loop starts after both, and the free name's certificate is
-//     kept last, through dom.Manage.
+//     the update loop starts after both, and the old address's certificate
+//     is kept last, through dom.Manage.
 func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, store *sharefs.FS, status *statusWriter) certificates {
 	dom, dstore, namesClient, updater := addr.dom, addr.dstore, addr.names, addr.updater
 	subject := addr.domainName
@@ -936,12 +937,18 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 	// managed domain is its file origin's event too: /api/domain reports a
 	// state for each name an operator can point DNS at, for every domain
 	// this process manages, not only the one it booted with.
+	oldCerts := newForwardCerts(addr.forwards, dom, nil, nil)
 	certmagic.Default.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
 		if paired, ok := certpair.PairedCertEvent(api.ShareHost, data); ok {
 			dom.RecordCertEvent(event, paired)
 		}
-		updater.CertificateEvent(event, data)
+		// The connectivity activity describes the current address; an old
+		// address's certificate is reported with the old address.
+		oldCerts.event(event, data)
+		if subject, _ := data["identifier"].(string); !oldCerts.old(subject) {
+			updater.CertificateEvent(event, data)
+		}
 		return nil
 	}
 	// Keep the ordinary fallback stable. The selector below handles direct-IP
@@ -1023,6 +1030,20 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 		return manage(context.Background(), []string{d})
 	}
 
+	// The old address is a subject of its own: managed while it forwards,
+	// out of the cache and the subject set when it stops.
+	oldCerts.manage = dom.Manage
+	oldCerts.unmanage = func(d string) {
+		certCache.RemoveManaged([]certmagic.SubjectIssuer{{Subject: d}})
+		managed.Remove(d)
+	}
+	updater.ForwardEnded = oldCerts.ended
+	recordMove := dom.Moved
+	dom.Moved = func(from, to string) {
+		recordMove(from, to)
+		oldCerts.moved(from, to)
+	}
+
 	updater.Connected = dom.Adopt
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
 		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
@@ -1043,17 +1064,11 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 	// change. On a server holding neither, the loop's ticks send nothing.
 	updater.Start(context.Background())
 
-	// A free name outlives a domain change made before this boot: links
-	// already issued under it must keep answering, so a certificate for it
-	// stays managed even when it is not the server's current domain.
-	// Without this a server that changed domain would lose the free name's
-	// certificate at its next restart, and every link issued under that name
-	// would start failing a TLS handshake instead of just going unused.
-	if st := dstore.Snapshot(); !st.Pending && st.Name != "" && ddns.FQDN(st.Name) != dom.Current() {
-		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
-			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
-		}
-	}
+	// The old address outlives the boot: links issued under it keep
+	// answering a TLS handshake and redirect, so its certificate enters
+	// management here and is looked at again every day. A failure is logged
+	// and never stops the current domain from serving.
+	go oldCerts.run(ctx)
 
 	return certificates{magic: magic, domainACME: domainACME, selector: bootstrapTLS, listening: netListening}
 }

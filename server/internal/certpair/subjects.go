@@ -12,9 +12,9 @@ import (
 // management, and the map from each one's file origin back to it.
 //
 // It is live rather than captured at boot: a domain enters management at boot,
-// when a free name is claimed and when an operator sets one, so anything
-// deciding whether a name belongs to this
-// server has to ask at the moment it decides.
+// when a free name is claimed and when an operator sets one, and an old
+// address leaves it when it stops forwarding, so anything deciding whether a
+// name belongs to this server has to ask at the moment it decides.
 //
 // The file origin is derived from an injected function for the same reason
 // PairIssuer takes one: nothing below the API layer should hard-code the label
@@ -56,6 +56,26 @@ func (s *Subjects) Add(names ...string) {
 			continue
 		}
 		s.origins[file] = safe
+	}
+}
+
+// Remove takes domains out of the managed set, with the mapping from each
+// one's file origin: an old address that stopped forwarding. Its stored
+// certificate stays where it is, addressed by the domain alone.
+func (s *Subjects) Remove(names ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, name := range names {
+		safe := certmagic.StorageKeys.Safe(name)
+		if safe == "" {
+			continue
+		}
+		delete(s.managed, safe)
+		for file, app := range s.origins {
+			if app == safe {
+				delete(s.origins, file)
+			}
+		}
 	}
 }
 

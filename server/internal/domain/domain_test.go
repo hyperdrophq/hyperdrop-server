@@ -485,3 +485,26 @@ func TestAFailedLeavingLeavesTheDomainUnchanged(t *testing.T) {
 		t.Fatalf("current %q, file %q, moves %v", m.Current(), data, r.moves)
 	}
 }
+
+// Certificate management reports a certificate it finds in storage before
+// Manage returns, which is while the commit holds the manager's lock.
+func TestACertificateEventDuringManageDoesNotBlockTheCommit(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	m.Manage = func(d string) error {
+		m.RecordCertEvent("cached_managed_cert", map[string]any{"sans": []string{d, "files." + d}})
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.Set(context.Background(), "share.example.com") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the commit never returned: the certificate event waited for the manager's lock")
+	}
+	if got := m.CertStatus()["files.share.example.com"].State; got != "issued" {
+		t.Fatalf("state = %q", got)
+	}
+}

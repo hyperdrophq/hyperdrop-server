@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 
@@ -15,7 +16,7 @@ func (h *handler) domainOut() map[string]any {
 	// Diagnostics, both omitted when empty: per-subject certificate
 	// lifecycle from CertMagic's events, and the NAT verdict of the boot
 	// probe. Admin-only by the route, so the CA's raw error text is fine.
-	if cs := h.dom.CertStatus(); len(cs) != 0 {
+	if cs := h.currentCertStatus(); len(cs) != 0 {
 		out["certStatus"] = cs
 	}
 	if v := h.dom.NAT(); v != "" {
@@ -33,6 +34,25 @@ func (h *handler) domainOut() map[string]any {
 	// What the router's 443 and 80 forwards reach, seen from outside.
 	if p, ok := h.dom.Ports(); ok {
 		out["ports"] = p
+	}
+	return out
+}
+
+// currentCertStatus is the certificate state of the names this server is
+// reached by now: the current domain, its file origin and the IP. An old
+// address's certificate is reported with the old address, so its failure
+// never reads as the current domain's.
+func (h *handler) currentCertStatus() map[string]domain.CertState {
+	all := h.dom.CertStatus()
+	if len(all) == 0 {
+		return nil
+	}
+	current := h.dom.Current()
+	out := map[string]domain.CertState{}
+	for subject, st := range all {
+		if subject == current || (current != "" && subject == ShareHost(current)) || net.ParseIP(subject) != nil {
+			out[subject] = st
+		}
 	}
 	return out
 }
