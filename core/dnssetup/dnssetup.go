@@ -106,6 +106,11 @@ type Target struct {
 	BehindRouter bool
 }
 
+// ErrRouterAddressUnknown refuses a domain on a server behind a router that
+// has not yet learned the router's public address.
+var ErrRouterAddressUnknown = errors.New("This server is behind a router and has not learned the router's public address yet. " +
+	"Try again in a few minutes; if this stays, update the server: " + AddressHelp + "#own-domain")
+
 // TargetOf answers the address a domain's records must carry for this
 // server, or the reason it cannot take a domain and what to do about it.
 func TargetOf(s Server) (Target, error) {
@@ -132,9 +137,7 @@ func TargetOf(s Server) (Target, error) {
 		ip = s.Observed
 	}
 	if ip == "" {
-		return Target{}, errors.New("This server is behind a router and has not learned the router's public address yet. " +
-			"Try again in a few minutes. If this stays, update the server, or look up your public IPv4 and run " +
-			"`hyperdrop domain set <domain> --ip <IPv4>`: " + AddressHelp + "#own-domain")
+		return Target{}, ErrRouterAddressUnknown
 	}
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || !addr.Is4() || addr.IsPrivate() || addr.IsLoopback() || addr.IsUnspecified() {
