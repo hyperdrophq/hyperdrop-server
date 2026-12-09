@@ -349,7 +349,9 @@ func (u *Updater) LastClaimError() string {
 // Tick decides whether to post, and posts: the update loop's step. A server
 // holding neither a free name nor a DDNS recipe is not watched, and its tick
 // sends nothing anywhere: no observation of its public IPv4 through the names
-// service and no lookup at a public resolver.
+// service and no lookup at a public resolver. An old free name is the one
+// exception: its heartbeat observes the address to keep the name's records
+// current, and checks nothing else.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -416,6 +418,14 @@ func (u *Updater) settleUnwatchedLocked() error {
 // functions rather than Tick calling itself.
 func (u *Updater) postLocked(ctx context.Context) error {
 	u.settleLocked()
+	err := u.slotPostLocked(ctx)
+	u.forwardPostLocked(ctx)
+	return err
+}
+
+// slotPostLocked is the tick of the current address: the free name in the
+// slot, a claim in progress, or the DDNS recipe.
+func (u *Updater) slotPostLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
 	if st.Cancelled {
 		return u.releaseLocked(ctx)
@@ -613,9 +623,12 @@ func (u *Updater) run(ctx context.Context, stop, done chan struct{}) {
 			if errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken) {
 				// Terminal: the name is not ours. Retrying every tick
 				// would achieve nothing, and GET /api/ddns carries the
-				// reason for the app to show.
-				log.Printf("ddns: %v; the updater is stopping", err)
-				return
+				// reason for the app to show. The loop goes on only for
+				// an old free name, whose heartbeat it also carries.
+				if !u.forwardsWatched() {
+					log.Printf("ddns: %v; the updater is stopping", err)
+					return
+				}
 			}
 			// A claim waiting for its account approval is a wait, not a
 			// failure; GET /api/ddns carries the approval link.

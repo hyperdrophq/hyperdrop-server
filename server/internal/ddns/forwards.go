@@ -224,3 +224,113 @@ func (u *Updater) endForwardLocked(domain, why string) {
 		u.ForwardEnded(domain)
 	}
 }
+
+// forwardsWatched reports whether the forwards file gives the update loop
+// work: an old free name to keep current, or a disconnect still owed.
+func (u *Updater) forwardsWatched() bool {
+	if u.Forwards == nil {
+		return false
+	}
+	if len(u.Forwards.Releasing()) != 0 {
+		return true
+	}
+	for _, e := range u.Forwards.Entries() {
+		if e.Free() {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardPostLocked is the tick of the old address, run after the current
+// address's with tickMu held. It works off the disconnects owed for free
+// names that stopped forwarding, then keeps each listed free name's records
+// current: a post when the observed address moved or the heartbeat is due,
+// compared against that entry's own last probe and last update.
+//
+// An old name's failures are its own. They back off through the entry's
+// retry time, never through the slot's failure streak, and nothing here
+// touches the connectivity status, which describes the current address.
+//
+// A token the names service no longer knows ends the old address for good:
+// the owner connected the name to another server or released it, the
+// registry holds another token or none, and no later post could change
+// that. The entry is unlisted, its certificate leaves management, and
+// nothing retries.
+func (u *Updater) forwardPostLocked(ctx context.Context) {
+	if u.Forwards == nil {
+		return
+	}
+	for _, r := range u.Forwards.Releasing() {
+		err := u.names.Release(ctx, r.Token)
+		if err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
+			continue
+		}
+		if err := u.Forwards.Released(r); err != nil {
+			log.Printf("forward: recording the disconnect of %s: %v", FQDN(r.Name), err)
+			continue
+		}
+		log.Printf("forward: disconnected %s from this server; it stays in its owner's account", FQDN(r.Name))
+	}
+	slot := u.store.Snapshot()
+	var addr string
+	var known, observed bool
+	for _, e := range u.Forwards.Entries() {
+		// A name the slot also holds is mid-return; the slot's tick posts
+		// for it with the same token.
+		if !e.Free() || e.Name == slot.Name {
+			continue
+		}
+		nowTime := u.Now()
+		now := nowTime.Unix()
+		if e.LastError != "" && e.RetryAt > now {
+			continue
+		}
+		if !observed {
+			addr, known = u.addr(ctx)
+			observed = true
+		}
+		moved := known && addr != e.LastProbe
+		due := now-e.LastUpdate >= int64(Heartbeat/time.Second)
+		if !moved && !due {
+			continue
+		}
+		res, err := u.names.Update(ctx, e.Token)
+		if err == nil {
+			err = checkUpdateIP(res.IP)
+		}
+		switch {
+		case errors.Is(err, ErrUnknownToken) || errors.Is(err, ErrReleased):
+			u.endForwardLocked(e.Domain, "its owner connected it to another server or released it")
+		case err != nil:
+			failures := e.Failures + 1
+			retry := nowTime.Add(backoffFor(failures)).Unix()
+			var serviceErr *ServiceError
+			if errors.As(err, &serviceErr) && serviceErr.RetryAfter > retry {
+				retry = serviceErr.RetryAfter
+			}
+			reason := err.Error()
+			if _, cerr := u.Forwards.Change(e.Domain, func(e *forward.Entry) {
+				e.State, e.Detail, e.CheckedAt = forward.StateFailing, reason, now
+				e.LastError, e.RetryAt, e.Failures = reason, retry, failures
+			}); cerr != nil {
+				log.Printf("forward: recording the failed update of %s: %v", e.Domain, cerr)
+			}
+			if failures == 1 {
+				log.Printf("forward: updating the old address %s failed: %v", e.Domain, err)
+			}
+		default:
+			probe := e.LastProbe
+			if known {
+				probe = addr
+			}
+			if _, cerr := u.Forwards.Change(e.Domain, func(e *forward.Entry) {
+				e.State, e.Detail, e.CheckedAt = forward.StateForwarding, "", now
+				e.LastUpdate, e.LastIP, e.LastProbe = now, res.IP, probe
+				e.LastError, e.RetryAt, e.Failures = "", 0, 0
+			}); cerr != nil {
+				log.Printf("forward: recording the update of %s: %v", e.Domain, cerr)
+			}
+		}
+	}
+}
