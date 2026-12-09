@@ -334,3 +334,38 @@ func (u *Updater) forwardPostLocked(ctx context.Context) {
 		}
 	}
 }
+
+// ErrNotForwarding is EndForward's answer for a domain that is not this
+// server's old address.
+var ErrNotForwarding = errors.New("this server does not forward that address")
+
+// EndForward stops forwarding from domain on an administrator's word. An
+// old own domain is unlisted and its certificate leaves management. An old
+// free name is first disconnected at the names service, which withdraws its
+// records and leaves the name in its owner's account; a service that cannot
+// be reached leaves the entry as it is, to be ended again, and a service
+// that already forgot the connection counts as disconnected.
+func (u *Updater) EndForward(ctx context.Context, domain string) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	if u.Forwards == nil || u.Domain == nil {
+		return ErrNotForwarding
+	}
+	e, ok := u.Forwards.Get(domain)
+	if !ok || !u.Forwards.Forwards(e.Domain, u.Domain()) {
+		return ErrNotForwarding
+	}
+	if e.Free() {
+		if err := u.names.Release(ctx, e.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
+			return err
+		}
+	}
+	if _, _, err := u.Forwards.Remove(e.Domain); err != nil {
+		return err
+	}
+	log.Printf("forward: %s stopped forwarding: an administrator ended it", e.Domain)
+	if u.ForwardEnded != nil {
+		u.ForwardEnded(e.Domain)
+	}
+	return nil
+}

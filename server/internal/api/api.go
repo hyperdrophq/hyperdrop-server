@@ -434,6 +434,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
+	mux.Handle("DELETE /api/domain/forwards/{domain}", h.admin(h.deleteForward))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
 	mux.Handle("GET /api/connectivity", h.admin(h.ddnsOnly(h.getConnectivity)))
 	mux.Handle("PUT /api/connectivity", h.admin(h.ddnsOnly(h.putConnectivity)))

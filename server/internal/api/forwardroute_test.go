@@ -32,6 +32,13 @@ type oldAddressRig struct {
 
 func newOldAddressRig(t *testing.T, b Backend) *oldAddressRig {
 	t.Helper()
+	return newOldAddressRigWith(t, b, "http://127.0.0.1:1", Deployment{})
+}
+
+// newOldAddressRigWith is newOldAddressRig over the names service at
+// namesURL and the deployment dep.
+func newOldAddressRigWith(t *testing.T, b Backend, namesURL string, dep Deployment) *oldAddressRig {
+	t.Helper()
 	dir := t.TempDir()
 	dom, err := domain.Load(filepath.Join(dir, "domain"), "203.0.113.7")
 	if err != nil {
@@ -45,12 +52,12 @@ func newOldAddressRig(t *testing.T, b Backend) *oldAddressRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upd := ddns.NewUpdater(store, &ddns.Client{BaseURL: "http://127.0.0.1:1"}, func(context.Context) (string, bool) { return "", false })
+	upd := ddns.NewUpdater(store, &ddns.Client{BaseURL: namesURL}, func(context.Context) (string, bool) { return "", false })
 	upd.Domain = dom.Current
 	upd.Forwards = fwd
 	dom.Leaving = upd.Leaving
 	dom.Moved = func(_, to string) { upd.Left(to) }
-	return &oldAddressRig{h: New(b, "2.0.0", dom, upd), dom: dom, upd: upd, fwd: fwd}
+	return &oldAddressRig{h: newHandler(b, "2.0.0", dom, upd, dep).routes(), dom: dom, upd: upd, fwd: fwd}
 }
 
 // move adopts each domain in turn, so the one before the last is the old

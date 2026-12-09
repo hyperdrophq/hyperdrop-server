@@ -112,6 +112,7 @@ func samplePath(pattern string) string {
 		"{hash}", "0f1e2d3c",
 		"{job}", "job-1",
 		"{provider}", "p1",
+		"{domain}", "old.example.com",
 	)
 	return r.Replace(pattern)
 }
