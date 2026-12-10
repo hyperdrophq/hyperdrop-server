@@ -44,9 +44,11 @@ const (
 	releasingKept = 8
 )
 
-// Entry is one old address. The fields after CheckedAt belong to a free
-// name: its label, the machine token that moves its records, and what the
-// last heartbeat did.
+// Entry is one old address. Name, Token and LastIP belong to a free name:
+// its label and the machine token that moves its records. Recipe belongs
+// to an own domain that kept the DDNS recipe it had when the server left
+// it. LastUpdate, LastProbe, LastError, RetryAt and Failures describe the
+// last heartbeat of a free name or the last run of an own domain's recipe.
 type Entry struct {
 	Domain    string `json:"domain"`
 	Kind      string `json:"kind"`
@@ -55,18 +57,25 @@ type Entry struct {
 	Detail    string `json:"detail,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 
-	Name       string `json:"name,omitempty"`
-	Token      string `json:"token,omitempty"`
-	LastUpdate int64  `json:"lastUpdate,omitempty"`
-	LastIP     string `json:"lastIP,omitempty"`
-	LastProbe  string `json:"lastProbe,omitempty"`
-	LastError  string `json:"lastError,omitempty"`
-	RetryAt    int64  `json:"retryAt,omitempty"`
-	Failures   int    `json:"failures,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Token string `json:"token,omitempty"`
+	// Recipe is the ddns package's recipe for an old own domain, provider
+	// credentials included, kept as it stores it: the file is mode 0600, like
+	// the free name's.
+	Recipe     json.RawMessage `json:"recipe,omitempty"`
+	LastUpdate int64           `json:"lastUpdate,omitempty"`
+	LastIP     string          `json:"lastIP,omitempty"`
+	LastProbe  string          `json:"lastProbe,omitempty"`
+	LastError  string          `json:"lastError,omitempty"`
+	RetryAt    int64           `json:"retryAt,omitempty"`
+	Failures   int             `json:"failures,omitempty"`
 }
 
 // Free reports whether e is a free name this server still holds a token for.
 func (e Entry) Free() bool { return e.Kind == KindFree && e.Name != "" && e.Token != "" }
+
+// Recipes reports whether e is an own domain that keeps a DDNS recipe.
+func (e Entry) Recipes() bool { return e.Kind == KindOwn && len(e.Recipe) != 0 }
 
 // Release is a free name's disconnect still owed to the names service: the
 // name stopped forwarding and its records are withdrawn once the service
@@ -235,7 +244,12 @@ func (s *Store) Put(e Entry) error {
 		return errors.New("forward: an entry needs a domain")
 	}
 	if e.Kind != KindFree {
-		e = Entry{Domain: e.Domain, Kind: KindOwn, Since: e.Since, State: e.State, Detail: e.Detail, CheckedAt: e.CheckedAt}
+		e = Entry{Domain: e.Domain, Kind: KindOwn, Since: e.Since, State: e.State, Detail: e.Detail, CheckedAt: e.CheckedAt,
+			Recipe: e.Recipe, LastUpdate: e.LastUpdate, LastProbe: e.LastProbe,
+			LastError: e.LastError, RetryAt: e.RetryAt, Failures: e.Failures}
+		if len(e.Recipe) == 0 {
+			e.Recipe, e.LastUpdate, e.LastProbe, e.LastError, e.RetryAt, e.Failures = nil, 0, "", "", 0, 0
+		}
 	}
 	if e.State == "" {
 		e.State = StateForwarding

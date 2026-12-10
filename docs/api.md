@@ -1770,7 +1770,10 @@ names only.
 - **An old domain of the owner's** forwards for as long as both of its `A` records point at the
   server. The server checks daily; when they do not, the entry is `waiting`, its certificate is
   no longer renewed, and it resumes by itself when the records return. A custom DDNS recipe
-  for a domain the server left does not keep running.
+  that kept the domain's records current keeps running for it: it publishes the address the
+  current domain points at whenever that moves, and every twelve hours. Stopping the forward,
+  or a newer move, ends it; moving back to the old domain makes it the server's recipe
+  again.
 - **On an old host**, a `GET` for a page or a file link is answered `307` with `Cache-Control:
   no-store` to the same path on the current domain (or its `files.` origin), and sets no
   cookie; any other method there is `404`. The API answers in place, so `GET /api/health` on

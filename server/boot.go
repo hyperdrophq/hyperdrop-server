@@ -1047,6 +1047,7 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 		managed.Remove(d)
 	}
 	updater.ForwardEnded = oldCerts.ended
+	updater.ForwardPublished = func(string) { oldCerts.kick() }
 	recordMove := dom.Moved
 	dom.Moved = func(from, to string) {
 		recordMove(from, to)

@@ -565,6 +565,10 @@ last refused a reported address or moved the records back from one. Custom DDNS 
 address the names service reports only where no other certificate answers, and after a refusal
 only where this server's own certificate does. Neither field is part of the connectivity status.
 
+**`<data>/forwards`** holds the address the server last left: an old free name's bearer token,
+or an old own domain's custom DDNS recipe with its DNS provider credentials, in plaintext (mode
+0600), with the same reach as the `ddns` file's. Stopping the forward deletes them from it.
+
 **`<data>/certmagic`** holds the TLS private keys.
 
 Treat the whole data directory, and every copy of it, as secret. The database alone is the least

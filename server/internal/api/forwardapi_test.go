@@ -104,6 +104,25 @@ func TestAnOldFreeNamesTokenIsNeverListed(t *testing.T) {
 	}
 }
 
+func TestAnOldOwnDomainsRecipeIsNeverListed(t *testing.T) {
+	r := newOldAddressRig(t, testBackend(t))
+	r.move(t, guardApp)
+	recipe := []byte(`{"mode":"custom","domain":"old.example.com","secrets":{"token":"provider-secret"},"requests":[{"method":"PUT","url":"https://dns.example.net/{{.token}}"}]}`)
+	if err := r.fwd.Put(forward.Entry{Domain: "old.example.com", Kind: forward.KindOwn, Recipe: recipe, LastProbe: "203.0.113.9"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, r.h, "GET", "/api/domain", testToken, "")
+	body := rec.Body.String()
+	if !strings.Contains(body, `"domain":"old.example.com"`) || !strings.Contains(body, `"kind":"own"`) {
+		t.Fatalf("document = %s", body)
+	}
+	for _, leak := range []string{"provider-secret", "recipe", "dns.example.net", "203.0.113.9"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("the document carries the kept recipe (%s): %s", leak, body)
+		}
+	}
+}
+
 func TestEndingAForwardIsAnAdminsCall(t *testing.T) {
 	b := testBackend(t)
 	r := newOldAddressRig(t, b)

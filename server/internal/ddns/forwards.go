@@ -28,21 +28,25 @@ func freeEntry(st State, since int64) forward.Entry {
 // Leaving is the domain manager's Leaving hook: it lists from as the newest
 // old address before the domain file names to. A free name this server holds
 // is listed with its token, taken from the slot or from the entry that
-// parked it; any other domain is listed as an own domain. It runs under the
-// manager's lock and takes none of the updater's.
+// parked it; any other domain is listed as an own domain, with the custom
+// DDNS recipe the slot runs for it, or the one its entry still holds after a
+// move back the slot has not taken yet. It runs under the manager's lock and
+// takes none of the updater's.
 func (u *Updater) Leaving(from, _ string) error {
 	if u.Forwards == nil {
 		return nil
 	}
 	now := u.Now().Unix()
-	e, parked := u.Forwards.Get(from)
+	e, listed := u.Forwards.Get(from)
 	switch st := u.store.Snapshot(); {
-	case parked && e.Free():
+	case listed && e.Free():
 		e.Since, e.State, e.Detail = now, forward.StateForwarding, ""
 	case held(st) && FQDN(st.Name) == from:
 		e = freeEntry(st, now)
+	case listed && e.Recipes() && slotRecipe(st, from) == nil:
+		e.Since, e.State, e.Detail = now, forward.StateForwarding, ""
 	default:
-		e = forward.Entry{Domain: from, Kind: forward.KindOwn, Since: now}
+		e = ownEntry(st, from, now)
 	}
 	return u.Forwards.Put(e)
 }
@@ -56,7 +60,8 @@ func (u *Updater) Left(current string) { u.settleList(current) }
 // settleList makes the forwards file agree with current being the domain:
 //
 //   - current's own entry is unlisted, unless it parks a free name whose
-//     token the slot does not hold yet;
+//     token the slot does not hold yet, or keeps a DDNS recipe an empty slot
+//     has not taken back yet;
 //   - one old address stays, the newest. An older own domain leaves
 //     certificate management through ForwardEnded; an older free name also
 //     joins the releasing queue, which the update loop works off.
@@ -69,7 +74,7 @@ func (u *Updater) settleList(current string) {
 	}
 	if e, ok := u.Forwards.Get(current); ok && current != "" {
 		st := u.store.Snapshot()
-		if !e.Free() || (st.Name == e.Name && st.Token != "") {
+		if !keepsRecipe(e, st) && (!e.Free() || (st.Name == e.Name && st.Token != "")) {
 			if _, _, err := u.Forwards.Remove(current); err != nil {
 				log.Printf("forward: unlisting the current domain %s: %v", current, err)
 			}
@@ -105,6 +110,8 @@ func (u *Updater) Settle() {
 //     listed with its token and the slot is emptied, with nothing released;
 //   - an empty slot beside the parked current free name takes the name back:
 //     the replacement it was set aside for was given up;
+//   - a DDNS recipe moves between the slot and the list
+//     (settleRecipesLocked);
 //   - the list is settled for the current domain (settleList).
 //
 // A server with no domain settles nothing.
@@ -141,6 +148,7 @@ func (u *Updater) settleLocked() {
 			}
 		}
 	}
+	u.settleRecipesLocked(current)
 	u.settleList(current)
 }
 
@@ -227,7 +235,8 @@ func (u *Updater) endForwardLocked(domain, why string) {
 }
 
 // forwardsWatched reports whether the forwards file gives the update loop
-// work: an old free name to keep current, or a disconnect still owed.
+// work: an old free name or an old own domain's recipe to keep current, or
+// a disconnect still owed.
 func (u *Updater) forwardsWatched() bool {
 	if u.Forwards == nil {
 		return false
@@ -236,7 +245,7 @@ func (u *Updater) forwardsWatched() bool {
 		return true
 	}
 	for _, e := range u.Forwards.Entries() {
-		if e.Free() {
+		if e.Free() || e.Recipes() {
 			return true
 		}
 	}
@@ -247,7 +256,8 @@ func (u *Updater) forwardsWatched() bool {
 // address's with tickMu held. It works off the disconnects owed for free
 // names that stopped forwarding, then keeps each listed free name's records
 // current: a post when the observed address moved or the heartbeat is due,
-// compared against that entry's own last probe and last update.
+// compared against that entry's own last probe and last update. An old own
+// domain that kept its DDNS recipe runs it (oldRecipePostLocked).
 //
 // An old name's failures are its own. They back off through the entry's
 // retry time, never through the slot's failure streak, and nothing here
@@ -274,9 +284,24 @@ func (u *Updater) forwardPostLocked(ctx context.Context) {
 		log.Printf("forward: disconnected %s from this server; it stays in its owner's account", FQDN(r.Name))
 	}
 	slot := u.store.Snapshot()
+	current := ""
+	if u.Domain != nil {
+		current = u.Domain()
+	}
 	var addr string
 	var known, observed bool
+	observe := func() (string, bool) {
+		if !observed {
+			addr, known = u.addr(ctx)
+			observed = true
+		}
+		return addr, known
+	}
 	for _, e := range u.Forwards.Entries() {
+		if e.Recipes() && e.Domain != current {
+			u.oldRecipePostLocked(ctx, e, observe)
+			continue
+		}
 		// A name the slot also holds is mid-return; the slot's tick posts
 		// for it with the same token.
 		if !e.Free() || e.Name == slot.Name {
@@ -287,10 +312,7 @@ func (u *Updater) forwardPostLocked(ctx context.Context) {
 		if e.LastError != "" && e.RetryAt > now {
 			continue
 		}
-		if !observed {
-			addr, known = u.addr(ctx)
-			observed = true
-		}
+		observe()
 		moved := known && addr != e.LastProbe
 		due := now-e.LastUpdate >= int64(Heartbeat/time.Second)
 		if !moved && !due {

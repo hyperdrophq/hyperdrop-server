@@ -63,9 +63,14 @@ type Updater struct {
 	// certificate leaves management. It can run under the domain manager's
 	// lock and must not call back into the manager or the updater.
 	ForwardEnded func(domain string)
-	store        *Store
-	names        *Client
-	addr         func(context.Context) (string, bool)
+	// ForwardPublished is told when an old own domain's recipe moved its
+	// records to a new address, so its certificate and state are looked at
+	// again. It runs with the update loop's lock held and must not call
+	// into the updater.
+	ForwardPublished func(domain string)
+	store            *Store
+	names            *Client
+	addr             func(context.Context) (string, bool)
 
 	// Now, Interval and PendingInterval are seams for tests; production
 	// leaves them alone.

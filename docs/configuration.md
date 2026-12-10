@@ -103,6 +103,7 @@ database alone opens no sealed value (see [`docs/security.md`](security.md#what-
 | `shares/<id>/poster.jpg`, `poster.slug`, `thumbs/<slug>.jpg` | A share's preview frame and gallery tiles: decoration, never file entries. |
 | `domain` | The domain the server serves, as set at boot or changed through the API. |
 | `ddns` | The free name's state and its bearer token, and a custom DDNS recipe with its provider credentials (mode 0600). |
+| `forwards` | The address the server last left and still forwards: an old free name with its bearer token, or an old own domain with the custom DDNS recipe and provider credentials it kept (mode 0600). |
 | `certmagic/` | Certificates, keys and ACME account data. |
 | `logs/server.log` | The server's own log, rotated at 10 MB with ten files kept. Read with `hyperdrop-server logs` or `GET /api/admin/log`. |
 | `backups/hyperdrop-<UTC time>.db` | A copy of the database (`VACUUM INTO`, which holds only the database's current content, checked with `quick_check` before it replaces anything) taken once a day by the housekeeping pass and before an update over the API; the newest three are kept. A database that fails its integrity check at boot is moved aside and the newest backup that passes is restored. |
