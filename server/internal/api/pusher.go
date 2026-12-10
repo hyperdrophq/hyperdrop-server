@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -306,30 +307,34 @@ func (p *pusher) passOwners(ctx context.Context, owners map[string]struct{}) {
 }
 
 // run evaluates the accounts with a registered device that only names, or
-// every one when only is nil. Only a pass over every account ends an
-// absence (resume), since only it has seen every owner.
+// every one when only is nil. Only a pass over every account reads every
+// account's devices, prunes the memory of the accounts left with none and
+// ends an absence (resume), since only it has seen every owner.
 func (p *pusher) run(ctx context.Context, only map[string]struct{}) {
-	users, err := p.db.PushUsers()
+	var users []string
+	var err error
+	if only == nil {
+		users, err = p.db.PushUsers()
+	} else {
+		users, err = p.db.PushUsersAmong(slices.Collect(maps.Keys(only)))
+	}
 	if err != nil {
 		log.Printf("push: %v", err)
 		return
 	}
-	if gone(p.users, users) {
-		if err := p.db.PrunePushState(); err != nil {
-			log.Printf("push: prune: %v", err)
+	if only == nil {
+		if gone(p.users, users) {
+			if err := p.db.PrunePushState(); err != nil {
+				log.Printf("push: prune: %v", err)
+			}
 		}
+		p.users = users
 	}
-	p.users = users
 	complete := only == nil
 	waiting := map[string]bool{}
 	for _, u := range users {
 		if ctx.Err() != nil {
 			return
-		}
-		if only != nil {
-			if _, ok := only[u]; !ok {
-				continue
-			}
 		}
 		waits, done := p.inboxPass(ctx, u)
 		waiting[u] = waits

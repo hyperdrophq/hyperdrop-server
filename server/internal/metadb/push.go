@@ -160,6 +160,22 @@ func (db *DB) PushUsers() (out []string, err error) {
 	return out, err
 }
 
+// PushUsersAmong is PushUsers of the accounts names alone, read through
+// each account's own tokens.
+func (db *DB) PushUsersAmong(names []string) (out []string, err error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	now := time.Now()
+	err = db.read(func(tx *sql.Tx) error {
+		out, err = queryStrings(tx, `SELECT DISTINCT username FROM tokens
+			WHERE username IN (SELECT value FROM json_each(?)) AND `+pushable+` ORDER BY username`,
+			idSet(names), toNS(now), toNS(now))
+		return err
+	})
+	return out, err
+}
+
 // DropPushHandle forgets a handle the relay answered gone for, on whichever
 // token holds it.
 func (db *DB) DropPushHandle(handle string) error {
