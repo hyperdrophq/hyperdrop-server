@@ -45,8 +45,11 @@ import (
 // shareNoticeMaxAge is dropped unsent.
 
 const (
-	// shareNoticesPerPass bounds one pass.
+	// shareNoticesPerPass is how many notices one pass sends, within the
+	// relay's rate of a burst and then one a second.
 	shareNoticesPerPass = 50
+	// shareAddedReads bounds the batches one pass reads.
+	shareAddedReads = 20
 	// shareNoticeMaxAge is how long a notice may wait for its push.
 	shareNoticeMaxAge = 24 * time.Hour
 	// shareAddedThread groups the shareAdded notifications on a phone.
@@ -74,46 +77,71 @@ func (p *pusher) startShareAdded() {
 	}
 }
 
-// shareAddedPass sends, or drops, up to shareNoticesPerPass owed notices,
-// oldest first.
+// shareAddedPass sends up to shareNoticesPerPass owed notices, in the order
+// OwedNotices answers, and drops the ones it must not send or that reach no
+// device, which take no place among them (the relay's rate is what the
+// places keep to). It reads at most shareAddedReads batches.
 func (p *pusher) shareAddedPass(ctx context.Context) {
-	owed, err := p.db.OwedNotices(shareNoticesPerPass)
-	if err != nil {
-		p.logEvery("share-notices", "push: owed share notices: %v", err)
-		return
-	}
-	if len(owed) < shareNoticesPerPass {
-		p.forgetAnsweredBut(owed)
-	}
-	now := p.now()
-	for _, n := range owed {
-		if ctx.Err() != nil {
+	sent := 0
+	seen := map[string]bool{}
+	for range shareAddedReads {
+		owed, err := p.db.OwedNotices(shareNoticesPerPass)
+		if err != nil {
+			p.logEvery("share-notices", "push: owed share notices: %v", err)
 			return
 		}
-		key := noticeKey(n)
-		msg, send, err := p.shareAddedMessage(n, now)
-		if err != nil {
-			p.logEvery("share-notice-"+n.Username, "push: share notice for %s: %v", n.Username, err)
-			continue
+		if len(owed) < shareNoticesPerPass && len(seen) == 0 {
+			p.forgetAnsweredBut(owed)
 		}
-		if send {
-			answered, finished := p.deliverTo(ctx, n.Username, p.noticeAnswered[key], pushKindShareAdded,
-				p.shareAddedCollapse(n), msg)
-			if len(answered) > 0 {
-				if p.noticeAnswered == nil {
-					p.noticeAnswered = map[string][]string{}
-				}
-				p.noticeAnswered[key] = append(p.noticeAnswered[key], answered...)
+		fresh := 0
+		for _, n := range owed {
+			if !seen[noticeKey(n)] {
+				fresh++
 			}
-			if !finished {
+		}
+		if fresh == 0 {
+			return
+		}
+		now := p.now()
+		for _, n := range owed {
+			if ctx.Err() != nil || sent == shareNoticesPerPass {
+				return
+			}
+			key := noticeKey(n)
+			if seen[key] {
 				continue
 			}
+			seen[key] = true
+			msg, send, err := p.shareAddedMessage(n, now)
+			if err != nil {
+				p.logEvery("share-notice-"+n.Username, "push: share notice for %s: %v", n.Username, err)
+				continue
+			}
+			if send {
+				answered, finished, sends := p.deliverEach(ctx, n.Username, p.noticeAnswered[key], pushKindShareAdded,
+					p.shareAddedCollapse(n), msg, nil)
+				if sends > 0 {
+					sent++
+				}
+				if len(answered) > 0 {
+					if p.noticeAnswered == nil {
+						p.noticeAnswered = map[string][]string{}
+					}
+					p.noticeAnswered[key] = append(p.noticeAnswered[key], answered...)
+				}
+				if !finished {
+					continue
+				}
+			}
+			if err := p.dropNotice(n.ShareID, n.Username, n.Kind); err != nil {
+				p.logEvery("share-notice-drop", "push: drop a share notice for %s: %v", n.Username, err)
+				continue
+			}
+			delete(p.noticeAnswered, key)
 		}
-		if err := p.dropNotice(n.ShareID, n.Username, n.Kind); err != nil {
-			p.logEvery("share-notice-drop", "push: drop a share notice for %s: %v", n.Username, err)
-			continue
+		if len(owed) < shareNoticesPerPass || sent == shareNoticesPerPass {
+			return
 		}
-		delete(p.noticeAnswered, key)
 	}
 }
 

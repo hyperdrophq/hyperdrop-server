@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -442,4 +443,27 @@ func seedTokenFor(t *testing.T, db *metadb.DB, name string) string {
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// A notice that reaches no device, here to people with no phone, takes no
+// place among a pass's sends: a pass behind more of them than it sends still
+// reaches the one with a phone.
+func TestNoticesReachingNoDeviceTakeNoPlaceInAPass(t *testing.T) {
+	r := newShareRig(t)
+	for i := range shareNoticesPerPass + 10 {
+		name := "nophone" + strconv.Itoa(i)
+		seedUser(t, r.hd.db, name)
+		if err := r.hd.db.AddGroupMember(r.design, name, metadb.DefaultAdminName, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		r.grant("alice", true, grantTo(name, metadb.Rights{}))
+	}
+	r.grant("alice", true, grantTo("bob", metadb.Rights{}))
+	sent := r.byTag(r.passShared())
+	if len(sent["entry-bob"]) != 1 {
+		t.Fatalf("bob got %d messages from the pass, want 1 (sent %v)", len(sent["entry-bob"]), sent)
+	}
+	if n := r.owed(); n != 0 {
+		t.Fatalf("%d notices still owed, want none", n)
+	}
 }

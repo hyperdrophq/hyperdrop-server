@@ -616,8 +616,9 @@ func TestGrantCountCountsEveryRow(t *testing.T) {
 }
 
 // The pusher asks for the owed notices on every pass: the read takes the
-// oldest from the share_notices_at index, in its order, and neither reads
-// every notice nor sorts.
+// oldest notice of each act, then the oldest of the rest, from the
+// share_notices_at index, in its order, and neither reads every notice nor
+// sorts.
 func TestOwedNoticesReadsTheOldestFromTheirIndex(t *testing.T) {
 	db, s := sharingServer(t)
 	rows, err := db.r.Query(`EXPLAIN QUERY PLAN `+owedNotices, 200)
@@ -639,13 +640,33 @@ func TestOwedNoticesReadsTheOldestFromTheirIndex(t *testing.T) {
 	if want := []string{"SCAN n USING INDEX share_notices_at", "SEARCH s USING PRIMARY KEY (id=?)"}; !slices.Equal(plan, want) {
 		t.Fatalf("the plan of OwedNotices = %q, want %q", plan, want)
 	}
-	// Oldest first, then by account and kind, at most the limit.
+	rows, err = db.r.Query(`EXPLAIN QUERY PLAN `+owedNoticeAfter, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan = nil
+	if err := eachRow(rows, func() error {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			return err
+		}
+		plan = append(plan, detail)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"SEARCH n USING INDEX share_notices_at ((at,share_id)>(?,?))", "SEARCH s USING PRIMARY KEY (id=?)"}; !slices.Equal(plan, want) {
+		t.Fatalf("the plan of the next act's notice = %q, want %q", plan, want)
+	}
+	// The oldest notice of each act (a time and a share), oldest act first,
+	// then the rest oldest first, then by account and kind, at most the limit.
 	other := mustShare(t, db, CreateOptions{Name: "second", Owner: "alice"})
 	execRaw(t, db, `INSERT INTO share_notices(share_id, username, kind, actor, slack, at) VALUES
 		(?1, 'carol', 'added', 'alice', 0, 30), (?1, 'bob', 'added', 'alice', 1, 30), (?2, 'bob', 'owner', 'root', 0, 20),
 		(?2, 'bob', 'added', 'alice', 0, 20), (?1, 'bob', 'owner', 'alice', 0, 10)`, s.ID, other.ID)
 	line := func(n Notice) string { return fmt.Sprintf("%d %s %s %s", toNS(n.At), n.ShareName, n.Username, n.Kind) }
-	want := []string{"10 report bob owner", "20 second bob added", "20 second bob owner", "30 report bob added", "30 report carol added"}
+	want := []string{"10 report bob owner", "20 second bob added", "30 report bob added", "20 second bob owner", "30 report carol added"}
 	for _, limit := range []int{0, 3} {
 		got, err := db.OwedNotices(limit)
 		if err != nil {
@@ -662,5 +683,27 @@ func TestOwedNoticesReadsTheOldestFromTheirIndex(t *testing.T) {
 		if !slices.Equal(lines, w) {
 			t.Fatalf("OwedNotices(%d) = %q, want %q", limit, lines, w)
 		}
+	}
+}
+
+// A grant to a large group owes a notice to each member under one act; a
+// later act's notice is among the first the pusher takes, not behind them.
+func TestALargeActsNoticesDoNotHoldBackAnotherAct(t *testing.T) {
+	db, s := sharingServer(t)
+	other := mustShare(t, db, CreateOptions{Name: "second", Owner: "alice"})
+	execRaw(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 300)
+		INSERT INTO users(username, password_hash, role, created_at) SELECT 'm' || i, 'x', 'user', 1 FROM n`)
+	execRaw(t, db, `INSERT INTO share_notices(share_id, username, kind, actor, slack, at)
+		SELECT ?, username, 'added', 'alice', 0, 10 FROM users WHERE username LIKE 'm%'`, s.ID)
+	execRaw(t, db, `INSERT INTO share_notices(share_id, username, kind, actor, slack, at) VALUES(?, 'bob', 'added', 'alice', 0, 20)`, other.ID)
+	got, err := db.OwedNotices(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 50 {
+		t.Fatalf("%d notices, want 50", len(got))
+	}
+	if got[1].ShareID != other.ID || got[1].Username != "bob" {
+		t.Fatalf("the second notice = %+v, want bob's of the later act", got[1])
 	}
 }
