@@ -112,6 +112,8 @@ type liveShare struct {
 	// parked counts polls currently held on this share. While one is parked
 	// the share is online whatever lastSeen says.
 	parked int
+	// held counts the polls holding a held-wait slot (HoldPoll).
+	held int
 	// jobs holds the offers visitors have minted and the sharer has not
 	// claimed yet.
 	jobs *jobSet

@@ -24,6 +24,12 @@ import (
 // way the mount is not, and 180 requests/hour per share is nothing.
 const liveSharePark = 20 * time.Second
 
+// liveShareHeldPolls is how many of a share's parked polls are held waits
+// (holdWatch): one poll a sharer keeps open, and the one it opens after a
+// sleep while the old connection lingers. A poll past them, or one the
+// server's watch slots cannot take, waits as a running request.
+const liveShareHeldPolls = 2
+
 // liveShareFailBodyLimit bounds the /error body: a JSON object holding one short
 // code string ("network-lost", "file-vanished", ...), never anything bigger.
 // Every JSON handler in this package caps its body one way or another.
@@ -196,14 +202,22 @@ func (h *handler) liveSharePark() time.Duration {
 
 // liveSharePollJobs is the sharer's long-poll for work: it parks until a visitor's
 // request has minted a job or the park elapses, then hands back every
-// unclaimed offer at once.
+// unclaimed offer at once. While parked it is a held wait, out of its
+// address's running requests, within liveShareHeldPolls a share.
 func (h *handler) liveSharePollJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !shareid.ValidID(id) {
 		http.NotFound(w, r)
 		return
 	}
-	offers, err := h.liveShareReg.Poll(r.Context(), id, reqUser(r).Username, h.liveSharePark())
+	owner := reqUser(r).Username
+	if give, ok := h.liveShareReg.HoldPoll(id, owner, liveShareHeldPolls); ok {
+		defer give()
+		if release, ok := holdWatch(r, &h.watch.unguarded); ok {
+			defer release()
+		}
+	}
+	offers, err := h.liveShareReg.Poll(r.Context(), id, owner, h.liveSharePark())
 	if errors.Is(err, liveshare.ErrNoShare) {
 		http.NotFound(w, r)
 		return

@@ -481,6 +481,27 @@ func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Du
 	}
 }
 
+// HoldPoll takes one of the share's held-poll places for its owner's poll, up
+// to max, and answers how to give it back; false when the share is not the
+// owner's or its places are taken.
+func (g *Registry) HoldPoll(shareID, owner string, max int) (release func(), ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s, found := g.shares[shareID]
+	if !found || s.rec.Owner != owner || s.held >= max {
+		return nil, false
+	}
+	s.held++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			s.held--
+			g.mu.Unlock()
+		})
+	}, true
+}
+
 type Claimed struct{ pw *io.PipeWriter }
 
 func (c *Claimed) Write(p []byte) (int, error)    { return c.pw.Write(p) }
