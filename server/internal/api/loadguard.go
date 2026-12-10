@@ -113,10 +113,13 @@ type LoadGuard struct {
 	running int
 	// watching is how many watches are held (holdWatch), and watchFloor the fewest
 	// the server holds whatever memory says.
-	watching        int
-	watchFloor      int
-	maxRunning      int // 0: no limit
-	inFlight        map[string]int
+	watching   int
+	watchFloor int
+	maxRunning int // 0: no limit
+	inFlight   map[string]int
+	// waitFlight counts per address the requests to a route that waits
+	// (waitRoute) until they hold, under an allowance of their own.
+	waitFlight      map[string]int
 	servers         []*http.Server
 	openConns       int
 	maxConns        int // 0: no limit
@@ -222,7 +225,7 @@ func (w *guardedWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // NewLoadGuard is a guard that reads memory with read.
 func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 	g := &LoadGuard{read: read, perAddress: guardPerAddress, alwaysServes: guardAlwaysServes, now: time.Now, giveBack: debug.FreeOSMemory,
-		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
+		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{}, waitFlight: map[string]int{},
 		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{},
 		silent: list.New(), silentAt: map[net.Conn]*list.Element{}, writes: map[net.Conn]*guardConn{},
 		streams: map[*guardStream]struct{}{}, watchFloor: watchMaxTotal}
@@ -544,13 +547,14 @@ func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		addr := addrKey(clientIP(r))
-		if !g.enter(addr) {
+		wait := waitRoute(r)
+		if !g.enter(addr, wait) {
 			writeBusy(w, r)
 			return
 		}
-		defer g.leave(addr)
+		defer g.leave(addr, wait)
 		gc, _ := r.Context().Value(guardConnKey{}).(*guardConn)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), guardTicketKey{}, &guardTicket{g: g, addr: addr, gc: gc})))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), guardTicketKey{}, &guardTicket{g: g, addr: addr, gc: gc, wait: wait})))
 	})
 }
 
@@ -588,7 +592,28 @@ func guardExempt(path string) bool {
 	return path == "/api/health" || strings.HasPrefix(path, "/.well-known/acme-challenge/")
 }
 
-func (g *LoadGuard) enter(addr string) bool {
+// waitRoute reports a request to a route that holds a wait (holdWatch): a share
+// watch or a sharer's poll for live-share work. Until it holds, it is counted
+// against its address under an allowance of its own (waitFlight), so a burst
+// of an office's apps coming back at once never takes the places its uploads
+// and pages run in. It still counts among the server's running requests.
+func waitRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	p := r.URL.Path
+	return p == "/api/shares/watch" || strings.HasPrefix(p, "/api/live-share/") && strings.HasSuffix(p, "/jobs")
+}
+
+// flight is the per-address count a request enters under.
+func (g *LoadGuard) flight(wait bool) map[string]int {
+	if wait {
+		return g.waitFlight
+	}
+	return g.inFlight
+}
+
+func (g *LoadGuard) enter(addr string, wait bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.shedding.Load() && g.running >= g.alwaysServes {
@@ -597,20 +622,22 @@ func (g *LoadGuard) enter(addr string) bool {
 	if g.maxRunning > 0 && g.running >= g.maxRunning {
 		return false
 	}
-	if g.inFlight[addr] >= g.perAddress {
+	f := g.flight(wait)
+	if f[addr] >= g.perAddress {
 		return false
 	}
 	g.running++
-	g.inFlight[addr]++
+	f[addr]++
 	return true
 }
 
-func (g *LoadGuard) leave(addr string) {
+func (g *LoadGuard) leave(addr string, wait bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.running--
-	if g.inFlight[addr]--; g.inFlight[addr] == 0 {
-		delete(g.inFlight, addr)
+	f := g.flight(wait)
+	if f[addr]--; f[addr] == 0 {
+		delete(f, addr)
 	}
 }
 
@@ -681,6 +708,9 @@ type guardTicket struct {
 	g    *LoadGuard
 	addr string
 	gc   *guardConn
+	// wait marks a request that entered under its address's allowance for
+	// routes that wait (waitRoute).
+	wait bool
 }
 
 type guardTicketKey struct{}
@@ -728,8 +758,9 @@ func (g *LoadGuard) holdWatch(t *guardTicket) bool {
 	}
 	g.watching++
 	g.running--
-	if g.inFlight[t.addr]--; g.inFlight[t.addr] <= 0 {
-		delete(g.inFlight, t.addr)
+	f := g.flight(t.wait)
+	if f[t.addr]--; f[t.addr] <= 0 {
+		delete(f, t.addr)
 	}
 	if t.gc != nil {
 		if t.gc.watches++; t.gc.watches == 1 {
@@ -746,7 +777,7 @@ func (g *LoadGuard) endWatch(t *guardTicket) {
 	defer g.mu.Unlock()
 	g.watching--
 	g.running++
-	g.inFlight[t.addr]++
+	g.flight(t.wait)[t.addr]++
 	if t.gc != nil {
 		if t.gc.watches--; t.gc.watches == 0 {
 			if addr, seen := g.connAddr[t.gc.conn]; seen {

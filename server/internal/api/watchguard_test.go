@@ -156,3 +156,48 @@ func TestAWatchEndedPutsItsConnectionBackInItsAddressCount(t *testing.T) {
 		t.Fatalf("addresses left: %v", g.addrConns)
 	}
 }
+
+// A request to a route that waits (a share watch, a sharer's poll) enters
+// under an allowance of its own for its address until it holds: a burst of an
+// office's apps coming back at once never takes the places its uploads and
+// pages run in, and theirs never refuse its watches.
+func TestAWaitRouteEntersUnderItsOwnAddressAllowance(t *testing.T) {
+	g, _ := testGuard(2)
+	block := make(chan struct{})
+	entered := make(chan struct{}, 8)
+	next := g.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		entered <- struct{}{}
+		<-block
+	}))
+	var wg sync.WaitGroup
+	start := func(path string) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.RemoteAddr = "203.0.113.5:1"
+			next.ServeHTTP(httptest.NewRecorder(), r)
+		}()
+		<-entered
+	}
+	// Two watches arriving, not yet held, fill the wait routes' allowance.
+	start("/api/shares/watch")
+	start("/api/live-share/abc/jobs")
+	if rec, _ := guardGet(g, "/api/shares/watch", "203.0.113.5:2"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a third arriving watch = %d, want 503", rec.Code)
+	}
+	// The address's other requests keep their own places.
+	if _, served := guardGet(g, "/share/x", "203.0.113.5:3"); !served {
+		t.Fatal("a page was refused while watches were arriving")
+	}
+	start("/share/a")
+	start("/share/b")
+	if _, served := guardGet(g, "/share/x", "203.0.113.5:4"); served {
+		t.Fatal("a third page ran past an allowance of 2")
+	}
+	close(block)
+	wg.Wait()
+	if g.running != 0 || len(g.inFlight) != 0 || len(g.waitFlight) != 0 {
+		t.Fatalf("running %d, in flight %v, waits in flight %v at the end", g.running, g.inFlight, g.waitFlight)
+	}
+}
