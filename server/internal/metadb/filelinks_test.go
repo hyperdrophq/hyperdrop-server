@@ -320,3 +320,31 @@ func TestPruneOrphanFileLinksKeepsHiddenLinkedEntries(t *testing.T) {
 		t.Fatalf("the deleted file's key: %v", err)
 	}
 }
+
+// The sweep tests the keys in batches: orphans beyond the first batch go,
+// and a key whose file still stands is kept wherever it falls.
+func TestPruneOrphanFileLinksWalksEveryBatch(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "kept.txt", Size: 1, Mime: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := db.File(sh.ID, "kept.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := db.MintFileKeys(sh.ID, []string{f.Slug}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphans := 2*fileLinkPruneBatch + 7
+	execRaw(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO file_links(file_key, share_id, slug, created_at) SELECT printf('k%08d', i), ?, printf('gone%08d', i), 1 FROM n`, orphans, sh.ID)
+	if n, err := db.PruneOrphanFileLinks(); err != nil || n != orphans {
+		t.Fatalf("prune = %d, %v; want %d", n, err, orphans)
+	}
+	if _, slug, err := db.ResolveFileKey(keys[f.Slug]); err != nil || slug != f.Slug {
+		t.Fatalf("the standing file's key: %s, %v", slug, err)
+	}
+}

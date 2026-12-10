@@ -57,6 +57,7 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX tokens_user ON tokens(username, created_at, id);  -- an account's tokens in order, read on every authenticated request; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX tokens_via ON tokens(via_token);  -- the foreign key's own lookup: deleting a token clears via_token on the tokens it approved; ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX tokens_client ON tokens(client_version, username);  -- the distinct client versions and the accounts on one, for the accounts list's counts (userspage.go); ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE recovery_codes (                    -- each unused code keyed with the volume secret (twofactor.go)
@@ -112,6 +113,9 @@ CREATE INDEX shares_created       ON shares(inbox, created_at DESC, id DESC);
 -- the empty-share sweep runs every tick and matches almost nothing; the
 -- partial index holds only the shares that are still waiting for a byte.
 CREATE INDEX shares_empty         ON shares(created_at) WHERE committed = 0 AND inbox = 0;
+-- the file limit on rows awaiting upload sums an owner's shares that hold
+-- some, which this partial index holds alone; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX shares_pending       ON shares(owner) WHERE files > committed;
 
 CREATE TABLE owner_stats (                       -- kept by triggers; usage and page totals in O(1)
   owner     TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE,

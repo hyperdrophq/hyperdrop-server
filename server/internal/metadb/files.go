@@ -362,7 +362,7 @@ func checkFileLimit(tx *sql.Tx, owner string, quota int64, adding int) error {
 // file limit of its quota: a declared row costs no byte, so the byte quota
 // alone would let an account leave the volume rows without number. Rows
 // awaiting upload are a share's files less its committed ones, read over the
-// owner's shares; tx is the writing transaction, so two declarations cannot
+// owner's shares that hold some (the shares_pending index); tx is the writing transaction, so two declarations cannot
 // each find the last places free.
 func checkPendingLimit(tx *sql.Tx, owner string, adding int) error {
 	if adding <= 0 {
@@ -377,7 +377,7 @@ func checkPendingLimit(tx *sql.Tx, owner string, adding int) error {
 		return nil
 	}
 	var pending int64
-	if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ?`, owner).Scan(&pending); err != nil {
+	if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ? AND files > committed`, owner).Scan(&pending); err != nil {
 		return err
 	}
 	if pending+int64(adding) > limit {
@@ -406,7 +406,7 @@ func (p *pendingRoom) take(tx *sql.Tx) error {
 			return err
 		}
 		if p.limit = FileLimit(quota); p.limit > 0 {
-			if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ?`, p.owner).Scan(&p.pending); err != nil {
+			if err := tx.QueryRow(`SELECT coalesce(sum(files - committed), 0) FROM shares WHERE owner = ? AND files > committed`, p.owner).Scan(&p.pending); err != nil {
 				return err
 			}
 		}
