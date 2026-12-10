@@ -71,6 +71,10 @@ type DB struct {
 	strikes int
 	list    *boundFile
 	closing bool
+	// scimMaxUsers and scimMaxGroups are the most SCIM users and groups one
+	// login keeps (SCIMMaxUsers, SCIMMaxGroups); a test lowers them on its
+	// own database.
+	scimMaxUsers, scimMaxGroups int
 }
 
 // OpenStats is what an open measured: the size of the database file before
@@ -265,7 +269,8 @@ func openHandles(dataDir string, totpKey *volsecret.Key, recoveryKey []byte, log
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, loginKey: loginKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir}
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, loginKey: loginKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir,
+		scimMaxUsers: SCIMMaxUsers, scimMaxGroups: SCIMMaxGroups}
 	sealed, keyed, err := db.ensureSchema(plan)
 	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs

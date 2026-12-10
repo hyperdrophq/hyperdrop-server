@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/shareid"
@@ -117,7 +118,7 @@ func (h *handler) enforceFileAccess(w http.ResponseWriter, r *http.Request, v sh
 	}
 	next := fileLinkNext(r.URL.Path, key)
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		unlocked, done, _ := h.guessSharePassword(w, r, v, pw)
+		unlocked, done, _ := h.guessSharePassword(w, r, v, pw, auditlog.ViaFileLink)
 		if done {
 			return shareView{}, false
 		}
@@ -188,9 +189,10 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		return
 	}
 	// A link unfurler gets a card instead of the bytes, under serveFile's
-	// rule: a playable card's own video fetch (ogMediaParam) is the one
-	// exception, and never on a live share.
-	if isUnfurler(r.UserAgent()) && (v.LiveShare || r.URL.Query().Get(ogMediaParam) != "1") {
+	// rule: a playable card's own video fetch (ogMediaParam) of the file the
+	// card names (ogVideoServes) is the one exception, and never on a live
+	// share.
+	if isUnfurler(r.UserAgent()) && (r.URL.Query().Get(ogMediaParam) != "1" || !ogVideoServes(v, f)) {
 		h.renderCard(w, h.fileLinkCard(r, key, v, f))
 		return
 	}
@@ -206,21 +208,27 @@ func (h *handler) serveFileLink(w http.ResponseWriter, r *http.Request, download
 		inline = false
 	}
 	// Counted as serveFile counts a read of the share: while the bytes move,
-	// and never the owner's own fetch.
+	// and never the owner's own fetch or an unfurler's card video fetch.
 	if !h.bearerOwns(r, v) {
 		defer h.dl.begin(v.ID, v.Owner)()
-		if !v.LiveShare || h.liveShareReg.Online(v.ID) {
+		if (!v.LiveShare || h.liveShareReg.Online(v.ID)) && !isUnfurler(r.UserAgent()) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
+	}
+	// A visitor is known by the file link, and its entry names the share
+	// and the file, never the key.
+	who := h.publicReader(r, v)
+	if who.Kind == auditlog.KindVisitor {
+		who.Via = auditlog.ViaFileLink
 	}
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
 	if v.LiveShare {
-		h.serveLiveShareFile(w, r, v, f, inline)
+		h.serveLiveShareFile(w, r, v, f, inline, who)
 		return
 	}
 	// No page icon: its address would need a second key.
-	h.serveStoredFile(w, r, v, f, inline, nil, nil)
+	h.serveStoredFile(w, r, v, f, inline, nil, nil, access{action: fileAction(v, !download), who: who})
 }
 
 // applyFileLinkNoEmbed is applyNoEmbed for a file link: the same
@@ -276,7 +284,7 @@ func (h *handler) fileLinkUnlock(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	unlocked, done, left := h.guessSharePassword(w, r, v, r.PostFormValue("password"))
+	unlocked, done, left := h.guessSharePassword(w, r, v, r.PostFormValue("password"), auditlog.ViaFileLink)
 	if done {
 		return
 	}

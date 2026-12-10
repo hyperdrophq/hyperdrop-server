@@ -389,7 +389,7 @@ func TestSetPasswordMintingWebSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := db.SetPasswordMintingWebSession("alice", "pw-alice-2", label, true, at.Add(-48*time.Hour), at)
+	raw, err := db.SetPasswordMintingWebSession("alice", "pw-alice-2", label, true, at.Add(-48*time.Hour), at, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestSetPasswordMintingWebSession(t *testing.T) {
 	if _, err := db.Authenticate("alice", "pw-alice-2"); err != nil {
 		t.Fatalf("the new password: %v", err)
 	}
-	if _, err := db.SetPasswordMintingWebSession("nobody", "pw-nobody-2", label, false, at, at); !errors.Is(err, ErrUserNotFound) {
+	if _, err := db.SetPasswordMintingWebSession("nobody", "pw-nobody-2", label, false, at, at, nil); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("an unknown account: %v", err)
 	}
 }

@@ -112,6 +112,17 @@
             }
           }
         ]
+      },
+      {
+        "type": "multiselect",
+        "desc": "The audit log records who opens each share, including visitors' IP addresses.",
+        "subitems": [
+          {
+            "key": "wizard_audit_log",
+            "desc": "Audit log",
+            "defaultValue": false
+          }
+        ]
       }
     ]
   }

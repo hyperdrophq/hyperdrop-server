@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package dsmpage is HyperDrop's page in DSM's main menu: a CGI program
 // (`hyperdrop-server dsmpage`, run by the package's ui/index.cgi) that DSM's
 // own web server runs once per request on DSM's origin, as the package user
@@ -52,7 +54,8 @@ type Deps struct {
 	// status file, SharesDir the folder holding the shared-folder links the
 	// data folder is reached through, ProcRoot the process table and
 	// ServerBinary the program a running server executes (and the one the
-	// worker and the admin rescue's subcommands run).
+	// worker, the admin rescue's subcommands and the audit log's switch
+	// run).
 	ConfPath, StatusPath, SharesDir, ProcRoot, ServerBinary string
 	// VarDir is the package's var directory, which holds the worker's lock,
 	// its job, last-change.json, address-request and the admin rescue's

@@ -118,6 +118,22 @@ func TestOwnersAndUnfurlersAreNotVisitors(t *testing.T) {
 	}
 }
 
+func TestAnUnfurlersCardVideoFetchIsNoVisit(t *testing.T) {
+	mux, h := newTestAPIParts(t)
+	clip := mp4Fixture(23, 1920, 1200, 4096)
+	id, slugs := shareWithFiles(t, mux, "s", map[string]string{"clip.mp4": clip})
+	key := mintFileKey(t, mux, testToken, id, slugs["clip.mp4"])
+	for _, path := range []string{"/view/" + id + "/" + slugs["clip.mp4"] + "?ogmedia=1", "/f/" + key + "?ogmedia=1"} {
+		rec := get(mux, path, "Slackbot-LinkExpanding 1.0", "198.51.100.1:1", nil)
+		if rec.Code != 200 || rec.Body.Len() != len(clip) {
+			t.Fatalf("%s = %d, %d bytes; want the card's video", path, rec.Code, rec.Body.Len())
+		}
+	}
+	if n := visitorsOf(t, h, mux, id); n != 0 {
+		t.Fatalf("an unfurler's card video fetches = %d visitors, want 0", n)
+	}
+}
+
 func TestTheWaitingPageAndTheZipCount(t *testing.T) {
 	mux, h := newTestAPIParts(t)
 	rec := doReq(t, mux, "POST", "/api/shares", testToken, `{"name":"p","files":[{"path":"a.txt","size":4},{"path":"b.txt","size":4}]}`)

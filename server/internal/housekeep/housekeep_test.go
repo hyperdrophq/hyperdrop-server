@@ -542,6 +542,44 @@ func TestThePassPrunesExpiredWebSessions(t *testing.T) {
 	}
 }
 
+func TestThePassPrunesEndedTokens(t *testing.T) {
+	x := setup(t)
+	p, err := x.db.CreateLoginProvider("oidc", 1<<30, x.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.db.SetProviderCredentials(p.ID, "client-1", "Example", "", []metadb.LoginTenant{{ID: "T1", Label: "Example"}},
+		metadb.ProviderSecrets{ClientSecret: "s"}, "", x.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, false, nil, x.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.db.MintProviderSignInAs(metadb.ProviderSignIn{Username: "alice", ProviderID: p.ID, Subject: "U1",
+		Label: "Alice's iPhone", Limited: func(metadb.LoginProvider) bool { return true }}, x.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.db.MintToken("alice", "Alice's Mac"); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(metadb.LimitedDeviceFor - time.Minute)); res.EndedTokens != 0 || res.EndedTokensErr != nil {
+		t.Fatalf("before the end: %+v", res)
+	}
+	res := x.pass(x.now.Add(metadb.LimitedDeviceFor + time.Second))
+	if res.EndedTokens != 1 || res.EndedTokensErr != nil {
+		t.Fatalf("past the end: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "ended sign-ins") && strings.Contains(l, "1") }) {
+		t.Fatalf("lines %q name no ended sign-in", res.Lines())
+	}
+	if u, err := x.db.User("alice"); err != nil || len(u.Tokens) != 1 || u.Tokens[0].Label != "Alice's Mac" {
+		t.Fatalf("alice after the pass: %+v, %v", u.Tokens, err)
+	}
+}
+
 func TestThePassPrunesOldDeviceLinks(t *testing.T) {
 	x := setup(t)
 	if _, err := x.db.MintToken("alice", "desktop"); err != nil {
@@ -1053,5 +1091,18 @@ func TestAnUploadAfterTheStalledSweepKeepsItsRowAndPart(t *testing.T) {
 		if n, _ := x.fs.PartSize(d.ID, "p"); n != 2 {
 			t.Fatalf("lifetime %v: the new upload's part: %d bytes", lifetime, n)
 		}
+	}
+}
+
+// A pass hands its time to ForgetExpired, the api's sweep of what it holds
+// in memory for company sign-ins, so that memory goes whether or not a
+// request comes to sweep it.
+func TestAPassForgetsExpiredSignInsInMemory(t *testing.T) {
+	f := setup(t)
+	var got []time.Time
+	p := &Pass{DB: f.db, FS: f.fs, Now: func() time.Time { return f.now }, ForgetExpired: func(now time.Time) { got = append(got, now) }}
+	p.Run(context.Background())
+	if len(got) != 1 || !got[0].Equal(f.now) {
+		t.Fatalf("ForgetExpired ran at %v, want once at the pass's time %v", got, f.now)
 	}
 }

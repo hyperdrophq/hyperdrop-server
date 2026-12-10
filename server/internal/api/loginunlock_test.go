@@ -62,7 +62,7 @@ func (f webFixture) lockLogins(t testing.TB) {
 	}
 }
 
-const lockedMessage = "Sign in with Slack is by invitation: this server has no unlock code."
+const lockedMessage = "Company sign-in is by invitation: this server has no unlock code."
 
 // wantLocked fails unless rec is the lock's refusal.
 func wantLocked(t *testing.T, what string, rec *httptest.ResponseRecorder) {
@@ -244,7 +244,8 @@ func TestALockedServerKeepsAnExistingLoginWorking(t *testing.T) {
 		http.StatusTooManyRequests, "rate-limited")
 	// An account already bound connects again: nobody new is admitted.
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: boss.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	flow.connectStart(t, s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword), adminConnect(t, false))
@@ -291,7 +292,8 @@ func TestALockedServerKeepsSharingMessagesAndFollowedGroups(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.follow(t, eng.ID, "T1/S1")
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.f.lockLogins(t)

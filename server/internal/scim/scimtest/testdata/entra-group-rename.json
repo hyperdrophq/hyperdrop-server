@@ -1,0 +1,34 @@
+{
+  "name": "entra-group-rename",
+  "source": "A group renamed. Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Update Group [Non-member attributes]\": a Replace of displayName, answered 204 (the sample's new name ends in \"updatedDisplayName\", which the scene appends to the group's name). The group lookup is the tutorial's documented \"Get Group by displayName\" query; the scene sends it to learn the group's id, because it replays on its own and keeps no id from an earlier replay. When the service sends it before a group update is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Groups?excludedAttributes=members&filter=displayName eq \"{{group:each}}\"",
+      "want": 200,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Replace",
+            "path": "displayName",
+            "value": "{{group:each}}updatedDisplayName"
+          }
+        ]
+      },
+      "want": 204,
+      "also": [
+        200
+      ],
+      "each": "group"
+    }
+  ]
+}

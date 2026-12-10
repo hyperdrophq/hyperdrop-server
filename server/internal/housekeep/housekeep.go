@@ -70,6 +70,10 @@ type Pass struct {
 	// reported on is as alive to the empty sweep as one whose part grew: the
 	// bytes are still being made. Nil means no such reports exist.
 	Alive func(shareID string, since time.Time) bool
+	// ForgetExpired, when set, drops what the api holds in memory for
+	// company sign-ins whose starts have expired at the pass's time (the
+	// api's answer book), in the prunes step.
+	ForgetExpired func(now time.Time)
 	// MissingFiles, when set, receives the latest count of stored files
 	// missing from disk, for the health verdict to read: the stored one
 	// (LoadIntegrity), then each finished scan's (Integrity).
@@ -134,6 +138,10 @@ type Result struct {
 	// absolute limit.
 	WebSessions    int
 	WebSessionsErr error
+	// EndedTokens counts the device tokens swept past their end
+	// (metadb.PruneEndedTokens).
+	EndedTokens    int
+	EndedTokensErr error
 	// SignInEvents counts the audit rows of computers signed in by phone
 	// swept metadb.SignInEventsFor after they were written.
 	SignInEvents    int
@@ -228,6 +236,7 @@ func (r Result) Lines() []string {
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
 	add(r.FileLinks, r.FileLinksErr, "removed keys of deleted files:", "file links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
+	add(r.EndedTokens, r.EndedTokensErr, "removed device tokens past their end:", "ended sign-ins")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	add(r.ShareEvents, r.ShareEventsErr, "removed old events:", "share history")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
@@ -320,10 +329,14 @@ func (p *Pass) Run(ctx context.Context) Result {
 		r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
 		r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
 		r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
+		r.EndedTokens, r.EndedTokensErr = p.DB.PruneEndedTokens(now)
 		r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
 		r.ShareEvents, r.ShareEventsErr = p.DB.PruneShareEvents(now.Add(-metadb.ShareEventsRetention))
 		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))
 		r.LoginStarts, r.LoginStartsErr = p.DB.SweepLoginStarts(now)
+		if p.ForgetExpired != nil {
+			p.ForgetExpired(now)
+		}
 	})
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" {

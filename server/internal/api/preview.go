@@ -112,7 +112,7 @@ const ogVideoMaxBytes = 20 << 20
 // open hands the stored bytes over, through the file layer's open; a file it
 // cannot open is a playable card without its header facts.
 func videoCardFields(f fileView, open func() (*os.File, error)) (mime string, info mp4Info, ok bool) {
-	if mimetype.BaseType(f.Mime) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
+	if !cardVideoFile(f) {
 		return "", mp4Info{}, false
 	}
 	if file, err := open(); err == nil {
@@ -120,6 +120,20 @@ func videoCardFields(f fileView, open func() (*os.File, error)) (mime string, in
 		file.Close()
 	}
 	return "video/mp4", info, true
+}
+
+// cardVideoFile reports whether f passes videoCardFields' conditions: a
+// committed MP4 of at most ogVideoMaxBytes.
+func cardVideoFile(f fileView) bool {
+	return mimetype.BaseType(f.Mime) == "video/mp4" && !f.Pending && f.Size > 0 && f.Size <= ogVideoMaxBytes
+}
+
+// ogVideoServes reports whether f of v is the video a card of it names
+// (withVideo): the one file a fetch with ogMediaParam is answered with. Any
+// other file, a live share's and a linked entry's included, is answered as
+// without the parameter.
+func ogVideoServes(v shareView, f fileView) bool {
+	return !v.LiveShare && !f.Linked && cardVideoFile(f)
 }
 
 const cardFooter = "Shared via HyperDrop"

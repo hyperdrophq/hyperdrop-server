@@ -41,6 +41,9 @@ func refusalOf(err error) *refusal {
 	if errors.As(err, &r) {
 		return r
 	}
+	if errors.Is(err, metadb.ErrNotAssigned) {
+		return refusalOf(noAccess(reasonNotPicked))
+	}
 	var status int
 	var extra map[string]any
 	code, msg := "", err.Error()
@@ -127,6 +130,8 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group holds every account: it can't be renamed, deleted or left."
 	case errors.Is(err, metadb.ErrGroupFollows):
 		status, code, msg = http.StatusConflict, "not-allowed", errFollowedGroup.Error()
+	case errors.Is(err, metadb.ErrGroupManaged):
+		status, code, msg = http.StatusConflict, "not-allowed", errManagedGroup.Error()
 	case errors.Is(err, metadb.ErrNotFollowable):
 		status, code, msg = http.StatusConflict, "builtin-group", "The Everyone group can't follow a user group."
 	case errors.Is(err, metadb.ErrNotFollowing):
@@ -154,6 +159,10 @@ func refusalOf(err error) *refusal {
 	case errors.Is(err, metadb.ErrTenantMismatch):
 		status, code, msg = http.StatusConflict, "tenant-mismatch",
 			"These details belong to another workspace than the one this server's accounts sign in with."
+	case errors.Is(err, metadb.ErrSCIMMatchFixed):
+		status, code, msg = http.StatusConflict, "conflict", samlMatchFixed
+	case errors.Is(err, metadb.ErrSCIMMatchWaiting):
+		status, code, msg = http.StatusConflict, "conflict", samlMatchWaiting
 	case errors.Is(err, metadb.ErrSignInOff):
 		status, code, msg = http.StatusConflict, "sign-in-off",
 			"Sign-in is off for this account. Turn it back on first."
@@ -198,6 +207,28 @@ func internalError(err error) *refusal {
 	ref := hex.EncodeToString(b[:])
 	log.Printf("internal error ref=%s: %v", ref, err)
 	return &refusal{status: http.StatusInternalServerError, msg: "internal error (ref " + ref + ")"}
+}
+
+// writeRefusalWith is writeRefusal with extra's fields beside the answer's
+// own ("error", "code" and the refusal's extra); with none it is
+// writeRefusal.
+func writeRefusalWith(w http.ResponseWriter, err error, extra map[string]any) {
+	if len(extra) == 0 {
+		writeRefusal(w, err)
+		return
+	}
+	r := refusalOf(err)
+	body := map[string]any{"error": r.msg}
+	if r.code != "" {
+		body["code"] = r.code
+	}
+	for k, v := range r.extra {
+		body[k] = v
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, r.status, body)
 }
 
 // writeRefusal answers err through refusalOf: the one writer for every

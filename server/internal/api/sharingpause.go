@@ -43,9 +43,11 @@ func (h *handler) postSharingPause(w http.ResponseWriter, r *http.Request) {
 	if *in.Paused {
 		change = h.db.PauseSharing
 	}
+	was := h.auditOn() && h.sharingPausedNow()
 	if err := change(time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.settings())
+	h.auditSharingPause(r, was, *in.Paused)
+	h.writeSettings(w)
 }

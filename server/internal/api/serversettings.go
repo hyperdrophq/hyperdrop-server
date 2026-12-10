@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/core/loginnotice"
 	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -47,6 +48,33 @@ type serverSettingsOut struct {
 	// DomainChanges is the last week's moves of this server's address,
 	// oldest first, worded for an administrator.
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
+	// LoginTrustNotices is the last week's trust changes of the SAML logins
+	// (pushlogintrust.go), at most loginnotice.TrustChangesKept, oldest
+	// first, worded for an administrator; absent when there are none or they
+	// cannot be read.
+	LoginTrustNotices []loginnotice.TrustNotice `json:"loginTrustNotices,omitempty"`
+	// AuditLog is whether the audit log records (auditswitch.go); absent
+	// while it is off.
+	AuditLog bool `json:"auditLog,omitempty"`
+	// AuditRetentionDays, AuditEntries and AuditBytes are the log's
+	// retention as chosen (a lowered one while it waits to take effect), its
+	// entry count and its size on disk, while it is on or has a file; absent
+	// otherwise.
+	AuditRetentionDays int   `json:"auditRetentionDays,omitempty"`
+	AuditEntries       int64 `json:"auditEntries,omitempty"`
+	AuditBytes         int64 `json:"auditBytes,omitempty"`
+	// AuditRetentionEraseFrom, AuditRetentionChangedBy and
+	// AuditRetentionInEffectDays are present only while a lowered retention
+	// waits to take effect: when it does, erasing the entries older than
+	// AuditRetentionDays (the retention chosen), the username of the
+	// administrator who chose it, and the retention that keeps entries until
+	// then.
+	AuditRetentionEraseFrom    *time.Time `json:"auditRetentionEraseFrom,omitempty"`
+	AuditRetentionChangedBy    string     `json:"auditRetentionChangedBy,omitempty"`
+	AuditRetentionInEffectDays int        `json:"auditRetentionInEffectDays,omitempty"`
+	// AuditState is paused or failing once the log, on, has not been
+	// recording for auditlog.FailingAfter; absent otherwise.
+	AuditState string `json:"auditState,omitempty"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -74,8 +102,9 @@ func settingsOut(f selfupdate.Facts) serverSettingsOut {
 	return out
 }
 
-// settings is the GET document.
-func (h *handler) settings() serverSettingsOut {
+// settings is the GET document, or the error of a read the document cannot
+// be answered without (the audit log's retention).
+func (h *handler) settings() (serverSettingsOut, error) {
 	out := settingsOut(h.updates.Facts())
 	out.WebApp = h.webAppSettings()
 	out.DesktopSignIn = h.desktopSignInOn()
@@ -94,25 +123,48 @@ func (h *handler) settings() serverSettingsOut {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
 		}
 	}
-	return out
+	if notices, err := loginTrustNotices(h.db, time.Now()); err == nil {
+		out.LoginTrustNotices = notices
+	}
+	if err := h.auditSettings(&out); err != nil {
+		return serverSettingsOut{}, err
+	}
+	return out, nil
+}
+
+// writeSettings answers the settings document, or the refusal for the read
+// it could not make.
+func (h *handler) writeSettings(w http.ResponseWriter) {
+	out, err := h.settings()
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.settings())
+	h.writeSettings(w)
 }
 
 // patchServerSettings turns automatic updates, the web client, signing
 // computers in by phone and requiring a second factor of every account on
 // or off, chooses the default groups of new accounts, turns sign-in by
-// typed code on or off and sets who sees whom; at least one is named. Every
-// request takes the caller's step-up (currentPassword, and totp when the
-// account has a second factor), which must verify as the caller's own
-// before any switch moves: without it the answer is 403 step-up-required.
-// Automatic updates are refused where the box cannot install on its own
-// (Unsupported), default groups naming a group that does not exist (404
-// not-found) and a who sees whom that is no mode (400 invalid), before the
-// step-up is checked, so the refusal spends no code; the other switches
-// move on every box.
+// typed code on or off, sets who sees whom, turns the audit log on or off
+// and sets its retention; at least one is named. Every request takes the
+// caller's step-up (currentPassword, and totp when the account has a second
+// factor), which must verify as the caller's own before any switch moves:
+// without it the answer is 403 step-up-required. Automatic updates are
+// refused where the box cannot install on its own (Unsupported), default
+// groups naming a group that does not exist (404 not-found), a who sees whom
+// that is no mode and a retention outside 30 to 3,650 days (400 invalid),
+// and a retention while the audit log is off and has no file (409
+// audit-log-off), before the step-up is checked, so the refusal spends no
+// code; the other switches move on every box. The audit log turns on before
+// anything else moves, so audit-on comes before the request's other
+// entries, and off after everything else, so audit-off is its last; its
+// retention moves between the two. A log whose file does not move it in time
+// or refuses it answers 503 audit-log-unavailable.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool `json:"autoUpdate"`
@@ -125,19 +177,32 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		// code.
 		CodeSignIn *bool `json:"codeSignIn"`
 		// WhoSeesWhom is nobody, group or everyone.
-		WhoSeesWhom     *string `json:"whoSeesWhom"`
-		CurrentPassword string  `json:"currentPassword"`
-		TOTP            string  `json:"totp"`
+		WhoSeesWhom *string `json:"whoSeesWhom"`
+		// AuditLog turns the audit log on or off.
+		AuditLog *bool `json:"auditLog"`
+		// AuditRetentionDays is how many days the audit log keeps an entry.
+		AuditRetentionDays *int   `json:"auditRetentionDays"`
+		CurrentPassword    string `json:"currentPassword"`
+		TOTP               string `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
 	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
-		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil) ||
-		(in.WhoSeesWhom != nil && !validWhoSeesWhom(*in.WhoSeesWhom)) {
-		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone"}, at least one of them`)
+		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil && in.AuditLog == nil && in.AuditRetentionDays == nil) ||
+		(in.WhoSeesWhom != nil && !validWhoSeesWhom(*in.WhoSeesWhom)) ||
+		(in.AuditRetentionDays != nil && !validAuditRetention(*in.AuditRetentionDays)) {
+		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone", "auditLog": true or false, "auditRetentionDays": 30 to 3650}, at least one of them`)
 		return
+	}
+	auditOn := in.AuditLog != nil && *in.AuditLog
+	auditOff := in.AuditLog != nil && !*in.AuditLog
+	if in.AuditRetentionDays != nil {
+		if why := h.auditRetentionRefused(auditOn); why != "" {
+			writeErrorCode(w, http.StatusConflict, "audit-log-off", why)
+			return
+		}
 	}
 	if in.AutoUpdate != nil {
 		if why := h.updates.Unsupported(); why != "" {
@@ -155,6 +220,21 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, in.CurrentPassword, in.TOTP) {
 		return
 	}
+	if auditOn {
+		if err := h.setAuditLog(r, true); err != nil {
+			writeAuditRefusal(w, err)
+			return
+		}
+	}
+	if in.AuditRetentionDays != nil {
+		if err := h.setAuditRetention(r, *in.AuditRetentionDays); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	named := settingFields{in.AutoUpdate != nil, in.WebApp != nil, in.DesktopSignIn != nil, in.RequireTwoFactor != nil,
+		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil}
+	before := h.auditSettingValues(named)
 	if in.AutoUpdate != nil {
 		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
 			writeRefusal(w, err)
@@ -200,5 +280,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, h.settings())
+	h.auditSettingsChanged(r, before, h.auditSettingValues(named))
+	if auditOff {
+		if err := h.setAuditLog(r, false); err != nil {
+			writeAuditRefusal(w, err)
+			return
+		}
+	}
+	h.writeSettings(w)
 }

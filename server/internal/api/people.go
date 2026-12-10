@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
@@ -97,7 +98,7 @@ func (h *handler) searchPeople(w http.ResponseWriter, r *http.Request) {
 	for i, p := range people {
 		names[i] = p.Username
 	}
-	reach := h.messageable(names)
+	reach := h.messageable(r.Context(), names)
 	out := struct {
 		People []personOut `json:"people"`
 		Groups []groupOut  `json:"groups"`
@@ -269,7 +270,7 @@ func (h *handler) sharePeople(w http.ResponseWriter, r *http.Request) {
 		out["others"] = others
 	}
 	if a.has(rightShare) {
-		if m, ok := h.shareMessenger(); ok {
+		if m, ok := h.shareMessenger(r.Context()); ok {
 			out["messageVia"] = providerName(m.login)
 		}
 	}
@@ -360,6 +361,12 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 	out := make([]addResult, len(results))
 	for i, res := range results {
 		out[i] = addResult{Kind: res.Kind, Name: res.Name, Status: res.Outcome, firstView: res.FirstView}
+		switch res.Outcome {
+		case metadb.GrantAdded:
+			h.auditGrant(r, auditlog.ActGrantAdded, v, res.Kind, res.Name, res.DisplayName, res.Rights)
+		case metadb.GrantUpdated:
+			h.auditGrant(r, auditlog.ActGrantChanged, v, res.Kind, res.Name, res.DisplayName, res.Rights)
+		}
 	}
 	if req.Slack {
 		h.messageAdded(r.Context(), v, a.Caller, out)
@@ -430,6 +437,7 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 		grantRefusal(w, err)
 		return
 	}
+	h.auditGrant(r, auditlog.ActGrantChanged, v, g.Kind, g.Name, g.DisplayName, g.Rights)
 	rows, _, err := h.personRows(v, a, []metadb.Grant{g})
 	if err != nil {
 		writeRefusal(w, err)
@@ -462,10 +470,12 @@ func (h *handler) removePerson(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNoSuchGrantee)
 		return
 	}
+	g := h.auditGrantOf(v.ID, kind, name)
 	if err := h.db.RemoveGrant(v.ID, kind, name, a.Caller.Username, time.Now()); err != nil {
 		grantRefusal(w, err)
 		return
 	}
+	h.auditGrant(r, auditlog.ActGrantRemoved, v, kind, name, g.DisplayName, g.Rights)
 	w.WriteHeader(http.StatusNoContent)
 }
 

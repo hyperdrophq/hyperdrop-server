@@ -27,13 +27,19 @@ type Token struct {
 	ClientVersion  string
 	ClientPlatform string
 	ViaToken       string // the id of the token that approved this one; "" when none or gone
-	// Kind is TokenKindWeb for a web session and "" for a device token. The
-	// five fields after it are a web session's and zero on a device token.
+	// Kind is TokenKindWeb for a web session and "" for a device token.
+	// IdleUntil, ElevatedUntil, Keep and Limited are a web session's and
+	// zero on a device token.
 	Kind          string
 	IdleUntil     time.Time // the session ends at this instant unless used
-	ExpiresAt     time.Time // the session ends at this instant whatever its use
+	ExpiresAt     time.Time // the sign-in ends at this instant whatever its use; zero on a device token that never ends
 	ElevatedUntil time.Time // admin changes are allowed until this instant; zero = never
-	Keep          bool      // kept on the signer's own computer: 30 days, sliding
+	Keep          bool      // kept on the signer's own computer: 30 days, sliding, or held to the limited ones
+	Limited       bool      // the session's ExpiresAt is a fixed end no use moves (sessionlimit.go)
+	// RenewAt is when the sign-in ends whatever its use, the account then
+	// signing in again: a device token's ExpiresAt, a limited session's;
+	// nil for a sign-in with no such end.
+	RenewAt *time.Time
 	// SignInMethod is SignInMethodPhone for a computer a signed-in phone
 	// approved (desktopsignin.go), SignInMethodApproved for a browser or a
 	// phone another device approved, SignInMethodPassword for a web session
@@ -106,6 +112,15 @@ type Settings struct {
 	// GroupsBy is who is recorded as having added the memberships Groups
 	// creates; empty records no one.
 	GroupsBy string
+	// LimitedLogin reports whether a company login's sign-ins end on a
+	// schedule, the caller's judgement of the login (nil judges none). A
+	// demotion that writes the password marker (dropDemotedPassword) gives
+	// the account's sign-ins an end when it answers true for a login that is
+	// on and the account is bound to.
+	LimitedLogin func(LoginProvider) bool
+	// Now is when the edit is written: the start of any end it gives the
+	// account's sign-ins. Zero is time.Now().
+	Now time.Time
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -129,7 +144,7 @@ const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #n
 
 // tokenCols are the token columns scanUser reads, in scanToken's order.
 var tokenCols = []string{"id", "sha256", "label", "created_at", "last_used_at", "client_version", "client_platform",
-	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep", "sign_in_method", "approved_by_label"}
+	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep", "sign_in_method", "approved_by_label", "limited"}
 
 // asIsTokenCols is tokenCols for a volume opened as is, which may predate the
 // additive columns only the serving open adds: each one the volume lacks
@@ -154,10 +169,10 @@ func asIsTokenCols(tx *sql.Tx) (string, error) {
 func scanToken(rows *sql.Rows) (Token, error) {
 	var tok Token
 	var c int64
-	var lu, idle, expires, elevated, keep sql.NullInt64
+	var lu, idle, expires, elevated, keep, limited sql.NullInt64
 	var via, kind, method, approvedBy sql.NullString
 	if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via,
-		&kind, &idle, &expires, &elevated, &keep, &method, &approvedBy); err != nil {
+		&kind, &idle, &expires, &elevated, &keep, &method, &approvedBy, &limited); err != nil {
 		return Token{}, err
 	}
 	tok.ViaToken, tok.Kind = via.String, kind.String
@@ -171,7 +186,8 @@ func scanToken(rows *sql.Rows) (Token, error) {
 			*f.to = fromNS(f.v.Int64)
 		}
 	}
-	tok.Keep = keep.Int64 == 1
+	tok.Keep, tok.Limited = keep.Int64 == 1, limited.Int64 == 1
+	tok.RenewAt = tokenRenewAt(tok)
 	return tok, nil
 }
 
@@ -365,7 +381,11 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 			}
 		}
 		if *s.Role == RoleUser && s.Password == nil {
-			if err := dropDemotedPassword(tx, name); err != nil {
+			now := s.Now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if err := dropDemotedPassword(tx, name, s.LimitedLogin, now); err != nil {
 				return err
 			}
 		}

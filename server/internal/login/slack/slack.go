@@ -17,6 +17,11 @@ import (
 	"hyperdrop/server/internal/login"
 )
 
+var (
+	_ login.Messenger = (*Slack)(nil)
+	_ login.People    = (*Slack)(nil)
+)
+
 // Config is one Slack provider: the app's client id and secret (the sign-in), its bot token (the
 // directory), the Enterprise organisation it is installed in ("" for a plain workspace), the
 // team IDs whose members count, and where Slack is. Clock is the time a sweep's paced calls read

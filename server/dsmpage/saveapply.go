@@ -1,3 +1,5 @@
+//go:build unix
+
 package dsmpage
 
 import (
@@ -58,12 +60,17 @@ func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 // checks req against the conf before anything stops, stops the server,
 // keeps the conf as hyperdrop.conf.prev and merges req into it (an address
 // change goes to address-request, which the server carries out once the
-// new address is proven), starts the server and waits up to a minute for
-// it to run and answer its health check. A server that does not come up is
-// stopped, the previous conf and address request are put back, and the
-// server is started on them: the change is "undone", its reason the one the
-// failed start left in the status file. When even that start fails, the
-// change "failed".
+// new address is proven), turns the audit log's switch when req names one
+// that differs from the volume's (the server binary's `audit-log on|off`
+// against the stopped server's data folder; the start then writes audit-on
+// or audit-off as the operator's), starts the server and waits up to a
+// minute for it to run and answer its health check. A switch that cannot
+// be read or turned changes nothing: the previous conf and address request
+// are put back and the server started on them. A server that does not come
+// up is stopped, the previous conf, address request and switch are put
+// back, and the server is started on them: the change is "undone", its
+// reason the one the failed start left in the status file. When even that
+// start fails, the change "failed".
 func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 	conf := readConf(p.deps.ConfPath)
 	if msg := refusal(req, conf); msg != "" {
@@ -83,13 +90,37 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 		svc.Start()
 		return failed(readConfText)
 	}
+	// The switch is read once the server has stopped, from the data folder
+	// the conf names, so the one put back on an undo is the one it served.
+	auditDir, auditTo := "", (*bool)(nil)
+	if req.AuditLog != nil {
+		dir, ok := p.dataDir()
+		if !ok {
+			svc.Start()
+			return failed(p.missingDataText())
+		}
+		was := p.auditLogSwitch(dir)
+		if was == nil {
+			svc.Start()
+			return failed(auditText)
+		}
+		if *was != *req.AuditLog {
+			auditDir, auditTo = dir, req.AuditLog
+		}
+	}
+	auditTurned := false
 	prevRequest, hadRequest := p.readRequest()
 	restore := func() error {
 		err := conffile.Write(p.deps.ConfPath, before)
 		if hadRequest {
-			return errors.Join(err, conffile.Write(p.requestPath(), prevRequest))
+			err = errors.Join(err, conffile.Write(p.requestPath(), prevRequest))
+		} else {
+			err = errors.Join(err, removePlain(p.requestPath()))
 		}
-		return errors.Join(err, removePlain(p.requestPath()))
+		if auditTurned {
+			err = errors.Join(err, p.setAuditLog(auditDir, !*auditTo))
+		}
+		return err
 	}
 	if err := conffile.Write(p.deps.ConfPath+".prev", before); err != nil {
 		svc.Start()
@@ -120,6 +151,20 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 		}
 		svc.Start()
 		return failed(writeConfText)
+	}
+	if auditTo != nil {
+		// Marked before the run: a command that stored the switch and then
+		// failed is undone too, and turning it back is harmless when it
+		// stored nothing.
+		auditTurned = true
+		if err := p.setAuditLog(auditDir, *auditTo); err != nil {
+			if restore() != nil {
+				svc.Start()
+				return failed(restoreText)
+			}
+			svc.Start()
+			return failed(auditText)
+		}
 	}
 
 	reason, ok := p.startAndWait(svc, clk)

@@ -145,7 +145,7 @@ func (a *addressRequests) load() loadedAddressRequest {
 		l.err = errAddressInvalid
 		return l
 	}
-	f, err := os.OpenFile(a.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openAddressRequest(a.path, fi)
 	if errors.Is(err, syscall.ELOOP) {
 		l.err = errAddressInvalid
 		return l

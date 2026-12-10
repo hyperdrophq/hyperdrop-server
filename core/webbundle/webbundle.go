@@ -135,8 +135,9 @@ func Verify(keys []string, sig []byte, version string, build int, contract strin
 	if err != nil {
 		return err
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
-	if err != nil || len(raw) != ed25519.SignatureSize {
+	text := strings.TrimSpace(string(sig))
+	raw, err := base64.StdEncoding.Strict().DecodeString(text)
+	if err != nil || strings.ContainsAny(text, "\r\n") || len(raw) != ed25519.SignatureSize {
 		return fmt.Errorf("%w: the signature is missing or not base64 Ed25519", ErrMalformed)
 	}
 	for _, k := range keys {

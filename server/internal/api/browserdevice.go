@@ -65,7 +65,7 @@ func writeNextDevice(w http.ResponseWriter) {
 // step's answers for a wrong code and a refusal, and the app's request
 // records that the account passed its second factor. → 200 {"next":
 // "device"}, the sign-in cookie kept.
-func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metadb.LoginStart, p metadb.LoginProvider,
+func (h *handler) passDeviceCode(w http.ResponseWriter, r *http.Request, att *pwAttempt, st metadb.LoginStart, p metadb.LoginProvider,
 	name, code string, lockedOut func(http.ResponseWriter, time.Time, time.Time), now time.Time) {
 	_, err := h.db.PassDeviceCode(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject, Username: name,
 		StartID: st.ID, Code: code}, now)
@@ -73,12 +73,14 @@ func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metad
 	case errors.Is(err, metadb.ErrTOTPInvalid):
 		if !lockedOutBy(w, att, name, lockedOut) {
 			writeRefusal(w, err)
+			h.auditSignInRefused(r, name, "totp-invalid", "")
 		}
 		return
 	case errors.Is(err, metadb.ErrLoginExpired):
 		h.endLogin(w, "", err)
 		return
 	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.auditLoginRefused(r, name, mintRefusal(err))
 		h.endLogin(w, st.ID, mintRefusal(err))
 		return
 	case err != nil:
@@ -86,6 +88,7 @@ func (h *handler) passDeviceCode(w http.ResponseWriter, att *pwAttempt, st metad
 		return
 	}
 	att.succeeded(name)
+	h.auditCodeUsed(r, name, true, code)
 	h.browserSignIns.passSecondFactor(st.DeviceRequest, p.ID, name, h.browserSignIns.now())
 	writeNextDevice(w)
 }
@@ -188,15 +191,20 @@ func membershipUnknown(p metadb.LoginProvider) error {
 
 // memberAtYes is the membership check of a yes for the person id at the
 // login p: nothing is asked when the last answer about them is a member's,
-// less than deviceRecheckAge old; otherwise the directory is asked now. A
+// less than deviceRecheckAge old, or when the login has no directory to ask
+// (askDirectory), whose provider answered at the callback that parked the
+// start; otherwise the directory is asked now. A
 // member's answer is recorded (recordMember) and answers nil; a directory
 // that does not answer, or answers no status, is membershipUnknown with
-// silent set (logged), and anyone else no-access, not-a-member. memberNow
+// silent set (logged), a person the pushed directory never sent
+// (companylogin.ErrNotAssigned) no-access, not-picked, and anyone else
+// no-access, not-a-member. memberNow
 // asks the same directory at the other steps of a sign-in and reads no
 // status as not a member.
 func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p metadb.LoginProvider, id metadb.Identity,
 	now time.Time) (silent bool, err error) {
-	if id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge {
+	if !h.askDirectory(roster) ||
+		(id.LastCheckAt != nil && id.LastCheck == string(companylogin.StatusMember) && now.Sub(*id.LastCheckAt) < deviceRecheckAge) {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
@@ -209,6 +217,9 @@ func (h *handler) memberAtYes(ctx context.Context, roster companylogin.Roster, p
 	case companylogin.StatusUnknown, "":
 		log.Printf("company login %s: the directory did not answer at an app's sign-in: %v", p.ID, err)
 		return true, membershipUnknown(p)
+	}
+	if errors.Is(err, companylogin.ErrNotAssigned) {
+		return false, noAccess(reasonNotPicked)
 	}
 	return false, noAccess(reasonNotAMember)
 }
@@ -299,7 +310,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRefusal(w, rf)
 	}
-	_, roster, p, err := h.readyLogin(st.ProviderID)
+	_, roster, p, err := h.readyLogin(r.Context(), st.ProviderID)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}
@@ -314,6 +325,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		err = signInRefusal(u, now)
 	}
 	if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}
@@ -322,10 +334,12 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		err = noAccess("")
 	}
 	if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}
 	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		h.endLogin(w, "", rf)
 		return
 	}
@@ -341,6 +355,7 @@ func (h *handler) confirmDevice(w http.ResponseWriter, r *http.Request) {
 		retry(err)
 		return
 	} else if err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}

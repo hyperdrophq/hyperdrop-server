@@ -51,6 +51,7 @@ func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	att.succeeded(inviteTarget)
+	h.auditSignIn(r, u.Username, signInByInvite, req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 

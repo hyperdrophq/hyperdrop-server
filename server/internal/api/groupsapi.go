@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -27,6 +28,11 @@ var (
 	// cannot be read (followedRefusal names it otherwise).
 	errFollowedGroup = refuse(http.StatusConflict, "not-allowed",
 		"This group follows a company login's user group. Change it there.")
+	// errManagedGroup refuses a hand change to a group a company login's
+	// directory pushes, where the login's label cannot be read
+	// (managedRefusal names it otherwise).
+	errManagedGroup = refuse(http.StatusConflict, "not-allowed",
+		"This group is managed by a company login's directory. Change it there.")
 	// errTooManyGroups refuses a list of group ids longer than any account
 	// could hold.
 	errTooManyGroups = refuse(http.StatusBadRequest, "invalid", "that names too many groups")
@@ -126,6 +132,7 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActGroupCreated, g.Name)
 	writeJSON(w, http.StatusCreated, toAdminGroupOut(g))
 }
 
@@ -166,8 +173,9 @@ func (h *handler) getGroup(w http.ResponseWriter, r *http.Request) {
 // then carries "sync" (groupSyncOut). On a locked server a user group the
 // group does not follow already is refused provider-not-ready with the
 // reason "code" (requireLoginUnlock). "follows": null stops following and
-// keeps the members. Every refusal, the directory's included (planFollow),
-// comes before anything is written.
+// keeps the members. A group the company's directory pushes takes neither
+// (409 not-allowed, managedRefusal). Every refusal, the directory's
+// included (planFollow), comes before anything is written.
 func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    *string      `json:"name"`
@@ -193,6 +201,10 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if metadb.IsSCIMGroup(g) {
+		writeRefusal(w, h.managedRefusal(g))
 		return
 	}
 	if req.Name != nil && g.Builtin != "" {
@@ -227,9 +239,13 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name != nil {
 		if err := h.db.RenameGroup(id, *req.Name); err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
+	}
+	before := g
+	if req.Name != nil {
+		h.auditGroupRenamed(r, before.Name, *req.Name)
 	}
 	var synced *groupSyncOut
 	switch {
@@ -239,15 +255,18 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 			err = res.err
 		}
 		if err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
 		synced = &res.out
+		h.auditGroupFollows(r, before, plan.found.Label())
+		h.auditGroupSynced(r, before, res)
 	case req.Follows.set:
 		if err := h.db.UnfollowUserGroup(id); err != nil {
-			writeRefusal(w, err)
+			writeRefusal(w, h.groupRefusal(g, err))
 			return
 		}
+		h.auditGroupFollows(r, before, "")
 	}
 	g, err = h.db.Group(id)
 	if err != nil {
@@ -267,17 +286,28 @@ type patchedGroupOut struct {
 // deleteGroup is DELETE /api/groups/{id} → 204: the group, its memberships
 // and its grants go, and every share it was granted loses it, recorded in
 // that share's history as removed by the caller. Everyone is
-// 409 builtin-group.
+// 409 builtin-group, and a group the company's directory pushes 409
+// not-allowed (managedRefusal).
 func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validGroupID(id) {
 		writeRefusal(w, errNoGroup)
 		return
 	}
-	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
+	g, err := h.db.Group(id)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	if metadb.IsSCIMGroup(g) {
+		writeRefusal(w, h.managedRefusal(g))
+		return
+	}
+	if err := h.db.DeleteGroup(id, reqUser(r).Username, time.Now()); err != nil {
+		writeRefusal(w, h.groupRefusal(g, err))
+		return
+	}
+	h.auditAccount(r, auditlog.ActGroupDeleted, g.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -285,30 +315,30 @@ func (h *handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 // in the path, refused when it follows a company login's user group, and the
 // account named, which must exist (an administrator sees every account, so
 // naming one is fine). It answers false after writing the refusal.
-func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (id, name string, ok bool) {
-	id, name = r.PathValue("id"), r.PathValue("name")
+func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (g metadb.Group, name string, ok bool) {
+	id, name := r.PathValue("id"), r.PathValue("name")
 	if !validGroupID(id) {
 		writeRefusal(w, errNoGroup)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	g, err := h.db.Group(id)
 	if err != nil {
 		writeRefusal(w, err)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if g.ProviderID != "" {
 		writeRefusal(w, h.followedRefusal(g))
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if !metadb.ValidUsername(name) {
 		writeRefusal(w, metadb.ErrUserNotFound)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
 	if _, err := h.db.User(name); err != nil {
 		writeRefusal(w, err)
-		return "", "", false
+		return metadb.Group{}, "", false
 	}
-	return id, name, true
+	return g, name, true
 }
 
 // putGroupMember is PUT /api/groups/{id}/members/{name} → 204. Adding a
@@ -316,13 +346,17 @@ func (h *handler) groupMember(w http.ResponseWriter, r *http.Request) (id, name 
 // shares the group was granted, and the administrator is recorded as the one
 // who added them.
 func (h *handler) putGroupMember(w http.ResponseWriter, r *http.Request) {
-	id, name, ok := h.groupMember(w, r)
+	g, name, ok := h.groupMember(w, r)
 	if !ok {
 		return
 	}
-	if err := h.db.AddGroupMember(id, name, reqUser(r).Username, time.Now()); err != nil {
-		writeRefusal(w, err)
+	was := h.auditInGroup(name, g.ID)
+	if err := h.db.AddGroupMember(g.ID, name, reqUser(r).Username, time.Now()); err != nil {
+		writeRefusal(w, h.groupRefusal(g, err))
 		return
+	}
+	if !was {
+		h.auditMember(r, auditlog.ActGroupMemberAdded, name, g.Name)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -331,13 +365,17 @@ func (h *handler) putGroupMember(w http.ResponseWriter, r *http.Request) {
 // Removing a non-member changes nothing; a member who leaves a group that
 // holds grants loses that access at once.
 func (h *handler) deleteGroupMember(w http.ResponseWriter, r *http.Request) {
-	id, name, ok := h.groupMember(w, r)
+	g, name, ok := h.groupMember(w, r)
 	if !ok {
 		return
 	}
-	if err := h.db.RemoveGroupMember(id, name, time.Now()); err != nil {
-		writeRefusal(w, err)
+	was := h.auditInGroup(name, g.ID)
+	if err := h.db.RemoveGroupMember(g.ID, name, time.Now()); err != nil {
+		writeRefusal(w, h.groupRefusal(g, err))
 		return
+	}
+	if was {
+		h.auditMember(r, auditlog.ActGroupMemberRemoved, name, g.Name)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -375,6 +413,21 @@ func (h *handler) groupsNamed(ids []string) ([]string, map[string]metadb.Group, 
 		out = append(out, id)
 	}
 	return out, byID, nil
+}
+
+// groupRefusal is err, a write to the group g refused, as the route
+// answers it: a refusal because the company's directory manages the group
+// (metadb.ErrGroupManaged) names the login (managedRefusal), and one
+// because the group follows a user group (metadb.ErrGroupFollows) names it
+// as followedRefusal does.
+func (h *handler) groupRefusal(g metadb.Group, err error) error {
+	switch {
+	case errors.Is(err, metadb.ErrGroupManaged):
+		return h.managedRefusal(g)
+	case errors.Is(err, metadb.ErrGroupFollows) && g.ProviderID != "":
+		return h.followedRefusal(g)
+	}
+	return err
 }
 
 // accountGroups validates the "groups" an account create or edit names

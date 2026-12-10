@@ -40,7 +40,8 @@ func newPeopleFix(t *testing.T) *peopleFix {
 	p.ops = p.group(t, "Ops", "carol", "dave")
 	for name, u := range map[string]slacktest.User{"bob": bob, "carol": anna} {
 		if err := f.db.BindIdentity(metadb.Identity{ProviderID: login, Subject: u.ID, Username: name, DisplayName: u.RealName},
-			false, now); err != nil {
+			false, nil,
+			now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -418,7 +419,8 @@ func TestRemovingSomeoneElsesGrantIsNotAllowed(t *testing.T) {
 func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "Anna"},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.list(t, "alice")["messageVia"]; got != providerLabel {
@@ -435,7 +437,8 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 	// erin views the share through Design already: it is not shared with
 	// her anew, and she is answered as any person not messaged.
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := statuses(p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}],"slack":true}`)); !slices.Equal(got, []string{"erin added not-sent"}) {
@@ -477,7 +480,7 @@ func TestAlsoSendInSlackMessagesThePerson(t *testing.T) {
 		t.Fatalf("without the box = %v", got)
 	}
 	// With the login off there is nothing to message through.
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if _, err := p.f.db.SetProviderEnabled(p.login, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := p.list(t, "alice")["messageVia"]; ok {
@@ -497,7 +500,8 @@ func TestTheMessageEscapesItsNames(t *testing.T) {
 	}
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice", DisplayName: "A<b>&c"},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.share = p.newShare(t, "alice", "R&D <draft>")
@@ -514,7 +518,8 @@ func TestTheMessageEscapesItsNames(t *testing.T) {
 func TestMessagesAreCappedPerAddAndPerHour(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.f.hd.messagesPerAdd = 1
@@ -880,7 +885,8 @@ func TestAddingPeopleWhereAShareTakesNone(t *testing.T) {
 func TestOnlyASentMessageCountsTowardTheHour(t *testing.T) {
 	p := newPeopleFix(t)
 	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: guest.ID, Username: "erin", DisplayName: guest.RealName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.f.hd.messagesPerHour = 2

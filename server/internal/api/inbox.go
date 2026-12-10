@@ -210,6 +210,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return
 	}
+	// refuse answers a refused upload; one the inbox refuses as full is
+	// audited.
+	refuse := func(err error) {
+		if errors.Is(err, metadb.ErrInboxFull) {
+			h.auditInboxFull(r, v, name, r.ContentLength)
+		}
+		writeInboxRefusal(w, err)
+	}
 	// The caps must be checkable before the first byte, so the length is
 	// required and the body arrives uncompressed (browsers do both).
 	if r.Header.Get("Content-Encoding") != "" {
@@ -223,11 +231,13 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// Pending declarations describe uploads in flight, not occupied slots
 	// or committed bytes. A stalled sender must not reserve either cap.
 	if inboxFull(v.MaxFiles, v.Committed) {
+		h.auditInboxFull(r, v, name, r.ContentLength)
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox is not accepting more files")
 		return
 	}
 	if v.MaxBytes > 0 && r.ContentLength > v.MaxBytes-v.Bytes {
+		h.auditInboxFull(r, v, name, r.ContentLength)
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this file does not fit what the inbox accepts")
 		return
@@ -247,7 +257,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		err = h.fileRoom(owner, v.ID, "")
 	}
 	if err != nil {
-		writeInboxRefusal(w, err)
+		refuse(err)
 		return
 	}
 	// Keyed like the lockouts: a host holding an IPv6 /64 holds 2^64
@@ -288,6 +298,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	up, ok := h.claims.claim(v.ID, v.Owner, name, held, r.ContentLength, by)
 	if !ok {
+		h.auditInboxFull(r, v, name, r.ContentLength)
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox holds too many files with this name")
 		return
@@ -308,17 +319,17 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 			h.fs.DiscardWritten(v.ID, chosen, written)
 			h.withdrawOwn(v.ID, ownSlug)
 		}
-		writeInboxRefusal(w, err)
+		refuse(err)
 	}
 	hold, err := h.fs.AdmitAnonymousWrite(v.ID, r.ContentLength)
 	if err != nil {
-		writeInboxRefusal(w, err)
+		refuse(err)
 		return
 	}
 	defer hold.Release()
 	declared, inserted, err := h.db.DeclareFileOwned(v.ID, chosen, r.ContentLength, nil)
 	if err != nil {
-		writeInboxRefusal(w, err)
+		refuse(err)
 		return
 	}
 	if inserted {
@@ -349,6 +360,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
+	h.auditInboxUpload(r, v, fileView{File: f}, f.Path, f.Size)
 	// No slug, no links: an uploader gets nothing it could fetch back. The name
 	// is the one it asked for, not the one it was stored under: the number a
 	// collision takes would tell a sender what others sent.

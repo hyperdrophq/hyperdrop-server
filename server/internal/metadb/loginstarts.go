@@ -30,8 +30,10 @@ var LoginStartsMax = 4096
 var ErrLoginStartsFull = errors.New("the server holds too many sign-ins in flight")
 
 // LoginStart is one sign-in in flight. Purpose is "sign-in", "connect" (an
-// existing account binding its identity) or "device" (an app signing in
-// through the browser, whose request DeviceRequest names); NextStep is ""
+// existing account binding its identity), "device" (an app signing in
+// through the browser, whose request DeviceRequest names) or "test" (an
+// administrator proving a login's pending credentials, whose save
+// PendingDigest names, DB.PendingSlot); NextStep is ""
 // until the callback parks it at "choose", "code", "connect" or "device".
 type LoginStart struct {
 	ID, ProviderID, Nonce, Purpose, Username     string
@@ -41,6 +43,7 @@ type LoginStart struct {
 	NextStep                                     string
 	ExpiresAt                                    time.Time
 	DeviceRequest                                string // "" for a start of no app
+	PendingDigest                                string // "" for a start of no test
 
 	// stateHash carries the consumed row to ParkLoginStart; createdAt is
 	// when the row was stored, or last parked (StoredAt).
@@ -57,7 +60,7 @@ func (s LoginStart) StoredAt() time.Time { return s.createdAt }
 func (s LoginStart) StartedAt() time.Time { return s.ExpiresAt.Add(-LoginStartTTL) }
 
 const loginStartCols = `id, provider_id, state_hash, nonce, pkce_verifier_sealed, purpose, username, keep,
-	verified_subject, verified_email, verified_name, next_step, created_at, expires_at, device_request`
+	verified_subject, verified_email, verified_name, next_step, created_at, expires_at, device_request, pending_digest`
 
 // CreateLoginStart stores a sign-in in flight for the raw state, expiring
 // LoginStartTTL after now, and answers it with its id and expiry. The
@@ -104,10 +107,10 @@ func (db *DB) insertLoginStart(tx *sql.Tx, s LoginStart) error {
 		}
 		sealed = b
 	}
-	_, err := tx.Exec(`INSERT INTO login_starts(`+loginStartCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := tx.Exec(`INSERT INTO login_starts(`+loginStartCols+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.ProviderID, s.stateHash, s.Nonce, sealed, s.Purpose, nullIfEmpty(s.Username), s.Keep,
 		nullIfEmpty(s.VerifiedSubject), nullIfEmpty(s.VerifiedEmail), nullIfEmpty(s.VerifiedName), nullIfEmpty(s.NextStep),
-		toNS(s.createdAt), toNS(s.ExpiresAt), nullIfEmpty(s.DeviceRequest))
+		toNS(s.createdAt), toNS(s.ExpiresAt), nullIfEmpty(s.DeviceRequest), nullIfEmpty(s.PendingDigest))
 	return err
 }
 
@@ -118,11 +121,11 @@ func (db *DB) insertLoginStart(tx *sql.Tx, s LoginStart) error {
 func (db *DB) loadLoginStart(tx *sql.Tx, rawState, step string, now time.Time) (LoginStart, error) {
 	var s LoginStart
 	var sealed []byte
-	var username, subject, email, name, next, request sql.NullString
+	var username, subject, email, name, next, request, digest sql.NullString
 	var created, expires int64
 	err := tx.QueryRow(`SELECT `+loginStartCols+` FROM login_starts WHERE state_hash = ? AND coalesce(next_step, '') = ?`,
 		setupLinkHash(rawState), step).Scan(&s.ID, &s.ProviderID, &s.stateHash, &s.Nonce, &sealed, &s.Purpose, &username,
-		&s.Keep, &subject, &email, &name, &next, &created, &expires, &request)
+		&s.Keep, &subject, &email, &name, &next, &created, &expires, &request, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LoginStart{}, ErrLoginExpired
 	}
@@ -131,6 +134,7 @@ func (db *DB) loadLoginStart(tx *sql.Tx, rawState, step string, now time.Time) (
 	}
 	s.Username, s.VerifiedSubject, s.VerifiedEmail, s.VerifiedName, s.NextStep, s.DeviceRequest =
 		username.String, subject.String, email.String, name.String, next.String, request.String
+	s.PendingDigest = digest.String
 	s.createdAt, s.ExpiresAt = fromNS(created), fromNS(expires)
 	if !now.Before(s.ExpiresAt) {
 		return LoginStart{}, ErrLoginExpired
@@ -169,6 +173,17 @@ func (db *DB) ConsumeLoginStart(rawState string, now time.Time) (s LoginStart, e
 			return err
 		}
 		return deleteLoginStart(tx, s.ID)
+	})
+	return s, err
+}
+
+// LiveLoginStart answers the unparked, unexpired start the raw state names
+// and leaves it stored for the callback to consume; an unknown state, a
+// parked start and an expired one are ErrLoginExpired. It only reads.
+func (db *DB) LiveLoginStart(rawState string, now time.Time) (s LoginStart, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		s, err = db.loadLoginStart(tx, rawState, "", now)
+		return err
 	})
 	return s, err
 }

@@ -129,8 +129,8 @@ func hashPassword(w http.ResponseWriter, password string) (string, bool) {
 //
 // passwordHash is the caller's bcrypt of req.Password, an argument rather
 // than a computation here because a batch hashes ONE password for every share
-// it edits.
-func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
+// it edits. What the edit changed is recorded as the caller's (r).
+func (h *handler) applyEdit(r *http.Request, v shareView, u metadb.User, req shareUpdate,
 	passwordHash string) (shareView, error) {
 	plan, err := h.planEdit(v, u, &req)
 	if err != nil {
@@ -166,6 +166,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
+	hiddenBefore := h.auditHidden(v.ID, plan.filters)
 	// Sources first, so a source added in the same request is one the
 	// filters below can name.
 	if req.Sources != nil {
@@ -190,7 +191,12 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
-	return h.view(v.ID)
+	after, err := h.view(v.ID)
+	if err == nil {
+		h.auditShareEdit(r, v, after, actions, req.Listing != nil || req.Media != nil || req.Entry != nil)
+		h.auditLinkedFilters(r, after, plan.filters, hiddenBefore)
+	}
+	return after, err
 }
 
 // editPlan is what an edit's checks settle before anything is written: the
@@ -779,7 +785,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	edited, err := h.applyEdit(v, a.OwnerUser, req, hash)
+	edited, err := h.applyEdit(r, v, a.OwnerUser, req, hash)
 	if err != nil {
 		writeRefusal(w, err)
 		return

@@ -101,6 +101,7 @@ func TestCookieSessionRefusedOnByteRoutes(t *testing.T) {
 		"GET /api/shares/{id}/poster",
 		"GET /api/shares/{id}/thumbs/{slug}",
 		"GET /api/admin/log",
+		"GET /api/audit/export",
 	} {
 		if cookieRoutes[key] != cookieBytes {
 			t.Errorf("%s is not classified cookieBytes", key)

@@ -29,6 +29,9 @@ var MaxTokensPerAccount = 200
 // boundary.
 const MaxLabelBytes = 128
 
+// ClampLabel is label as a token row stores it (clampLabel).
+func ClampLabel(label string) string { return clampLabel(label) }
+
 // clampLabel cuts label to MaxLabelBytes without splitting a character.
 func clampLabel(label string) string {
 	label = strings.Map(func(r rune) rune {
@@ -52,16 +55,17 @@ func clampLabel(label string) string {
 // that two mints cannot collide. keep names tokens the account's trim must
 // not sign out (trimTokens).
 func insertToken(tx *sql.Tx, name, label string, now time.Time, keep ...string) (string, error) {
-	return insertTokenCreatedAt(tx, name, label, secs(now), keep...)
+	return insertTokenCreatedAt(tx, name, label, secs(now), now, keep...)
 }
 
-// insertTokenCreatedAt is insertToken recording createdAt verbatim.
-func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, keep ...string) (string, error) {
+// insertTokenCreatedAt is insertToken recording createdAt verbatim, the
+// account's trim judging at now.
+func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt, now time.Time, keep ...string) (string, error) {
 	raw, id, err := insertTokenRow(tx, name, label, createdAt)
 	if err != nil {
 		return "", err
 	}
-	return raw, trimTokens(tx, name, append(keep, id))
+	return raw, trimTokens(tx, name, now, append(keep, id))
 }
 
 // insertTokenRow stores a new device token created at createdAt and answers
@@ -79,15 +83,38 @@ func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, i
 	return raw, id, nil
 }
 
-// trimTokens signs out the account's least recently used tokens past
-// MaxTokensPerAccount, never one keep names and never one that signed in a
-// computer by phone or a web session still listed (via_token): deleting it
-// would detach those from the cascade that revokes them with it
-// (RevokeTokenCascade), so the next least recently used token goes instead.
-func trimTokens(tx *sql.Tx, name string, keep []string) error {
+// trimTokens brings the account back to MaxTokensPerAccount sign-ins.
+// Past it, it first deletes every sign-in of the account that has ended at
+// now (Token.Ended's rule, the rows PruneEndedTokens and PruneWebSessions
+// delete), so no live device goes while an ended row remains. It then signs
+// out the least recently used tokens still past the cap, never one keep
+// names and never one that signed in a computer by phone or a web session
+// still listed (via_token): deleting it would detach those from the cascade
+// that revokes them with it (RevokeTokenCascade), so the next least
+// recently used token goes instead.
+func trimTokens(tx *sql.Tx, name string, now time.Time, keep []string) error {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
 		return err
+	}
+	if n <= MaxTokensPerAccount {
+		return nil
+	}
+	ended, err := queryStrings(tx, `SELECT id FROM tokens WHERE username = ?1 AND (
+		(kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?2)
+		OR (kind = ?3 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2)))`,
+		name, toNS(now), TokenKindWeb)
+	if err != nil {
+		return err
+	}
+	for _, id := range ended {
+		if slices.Contains(keep, id) {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM tokens WHERE id = ?`, id); err != nil {
+			return err
+		}
+		n--
 	}
 	if n <= MaxTokensPerAccount {
 		return nil
@@ -125,7 +152,7 @@ func (db *DB) MintTokenCreatedAt(name, label string, createdAt time.Time) (raw s
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		raw, err = insertTokenCreatedAt(tx, name, label, createdAt)
+		raw, err = insertTokenCreatedAt(tx, name, label, createdAt, time.Now())
 		return err
 	})
 	return
@@ -165,21 +192,33 @@ func (db *DB) mintIfPasswordIs(name, passwordHash, code string, now time.Time, m
 
 // UserByToken resolves a bearer token, never a web session: a web row holds
 // a different hash of its value (WebSessionHash), and a row of kind 'web' is
-// refused whatever it holds. The token's last-used stamp moves at
-// most once an hour, so a busy client does not write on every request. The
-// token row and the user are read together in one transaction. client is
-// this request's X-HyperDrop-Client header, parsed; a non-empty value that
-// differs from the row is written onto the token.
+// refused whatever it holds. A token whose end (expires_at) has passed is
+// deleted and answers ErrBadCredentials, like an unknown one. The token's
+// last-used stamp moves at most once an hour, so a busy client does not
+// write on every request. The token row and the user are read together in
+// one transaction. client is this request's X-HyperDrop-Client header,
+// parsed; a non-empty value that differs from the row is written onto the
+// token.
 func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
+	return db.userByToken(raw, client, time.Now())
+}
+
+// userByToken is UserByToken at now.
+func (db *DB) userByToken(raw string, client ClientInfo, now time.Time) (User, error) {
 	h := TokenHash(raw)
 	var u User
-	var lastUsed sql.NullInt64
+	var lastUsed, expires sql.NullInt64
 	var storedVersion string
+	ended := false
 	err := db.read(func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRow(`SELECT username, last_used_at, client_version FROM tokens WHERE sha256 = ? AND kind IS NOT ?`, h, TokenKindWeb).
-			Scan(&name, &lastUsed, &storedVersion); err != nil {
+		if err := tx.QueryRow(`SELECT username, last_used_at, client_version, expires_at FROM tokens WHERE sha256 = ? AND kind IS NOT ?`,
+			h, TokenKindWeb).Scan(&name, &lastUsed, &storedVersion, &expires); err != nil {
 			return err
+		}
+		if expires.Valid && !now.Before(fromNS(expires.Int64)) {
+			ended = true
+			return nil
 		}
 		var err error
 		u, err = scanUser(tx, name)
@@ -191,7 +230,13 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	now := time.Now()
+	if ended {
+		_ = db.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM tokens WHERE sha256 = ? AND kind IS NULL AND expires_at <= ?`, h, toNS(now))
+			return err
+		})
+		return User{}, ErrBadCredentials
+	}
 	if !u.Active(now) {
 		return User{}, ErrInactive
 	}
@@ -366,10 +411,11 @@ func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live 
 }
 
 // TokenHolder reports whether tokenID is a live token at now, the account
-// it belongs to and its kind: a device token while its row exists, a web
-// session while it is also inside its idle and absolute limits, and either
-// only while the account is active. One lookup by the tokens table's key;
-// it writes nothing.
+// it belongs to and its kind: a device token while its row exists and
+// before its end when it has one (expires_at), a web session while it is
+// also inside its idle and absolute limits, and either only while the
+// account is active. One lookup by the tokens table's key; it writes
+// nothing.
 func (db *DB) TokenHolder(tokenID string, now time.Time) (name, kind string, live bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		var idle, expires, accountExpires sql.NullInt64
@@ -387,6 +433,8 @@ func (db *DB) TokenHolder(tokenID string, now time.Time) (name, kind string, liv
 		live = u.Active(now)
 		if kind == TokenKindWeb {
 			live = live && idle.Valid && expires.Valid && now.Before(fromNS(idle.Int64)) && now.Before(fromNS(expires.Int64))
+		} else if expires.Valid {
+			live = live && now.Before(fromNS(expires.Int64))
 		}
 		return nil
 	})

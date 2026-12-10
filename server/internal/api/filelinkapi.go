@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -55,11 +56,13 @@ func (h *handler) mintFileLinks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	had := h.auditFileKeys(v.ID)
 	keys, err := h.db.MintFileKeys(v.ID, body.Slugs, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditFileLinks(r, auditlog.ActFileLinkMinted, v, keys, had)
 	type link struct {
 		Slug    string `json:"slug"`
 		FileKey string `json:"fileKey"`
@@ -86,9 +89,13 @@ func (h *handler) stopFileLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not a file slug")
 		return
 	}
+	had := h.auditFileKeys(v.ID)
 	if err := h.db.StopFileKey(v.ID, slug, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if _, held := had[slug]; held {
+		h.auditFileLinks(r, auditlog.ActFileLinkRevoked, v, map[string]string{slug: ""}, nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

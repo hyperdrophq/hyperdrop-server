@@ -156,5 +156,6 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 			"Who people can share with was changed after this person was added. Change it in Team settings.")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.settings())
+	h.auditSetting(r, "whoSeesWhom", string(metadb.WhoNobody), string(metadb.WhoEveryone))
+	h.writeSettings(w)
 }

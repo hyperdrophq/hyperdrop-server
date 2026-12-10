@@ -5,11 +5,14 @@
 package api
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/linked"
@@ -163,6 +166,13 @@ type handler struct {
 	// loginStarts holds which address made each company sign-in in flight
 	// (loginflow.go), in memory only.
 	loginStarts loginStartBook
+	// postedAnswers holds the checked results of the answers posted to a
+	// company login's ACS until the callback takes them (loginacs.go), in
+	// memory only.
+	postedAnswers *answerBook
+	// pasteReads spaces the provider reads of each paste link after one
+	// failed (loginsetup.go), in memory only.
+	pasteReads pasteReadBook
 	// rechecks is the membership recheck's loop (rostercheck.go).
 	rechecks passLoop
 	// recheckBudget bounds one login's recheck pass; zero is
@@ -180,6 +190,21 @@ type handler struct {
 	syncBudget time.Duration
 	// groupPasses is the group pass's loop (grouppass.go).
 	groupPasses passLoop
+	// setupRefreshes is the loop that reads again what the company logins'
+	// details were read from (loginrefresh.go).
+	setupRefreshes passLoop
+	// metadataReadHook, when set, is called with a login's id between a
+	// refresh's read of its metadata and the write of what it read, a test's
+	// seam into that moment.
+	metadataReadHook func(id string)
+	// answerCheckHook, when set, is called as the ACS checks a posted
+	// answer, just before the provider judges it: a test's count of the
+	// checks run.
+	answerCheckHook func()
+	// startClaimedHook, when set, is called once the ACS has claimed a
+	// post's start, before it reads again whether the start is live: a
+	// test's seam into that moment.
+	startClaimedHook func()
 	// groupPassBudget bounds one group pass; zero is groupPassLimit.
 	groupPassBudget time.Duration
 	// groupCallBudget bounds what an admin request about user groups asks
@@ -190,6 +215,55 @@ type handler struct {
 	// or the group pass claims a group it listed, and "write", between reading who is bound
 	// and writing the members.
 	groupSyncHook func(step string)
+	// scimRate holds each company login's SCIM token to its rate, keyed by
+	// the login's id (newSCIMLimiter, scimauth.go).
+	scimRate *createLimiter
+	// scimClock, scimStore and scimWait, when set, are the SCIM endpoint's
+	// clock, storage and wait for a token in place of the wall clock, the
+	// database and a timer: the tests' seams.
+	scimClock func() time.Time
+	scimWait  func(ctx context.Context, d time.Duration) error
+	scimStore scimStore
+	// auditLog is the audit log's writer (audit.go, auditswitch.go); never
+	// nil, and off unless its switch is on.
+	auditLog *auditlog.Log
+	// auditSwitch holds the one move of the audit log's switch in flight,
+	// an administrator's or the reread of the stored switch
+	// (auditswitch.go).
+	auditSwitch chan struct{}
+	// auditRereadFailed is true while the reread of the stored switch
+	// fails, so the log says so once.
+	auditRereadFailed atomic.Bool
+	// auditBuilt, when set, runs each time an audit entry is built: the
+	// tests' seam.
+	auditBuilt func()
+	// auditAppended, when set, is handed each entry as it is appended: the
+	// tests' seam onto what the log is given, without waiting on its
+	// writer.
+	auditAppended func(auditlog.Entry)
+	// auditTransfers is the transfers written in the last
+	// auditTransferWindow (audit.go); empty while the log is off.
+	auditTransfers transferTable
+	// auditOnce is the refusals written once per address, or per share,
+	// and block or window (auditaccess.go); empty while the log is off.
+	auditOnce transferTable
+	// auditVisitors bounds the visitor cookies one address is told apart by
+	// at one share (visitorCap); empty while the log is off.
+	auditVisitors visitorCap
+	// auditVisitCap caps the visitors' reads each address writes, and
+	// counts the rest (auditcap.go); empty while the log is off.
+	auditVisitCap visitCap
+	// visitSummaries is the loop that writes auditVisitCap's counts.
+	visitSummaries passLoop
+	// auditTickets holds the audit export tickets the web client trades
+	// its session for (auditapi.go), in memory only.
+	auditTickets auditTicketBook
+	// auditExporting is true while an export of the audit log runs: one at
+	// a time per server (auditapi.go).
+	auditExporting atomic.Bool
+	// exportAudit, when set, writes an export in place of Store.Export: the
+	// tests' seam.
+	exportAudit func(ctx context.Context, s *auditlog.Store, w io.Writer, format string, f auditlog.Filter) (int64, error)
 	// changesHook, when set, is called by GET /api/shares/changes between
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.
@@ -234,7 +308,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/identities/{provider}", h.admin(h.unlinkMe))
 	mux.Handle("POST /api/users/{name}/identities", h.admin(h.linkUser))
 	mux.Handle("DELETE /api/users/{name}/identities/{provider}", h.admin(h.unlinkUser))
-	// Setting a company login up (loginadmin.go, loginsetup.go): an admin's
+	// Setting a company login up (loginadmin.go, loginsetup.go, logintest.go): an admin's
 	// routes, and the paste page through which someone else hands over the
 	// provider's app credentials, whose link is the credential. Literal
 	// segments under {id}, so no wildcard meets them.
@@ -245,6 +319,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/login-providers/{id}", h.admin(h.deleteLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/credentials", h.admin(h.postProviderCredentials))
 	mux.Handle("DELETE /api/login-providers/{id}/credentials", h.admin(h.deleteProviderCredentials))
+	mux.Handle("POST /api/login-providers/{id}/directory", h.admin(h.postLoginDirectory))
+	mux.Handle("POST /api/login-providers/{id}/scim-token", h.admin(h.postSCIMToken))
+	mux.Handle("DELETE /api/login-providers/{id}/scim-token", h.admin(h.deleteSCIMToken))
+	mux.Handle("GET /api/login-providers/{id}/scim-people", h.admin(h.listSCIMPeople))
+	mux.Handle("POST /api/login-providers/{id}/scim-people/{scimId}/resolve", h.admin(h.resolveSCIMPerson))
+	mux.Handle("POST /api/login-providers/{id}/test", h.admin(h.testLoginProvider))
 	mux.Handle("POST /api/login-providers/{id}/setup-link", h.admin(h.postSetupLink))
 	mux.Handle("GET /api/login-providers/{id}/members", h.admin(h.providerMembers))
 	mux.Handle("GET /api/login-providers/{id}/picks", h.admin(h.listPicks))
@@ -429,6 +509,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/users/{name}", h.admin(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/admin/log", h.admin(h.adminLog))
+	// The audit log (auditapi.go): the list and the export, for an
+	// administrator, whose web session must be elevated; the export takes a
+	// device token or a ticket, never the web session.
+	mux.Handle("GET /api/audit", h.adminRead(h.auditList))
+	mux.Handle("POST /api/audit/export-ticket", h.admin(h.auditExportTicket))
+	mux.Handle("GET /api/audit/export", h.adminOrTicket(h.auditExport))
 	// The upload speed probe counts and discards its body; it is not
 	// admin-only, since guests upload too.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
@@ -484,10 +570,41 @@ func (h *handler) routes() http.Handler {
 	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
-	// A company login's two pages (loginflow.go): the start sends the
-	// browser to the provider, which sends it back to the callback.
+	// A company login's pages (loginflow.go): the start sends the browser
+	// to the provider, which sends it back to the callback. A provider that
+	// answers by HTTP-POST posts its answer to the ACS, which keeps it for
+	// the callback, and reads the login's service provider metadata from
+	// its entity id (loginacs.go).
 	mux.HandleFunc("GET /login/{id}/start", h.loginStart)
 	mux.HandleFunc("GET /login/{id}/callback", h.loginCallback)
+	mux.HandleFunc("POST /login/{id}/acs", h.loginACS)
+	mux.HandleFunc("GET /login/{id}/metadata", h.loginSPMetadata)
+	// The SCIM endpoint a company login's directory pushes its people and
+	// groups to (scim.go), each route behind the directory's token
+	// (scimauth.go). The catch-all answers /Bulk and /Me 501 and any other
+	// path 404, in SCIM's shape.
+	mux.HandleFunc("GET /scim/v2/ServiceProviderConfig", h.scimAuth(h.scimServiceProviderConfig))
+	mux.HandleFunc("GET /scim/v2/ResourceTypes", h.scimAuth(h.scimResourceTypes))
+	mux.HandleFunc("GET /scim/v2/ResourceTypes/{name}", h.scimAuth(h.scimResourceType))
+	mux.HandleFunc("GET /scim/v2/Schemas", h.scimAuth(h.scimSchemas))
+	mux.HandleFunc("GET /scim/v2/Schemas/{name}", h.scimAuth(h.scimSchema))
+	mux.HandleFunc("GET /scim/v2/Users", h.scimAuth(h.scimUsers))
+	mux.HandleFunc("POST /scim/v2/Users", h.scimAuth(h.scimUserCreate))
+	mux.HandleFunc("GET /scim/v2/Users/{id}", h.scimAuth(h.scimUser))
+	mux.HandleFunc("PUT /scim/v2/Users/{id}", h.scimAuth(h.scimUserPut))
+	mux.HandleFunc("PATCH /scim/v2/Users/{id}", h.scimAuth(h.scimUserPatch))
+	mux.HandleFunc("DELETE /scim/v2/Users/{id}", h.scimAuth(h.scimUserDelete))
+	mux.HandleFunc("GET /scim/v2/Groups", h.scimAuth(h.scimGroups))
+	mux.HandleFunc("POST /scim/v2/Groups", h.scimAuth(h.scimGroupCreate))
+	mux.HandleFunc("GET /scim/v2/Groups/{id}", h.scimAuth(h.scimGroup))
+	mux.HandleFunc("PUT /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupPut))
+	mux.HandleFunc("PATCH /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupPatch))
+	mux.HandleFunc("DELETE /scim/v2/Groups/{id}", h.scimAuth(h.scimGroupDelete))
+	mux.HandleFunc("GET /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("POST /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("PUT /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("PATCH /scim/v2/{path...}", h.scimAuth(h.scimOther))
+	mux.HandleFunc("DELETE /scim/v2/{path...}", h.scimAuth(h.scimOther))
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.

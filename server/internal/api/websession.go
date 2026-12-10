@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -79,15 +80,23 @@ func (h *handler) webCookieAccepted(r *http.Request) bool {
 }
 
 // webAuth is h.auth for a route only a web session calls: a bearer caller
-// is refused 400 web-session-only.
+// is refused 400 web-session-only (webSessionOnly).
 func (h *handler) webAuth(next http.HandlerFunc) http.Handler {
 	return h.auth(func(w http.ResponseWriter, r *http.Request) {
-		if h.callerToken(r).Kind != metadb.TokenKindWeb {
-			writeErrorCode(w, http.StatusBadRequest, "web-session-only", "this route is for the web client's session")
-			return
+		if h.webSessionOnly(w, r) {
+			next(w, r)
 		}
-		next(w, r)
 	})
+}
+
+// webSessionOnly reports whether the authenticated caller is a web session,
+// and answers a bearer caller 400 web-session-only itself otherwise.
+func (h *handler) webSessionOnly(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerToken(r).Kind != metadb.TokenKindWeb {
+		writeErrorCode(w, http.StatusBadRequest, "web-session-only", "this route is for the web client's session")
+		return false
+	}
+	return true
 }
 
 // webSignIn signs a browser in: the login's own path (signIn), so its
@@ -142,7 +151,9 @@ func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.writeWebSession(w, u, raw, req.Keep, now)
+	h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), req.TOTP)
+	h.auditSignIn(r, u.Username, metadb.SignInMethodPassword, label)
+	h.writeWebSession(w, u, raw, now)
 }
 
 // codeLockout answers the lockout of a sign-in whose second-factor codes
@@ -161,25 +172,71 @@ func (h *handler) codeLockout(r *http.Request, codes string) func(http.ResponseW
 	}
 }
 
-// setWebSession sets the cookies of a web session a browser signed in to
-// at now: the session cookie, and on a kept session a fresh known-browser
-// cookie for u (mintKnownCookie).
-func (h *handler) setWebSession(w http.ResponseWriter, u metadb.User, raw string, keep bool, now time.Time) {
-	setWebCookie(w, raw, keep)
-	if keep {
+// setSessionCookie sets the cookie of the web session tok whose value is
+// raw: a kept session's lives until the session's end as at now, a public
+// one's as long as the browser.
+func setSessionCookie(w http.ResponseWriter, raw string, tok metadb.Token, now time.Time) {
+	c := newWebCookie(raw)
+	if tok.Keep {
+		c.MaxAge = max(1, int(tok.ExpiresAt.Sub(now)/time.Second))
+	}
+	http.SetCookie(w, c)
+}
+
+// restateSession sets the calling browser's session cookie again from the
+// session's row, after a write in the request that may have given the
+// session an earlier end (a bind, metadb.BindIdentity), so the cookie lives
+// no longer than the session. A request carrying no session of the account
+// name sets nothing.
+func (h *handler) restateSession(w http.ResponseWriter, r *http.Request, name string, now time.Time) {
+	c, err := r.Cookie(webCookie)
+	if err != nil || c.Value == "" {
+		return
+	}
+	u, err := h.db.User(name)
+	if err != nil {
+		return
+	}
+	if tok := tokenNamed(u, metadb.WebSessionHash(c.Value)); tok.ID != "" {
+		setSessionCookie(w, c.Value, tok, now)
+	}
+}
+
+// setWebSession sets the cookies of the web session u holds whose value is
+// raw, which a browser signed in to at now: the session cookie, living as
+// long as the session's row says (setSessionCookie), and on a kept session a
+// fresh known-browser cookie for u (mintKnownCookie).
+func (h *handler) setWebSession(w http.ResponseWriter, u metadb.User, raw string, now time.Time) {
+	tok := tokenNamed(u, metadb.WebSessionHash(raw))
+	setSessionCookie(w, raw, tok, now)
+	if tok.Keep {
 		h.mintKnownCookie(w, u, now)
 	}
 }
 
+// sessionOut is a web sign-in's answer for the session tok: its keep, its
+// end and its idle limit, as its row holds them.
+func sessionOut(tok metadb.Token) map[string]any {
+	return map[string]any{"keep": tok.Keep, "expiresAt": tok.ExpiresAt,
+		"idleSeconds": int(metadb.WebSessionIdle(tok.Keep, tok.Limited) / time.Second)}
+}
+
 // writeWebSession is a web sign-in's answer: the cookies (setWebSession)
-// and 200 {"user", "session": {"keep", "expiresAt", "idleSeconds"}}, never
-// the session's value or any token.
-func (h *handler) writeWebSession(w http.ResponseWriter, u metadb.User, raw string, keep bool, now time.Time) {
-	idle, absolute := metadb.WebSessionLimits(keep)
-	h.setWebSession(w, u, raw, keep, now)
-	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
-		"keep": keep, "expiresAt": now.Add(absolute), "idleSeconds": int(idle / time.Second),
-	}})
+// and 200 {"user", "session": {"keep", "expiresAt", "idleSeconds"}}, read
+// from the session's row, never the session's value or any token. u read
+// before the session was minted is read again.
+func (h *handler) writeWebSession(w http.ResponseWriter, u metadb.User, raw string, now time.Time) {
+	hash := metadb.WebSessionHash(raw)
+	if tokenNamed(u, hash).ID == "" {
+		fresh, err := h.db.User(u.Username)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		u = fresh
+	}
+	h.setWebSession(w, u, raw, now)
+	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": sessionOut(tokenNamed(u, hash))})
 }
 
 // webSessionInfo answers who is signed in and the calling session's limits.
@@ -215,9 +272,13 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, err := r.Cookie(webCookie); err == nil {
-		if err := h.db.EndWebSession(c.Value); err != nil {
+		name, label, err := h.db.EndWebSessionOf(c.Value)
+		if err != nil {
 			writeRefusal(w, err)
 			return
+		}
+		if name != "" {
+			h.auditSignedOut(r, name, label)
 		}
 	}
 	clearWebCookie(w)
@@ -254,6 +315,7 @@ func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActElevation, "")
 	writeJSON(w, http.StatusOK, map[string]any{"elevatedUntil": until})
 }
 

@@ -45,8 +45,13 @@ func codeAt(t testing.TB, secret string, offset int64) string {
 // seededAdminCode has not spent, which seededAdminCode then no longer uses.
 func enableTOTP(t *testing.T, h http.Handler, token, password string) (secret string, recovery []string) {
 	t.Helper()
-	if f, ok := seededFactors[t]; ok && token == testToken {
+	seededFactorsMu.Lock()
+	f, ok := seededFactors[t]
+	if ok && token == testToken {
 		seededFactors[t] = seededFactor{secret: f.secret}
+	}
+	seededFactorsMu.Unlock()
+	if ok && token == testToken {
 		return f.secret, f.recovery
 	}
 	rec := doReq(t, h, "POST", "/api/me/totp", token, `{"currentPassword":"`+password+`"}`)

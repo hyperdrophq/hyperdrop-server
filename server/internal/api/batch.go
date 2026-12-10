@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -87,9 +88,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		writeBatchResult(w, committed, err)
 	}
 	var total int64
-	add := func(f metadb.File) {
+	add := func(f metadb.File, action string) {
 		total += f.Size
 		committed = append(committed, toFileOut(fileView{File: f}))
+		h.auditFile(r, action, v, f)
 	}
 	// The entries whose paths are new or pending wait in a run and commit
 	// together (commitRun): their parts are staged unsynced, and the run's
@@ -100,7 +102,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	flush := func() error {
 		files, err := h.commitRun(v.ID, a, run)
 		for _, f := range files {
-			add(f)
+			add(f, auditlog.ActFileAdded)
 		}
 		return err
 	}
@@ -155,12 +157,13 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			stop(entryRefusal(hdr.Name, err))
 			return
 		}
+		replacing := err == nil && !held.Pending
 		// An entry replacing a committed file commits on its own, as a
 		// single PUT does, its bytes synced before its rename: in a run, a
 		// crash would leave its new bytes under the old row's size and hash
 		// until the run's rows were written. So does every entry of a text
 		// share, whose one file each entry is checked against.
-		if v.Text || err == nil && !held.Pending {
+		if v.Text || replacing {
 			if err := flush(); err != nil {
 				answer(err)
 				return
@@ -170,7 +173,11 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 				answer(err)
 				return
 			}
-			add(f)
+			action := auditlog.ActFileAdded
+			if replacing {
+				action = auditlog.ActFileReplaced
+			}
+			add(f, action)
 			// v.Files is a snapshot taken before the loop started: a text
 			// share holding no file yet would otherwise pass
 			// textShareRefusal on every entry, this batch's own earlier

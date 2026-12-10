@@ -87,8 +87,9 @@ func (h *handler) groupPass(ctx context.Context, now time.Time) {
 }
 
 // groupPassLogin syncs, at now, each group following a user group of the
-// login stored as p, unless the login is off, unverified or held by its
-// daily run.
+// login stored as p (followedByHand: never a group the company's directory
+// pushes, whatever that directory's state), unless the login is off,
+// unverified or held by its daily run.
 func (h *handler) groupPassLogin(ctx context.Context, p metadb.LoginProvider, now time.Time) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -98,7 +99,7 @@ func (h *handler) groupPassLogin(ctx context.Context, p metadb.LoginProvider, no
 	if !p.Enabled || !p.HasCredentials || p.VerifiedAt == nil {
 		return
 	}
-	groups, err := h.db.FollowingGroups(p.ID)
+	groups, err := h.followedByHand(p.ID)
 	if err != nil {
 		log.Printf("company login %s: the group pass could not read its groups: %v", p.ID, err)
 		return
@@ -110,7 +111,7 @@ func (h *handler) groupPassLogin(ctx context.Context, p metadb.LoginProvider, no
 		return
 	}
 	defer h.syncs.release(p.ID)
-	login, ug, err := h.userGroupsOf(p.ID)
+	login, ug, err := h.userGroupsOf(ctx, p.ID)
 	if err != nil {
 		var r *refusal
 		if !errors.As(err, &r) && !errors.Is(err, metadb.ErrProviderNotReady) {

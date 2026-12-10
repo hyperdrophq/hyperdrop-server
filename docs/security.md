@@ -569,6 +569,13 @@ only where this server's own certificate does. Neither field is part of the conn
 or an old own domain's custom DDNS recipe with its DNS provider credentials, in plaintext (mode
 0600), with the same reach as the `ddns` file's. Stopping the forward deletes them from it.
 
+**`<data>/audit.db`**, present only once an administrator turned the audit log on, holds in the
+clear what the log records: account names, the IP addresses and browser strings of visitors and
+signed-in people, the first 16 hex characters of a keyed hash (HMAC under the server's own secret)
+of each visitor's cookie, or without one of the address and browser string, from which the cookie
+cannot be recovered, share and file names as they were, and every change the entries describe. It holds no password, code, token, cookie
+value, file-link key or query string. It is not part of the daily backup.
+
 **`<data>/certmagic`** holds the TLS private keys.
 
 Treat the whole data directory, and every copy of it, as secret. The database alone is the least

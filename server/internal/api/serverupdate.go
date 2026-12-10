@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/updatesig"
 )
@@ -207,6 +208,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.audit(r, auditlog.ActServerUpdated, auditWhat{Target: "server"})
 	// 202: the swap, the restart and the health check all happen after this
 	// response, and this process is about to be replaced. The client watches
 	// /api/health for the version to change.

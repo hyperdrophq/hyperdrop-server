@@ -45,10 +45,10 @@ func companyVolume(t *testing.T) (string, *metadb.DB) {
 	if err := db.SetWhoSeesWhom(metadb.WhoEveryone, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: "U1", Username: "anna", Email: "anna@example.com"}, true, now); err != nil {
+	if err := db.BindIdentity(metadb.Identity{ProviderID: p.ID, Subject: "U1", Username: "anna", Email: "anna@example.com"}, true, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	return dir, db
@@ -62,7 +62,7 @@ func bindAdmin(t *testing.T, db *metadb.DB, name, subject string) {
 	if err != nil || len(ps) != 1 {
 		t.Fatalf("providers: %v %v", ps, err)
 	}
-	if err := db.BindIdentity(metadb.Identity{ProviderID: ps[0].ID, Subject: subject, Username: name}, false, time.Now()); err != nil {
+	if err := db.BindIdentity(metadb.Identity{ProviderID: ps[0].ID, Subject: subject, Username: name}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

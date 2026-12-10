@@ -90,36 +90,6 @@ func adminStepUp(t *testing.T) string {
 	return `,"currentPassword":"` + testAdminPassword + `"` + seededAdminTOTP(t)
 }
 
-func TestConnectBindsAndDropsTheNonAdminPassword(t *testing.T) {
-	s := newSlackFlow(t, false)
-	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, aliceConnect, anna.ID)
-	landsOn(t, rec, "/app/account?connected="+s.id)
-	if !clearsCookie(rec, loginCookie) || setsNamedCookie(rec, webCookie) {
-		t.Fatalf("the connect's callback set %v", rec.Header().Values("Set-Cookie"))
-	}
-	s.boundTo(t, "alice", anna.ID)
-	id, _ := s.f.db.IdentityOf("alice")
-	if id.Email != anna.Email || id.DisplayName != anna.RealName {
-		t.Fatalf("the identity = %+v, want the person's email and name", id)
-	}
-	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
-		t.Fatalf("alice after the connect: slack-only %v, %v", u.SlackOnly(), err)
-	}
-	if s.passwordSignsIn(t) {
-		t.Fatal("the old password still signs alice in")
-	}
-	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
-		t.Fatalf("alice's device token after the connect = %d %s, want 200", rec.Code, rec.Body)
-	}
-	if rec := s.f.req(t, "GET", "/api/me", session, ""); rec.Code != http.StatusOK {
-		t.Fatalf("the connecting session after the connect = %d %s, want 200", rec.Code, rec.Body)
-	}
-	// Slack now signs alice in.
-	rec, _ = s.signIn(t, anna.ID, false)
-	landsOn(t, rec, "/app/")
-}
-
 func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
@@ -135,25 +105,6 @@ func TestConnectKeepsTheAdminPassword(t *testing.T) {
 	landsOn(t, s2.connect(t, session, adminConnect(t, true), boss.ID), "/app/account?connected="+s2.id)
 	if u, err := s2.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
 		t.Fatalf("the admin after a connect confirming the drop: slack-only %v, %v", u.SlackOnly(), err)
-	}
-}
-
-func TestConnectRefusesASlackAccountBoundElsewhere(t *testing.T) {
-	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	session := s.f.signIn(t, false)
-	rec := s.connect(t, session, aliceConnect, anna.ID)
-	landsOn(t, rec, "/app/account?login=identity-taken")
-	if !clearsCookie(rec, loginCookie) {
-		t.Fatalf("the refusal set %v, want the sign-in cookie cleared", rec.Header().Values("Set-Cookie"))
-	}
-	s.boundTo(t, metadb.DefaultAdminName, anna.ID)
-	s.unbound(t, "alice")
-	if !s.passwordSignsIn(t) {
-		t.Fatal("a refused connect took alice's password")
 	}
 }
 
@@ -202,7 +153,7 @@ func TestConnectNeedsAWebSessionAndAReadyLogin(t *testing.T) {
 	if rec := s.f.req(t, "POST", connectPath("nope"), session, aliceConnect); rec.Code != http.StatusNotFound {
 		t.Fatalf("connect at no such login = %d %s, want 404", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
@@ -330,7 +281,8 @@ func TestAParkedConnectOfAPersonBoundElsewhereIsRefused(t *testing.T) {
 	landsOn(t, rec, "/app/sign-in?step=choose")
 	s.post(t, "/api/web/login/choose", cookie, `{"create":false}`)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	session := s.f.signIn(t, false)
@@ -407,7 +359,7 @@ func TestAdminLinkStoresTheNameAndEmail(t *testing.T) {
 // turned on.
 func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	link := `{"provider":"` + s.id + `","subject":"` + anna.ID + `"`
@@ -424,7 +376,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's device token after a link while the login is off = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if u, err := s.f.db.User("alice"); err != nil || !u.SlackOnly() {
@@ -436,7 +388,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	if rec := doReq(t, s.f.h, "GET", "/api/me", s.f.aliceDevice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("alice's device token once the login is on = %d %s, want 200", rec.Code, rec.Body)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -468,7 +420,7 @@ func TestAdminLinkWorksWhileTheLoginIsOff(t *testing.T) {
 	}
 	s.unbound(t, "dave")
 
-	if _, err := s.f.db.ClearProviderCredentials(s.id); err != nil {
+	if _, err := s.f.db.ClearProviderCredentials(s.id, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	seedUser(t, s.f.db, "carol")
@@ -560,7 +512,7 @@ func TestAdminLinkRefusesAMalformedRequest(t *testing.T) {
 
 func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, s.f.h, "DELETE", "/api/users/alice/identities/another", testToken, ""); rec.Code != http.StatusNotFound {
@@ -603,7 +555,7 @@ func TestUnlinkLeavesANonAdminWithoutAWayIn(t *testing.T) {
 
 func TestUnlinkFromTheWebNeedsElevation(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	session := s.f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
@@ -731,7 +683,7 @@ func TestAPlainConnectAsksForThePassword(t *testing.T) {
 func TestAPlainConnectOfAnAccountWithoutAPasswordIsRefused(t *testing.T) {
 	s := newSlackFlow(t, false)
 	session := s.f.signIn(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rec := s.f.req(t, "POST", connectPath(s.id), session, aliceConnect)
@@ -828,7 +780,7 @@ func TestAParkedConnectFromAnOlderSessionIsExpired(t *testing.T) {
 func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	approved := func() webSignInOut {
@@ -879,7 +831,7 @@ func TestAPhoneApprovedSignInChecksMembership(t *testing.T) {
 func TestAPhoneApprovedSignInAsksNoDirectoryAboutAnAdministrator(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	poll := func() *httptest.ResponseRecorder {

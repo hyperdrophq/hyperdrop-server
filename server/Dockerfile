@@ -12,8 +12,12 @@ COPY server/go.mod server/go.sum /src/server/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY core /src/core
 COPY server /src/server
+# HYPERDROP_GO_TAGS (empty unless --build-arg sets it) builds a development
+# server, such as the web end-to-end suite's hyperdrop_devscim build; a
+# published binary comes from platforms/linux/build-server.sh, never from here.
+ARG HYPERDROP_GO_TAGS=
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/hyperdrop-server .
+    CGO_ENABLED=0 go build -trimpath -tags "$HYPERDROP_GO_TAGS" -ldflags "-s -w" -o /out/hyperdrop-server .
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 # The server runs as the fixed uid 10001 and holds only the capability to bind

@@ -80,6 +80,10 @@ func newWebFixtureWith(t *testing.T, appHost string, upd *ddns.Updater, relay st
 	}
 	web.UseDevDir(dev)
 	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web, PushRelay: relay, LoginUnlockKeys: testUnlockKeys()})
+	// A duplicate's copy runs on after the request that started it; it is
+	// stopped before the database closes and the data directory goes
+	// (cleanups run last registered first).
+	t.Cleanup(func() { hd.copies.stop(10 * time.Second) })
 	f := webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, appHost: appHost, web: web,
 		aliceDevice: seedUser(t, b.DB, "alice")}
 	if split {

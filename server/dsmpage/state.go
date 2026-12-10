@@ -1,3 +1,5 @@
+//go:build unix
+
 package dsmpage
 
 import (
@@ -62,6 +64,9 @@ type State struct {
 	PendingAddress *Address `json:"pendingAddress,omitempty"`
 	// LastChange is the last Save's progress or outcome; nil before any.
 	LastChange *ChangeReport `json:"lastChange,omitempty"`
+	// AuditLog is the audit log's switch as the data volume stores it; nil
+	// when it cannot be read (no data folder, or no volume in it yet).
+	AuditLog *bool `json:"auditLog,omitempty"`
 }
 
 // statusFile is the part of the server's status file this page reads
@@ -111,7 +116,42 @@ func (p *page) readState() State {
 	s.Log = p.readLog()
 	s.PendingAddress = p.pendingAddress(conf)
 	s.LastChange = p.lastChange()
+	if dir, ok := p.dataDir(); ok {
+		s.AuditLog = p.auditLogSwitch(dir)
+	}
 	return s
+}
+
+// auditLogSwitch reads the audit log's switch on the volume in dir with the
+// server binary's `audit-log status`, which reads the volume as it is and so
+// runs beside a running server. It answers nil when that fails or prints
+// anything but on or off.
+func (p *page) auditLogSwitch(dir string) *bool {
+	out, err := p.runServer(dir, nil, "", "audit-log", "status")
+	if err != nil {
+		return nil
+	}
+	var on bool
+	switch strings.TrimSpace(out) {
+	case "on":
+		on = true
+	case "off":
+	default:
+		return nil
+	}
+	return &on
+}
+
+// setAuditLog turns the audit log's switch on the volume in dir with the
+// server binary's `audit-log on|off`, which stores the switch only; the
+// server's next start writes audit-on or audit-off as the operator's.
+func (p *page) setAuditLog(dir string, on bool) error {
+	arg := "off"
+	if on {
+		arg = "on"
+	}
+	_, err := p.runServer(dir, nil, "", "audit-log", arg)
+	return err
 }
 
 // messagesFor words the status file for the page. A stopped server's file

@@ -568,13 +568,11 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := tokenNamed(u, metadb.WebSessionHash(raw))
+	h.auditSignIn(r, u.Username, metadb.SignInMethodApproved, tok.Label)
 	h.announceDeviceSignedIn(u, tok.ID, signinannounce.SignIn{Label: signinannounce.LabelOf(tok.Label),
 		Platform: tok.ClientPlatform, ApprovedBy: tok.ApprovedByLabel, At: tok.CreatedAt})
-	idle, absolute := metadb.WebSessionLimits(false)
-	setWebCookie(w, raw, false)
-	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": map[string]any{
-		"keep": false, "expiresAt": minted.Add(absolute), "idleSeconds": int(idle / time.Second),
-	}})
+	setSessionCookie(w, raw, tok, minted)
+	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": sessionOut(tok)})
 }
 
 // claimWebSignIn is a signed-in phone presenting the secret it scanned.

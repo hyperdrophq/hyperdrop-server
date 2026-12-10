@@ -6,7 +6,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
@@ -135,8 +138,9 @@ type fileRoute struct {
 	// that no grant cookie, bearer or ticket of the request opens: /site
 	// takes it (siteNamedAsset) for the subresources of a page a grant
 	// cookie opened. Proven covers non-page files only, as gate's does, and
-	// a page gets the links-off page.
-	linksOffProof func(w http.ResponseWriter, r *http.Request, v shareView) (proven bool)
+	// a page gets the links-off page. Holder is the account the proof was
+	// minted for.
+	linksOffProof func(w http.ResponseWriter, r *http.Request, v shareView) (holder string, proven bool)
 	resolve       func(*http.Request, fileLookup) resolution
 	// iconAddr addresses a share's icon file through this route, for the
 	// links a page that names no icon of its own is given (pageicon.go).
@@ -266,8 +270,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	}
 	noEmbed := rt.noEmbed && v.ownerNoEmbed && !(rt.siteExempt && v.Entry != "")
 	fetch := h.clientFetchOnce(r, v, rt.allowBearer)
-	ownerFetch := func() bool { return fetch().owner }
-	readerFetch := func() bool { return rt.allowBearer && fetch().reads }
+	v.client = fetch
+	ownerFetch := func() bool { return fetch.get().owner }
+	readerFetch := func() bool { return rt.allowBearer && fetch.get().reads }
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
@@ -285,11 +290,15 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// /site grant included.
 	proven := false
 	if o == gateLinksOff && !readerFetch() {
-		if rt.linksOffProof == nil || !rt.linksOffProof(w, r, v) {
+		var holder string
+		if rt.linksOffProof != nil {
+			holder, proven = rt.linksOffProof(w, r, v)
+		}
+		if !proven {
 			h.refuseGate(w, r, o, true)
 			return
 		}
-		proven, v.namedAsset = true, true
+		v.namedAsset, v.namedBy = true, holder
 	} else if rt.gate != nil {
 		var done bool
 		if proven, done = rt.gate(w, r, v); done {
@@ -320,8 +329,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	// A linked share's lookup holds a freshly composed view, which the
-	// gate's verdict on a grant cookie is not part of.
-	files.v.grant, files.v.namedAsset = v.grant, v.namedAsset
+	// gate's verdict on a grant cookie and the client credential are not
+	// part of.
+	files.v.grant, files.v.client = v.grant, v.client
+	files.v.namedAsset, files.v.namedBy = v.namedAsset, v.namedBy
 	v = files.v
 	if v.SourceMissing {
 		// A signed-in client gets an ERROR, never the page: a bearer fetch
@@ -382,7 +393,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// card points og:video at this same URL, and the chat app fetches it with
 	// the same bot User-Agent, so without the escape hatch we would answer our
 	// own preview with HTML and the video would never play. The parameter
-	// grants nothing a human with the link doesn't already have.
+	// grants nothing a human with the link doesn't already have, and serves
+	// only the file a card names as its video (ogVideoServes): on any other
+	// file it is answered as without it. The bytes it serves are recorded
+	// like any other read.
 	//
 	// A live share never honors it, whatever the query string says: fileCard
 	// (preview.go) never emits og:video for a live share, so no legitimate
@@ -390,7 +404,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// would be the one way a bot UA could still pull real bytes off the
 	// sharer's own uplink and cause a job, the exact thing this whole branch
 	// exists to prevent.
-	if isUnfurler(r.UserAgent()) && (v.LiveShare || r.URL.Query().Get(ogMediaParam) != "1") {
+	if isUnfurler(r.UserAgent()) && (r.URL.Query().Get(ogMediaParam) != "1" || !ogVideoServes(v, f)) {
 		h.renderCard(w, h.fileCard(r, files.whole(), f))
 		return
 	}
@@ -420,15 +434,20 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if !ownerFetch() {
 		defer h.dl.begin(v.ID, v.Owner)()
 		// A live share whose sharer is offline answers 503 below, which is a
-		// refusal rather than a read.
-		if !v.LiveShare || h.liveShareReg.Online(v.ID) {
+		// refusal rather than a read. An unfurler's card video fetch moves
+		// bytes but is no visit.
+		if (!v.LiveShare || h.liveShareReg.Online(v.ID)) && !isUnfurler(r.UserAgent()) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
+	// Who reads, for the transfer the answer records: asked here, once the
+	// client credential has been resolved for the count above, so the log
+	// never spends a download ticket the route did not.
+	who := h.publicReader(r, v)
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
 	if v.LiveShare {
-		h.serveLiveShareFile(w, r, v, f, inline)
+		h.serveLiveShareFile(w, r, v, f, inline, who)
 		return
 	}
 	var icons func() pageIcons
@@ -451,7 +470,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return ok
 		}
 	}
-	h.serveStoredFile(w, r, v, f, inline, icons, admit)
+	h.serveStoredFile(w, r, v, f, inline, icons, admit, access{action: fileAction(v, rt.inline), who: who})
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a
@@ -533,15 +552,18 @@ func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 
 // bearerReads reports whether the request's bearer token may read the share
 // as a signed-in client, and whether as its owner: the owner, or an account
-// that views it by the rule every share route applies (views). An admin's
-// token reads another account's share only through a grant, like anyone's.
-func (h *handler) bearerReads(r *http.Request, v shareView) (reads, owner bool) {
+// that views it by the rule every share route applies (views); user is the
+// token's account when it reads. An admin's token reads another account's
+// share only through a grant, like anyone's.
+func (h *handler) bearerReads(r *http.Request, v shareView) (user string, reads, owner bool) {
 	u, ok := h.bearerUser(r)
 	if !ok {
-		return false, false
+		return "", false, false
 	}
-	owner, reads = h.views(v, u.Username)
-	return reads, owner
+	if owner, reads = h.views(v, u.Username); !reads {
+		return "", false, false
+	}
+	return u.Username, reads, owner
 }
 
 // clientFetch is who a request's client credential reads a share as.
@@ -551,31 +573,63 @@ type clientFetch struct {
 	reads bool
 	// owner: the owner's own read, which no count records.
 	owner bool
+	// user and via name the account that reads and its credential
+	// (auditlog.ViaToken or ViaTicket), when reads.
+	user, via string
 }
 
-// clientFetchOnce resolves the request's client credential lazily and at
-// most once, for a handler that asks from several branches. A route that
-// takes a bearer (allowBearer, /download) asks bearerReads, then a download
-// ticket (ticketReads, the web client's single-use stand-in for a bearer on
-// that origin, spent only when no bearer reads); any other route asks only
-// whether the bearer is the owner's, for the count.
-func (h *handler) clientFetchOnce(r *http.Request, v shareView, allowBearer bool) func() clientFetch {
-	var done bool
-	var f clientFetch
-	return func() clientFetch {
-		if done {
-			return f
-		}
-		done = true
+// clientMemo is a request's client credential, resolved lazily and at most
+// once (get), and readable without resolving it (resolved). It is safe for
+// concurrent use.
+type clientMemo struct {
+	once    sync.Once
+	done    atomic.Bool
+	f       clientFetch
+	resolve func() clientFetch
+}
+
+// get resolves the credential on the first call and answers it.
+func (m *clientMemo) get() clientFetch {
+	m.once.Do(func() {
+		m.f = m.resolve()
+		m.done.Store(true)
+	})
+	return m.f
+}
+
+// resolved answers the credential when get has resolved it, and false
+// otherwise; it resolves nothing, so it spends no ticket. A nil memo has
+// resolved nothing.
+func (m *clientMemo) resolved() (clientFetch, bool) {
+	if m == nil || !m.done.Load() {
+		return clientFetch{}, false
+	}
+	return m.f, true
+}
+
+// clientFetchOnce is the request's client credential, for a handler that
+// asks from several branches. A route that takes a bearer (allowBearer,
+// /download) asks bearerReads, then a download ticket (ticketReads, the web
+// client's single-use stand-in for a bearer on that origin, spent only when
+// no bearer reads); any other route asks only whether the bearer is the
+// owner's, for the count.
+func (h *handler) clientFetchOnce(r *http.Request, v shareView, allowBearer bool) *clientMemo {
+	return &clientMemo{resolve: func() clientFetch {
+		var f clientFetch
 		if !allowBearer {
 			f.owner = h.bearerOwns(r, v)
 			return f
 		}
-		if f.reads, f.owner = h.bearerReads(r, v); !f.reads {
-			f.reads, f.owner = h.ticketReads(r, v)
+		f.via = auditlog.ViaToken
+		if f.user, f.reads, f.owner = h.bearerReads(r, v); !f.reads {
+			f.via = auditlog.ViaTicket
+			f.user, f.reads, f.owner = h.ticketReads(r, v)
+		}
+		if !f.reads {
+			f.via = ""
 		}
 		return f
-	}
+	}}
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {

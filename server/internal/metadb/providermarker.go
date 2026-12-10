@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // ProviderPasswordMarker is the password hash of an account that signs in
@@ -27,6 +28,26 @@ func (e *ProviderBoundError) Is(target error) bool { return target == ErrProvide
 // account has no password of its own. The name is the first provider's; it
 // means provider-only.
 func (u User) SlackOnly() bool { return u.PasswordHash == ProviderPasswordMarker }
+
+// writeMarkerTx replaces the password of the account name with
+// ProviderPasswordMarker, the one write of the marker over a password a
+// company login leaves an account signing in with (a bind, a demotion,
+// turning the login on). When limited says that login's sign-ins end on a
+// schedule (the caller's judgement of the login), every sign-in the account
+// holds is given an end counted from now in the same transaction
+// (limitSignInsTx), so no account holding the marker at such a login keeps
+// a sign-in without one. Turning an account's sign-in off writes the marker
+// on its own (setSignInOff): it deletes every sign-in, leaving none to end.
+// Runs inside tx.
+func writeMarkerTx(tx *sql.Tx, name string, limited bool, now time.Time) error {
+	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, name); err != nil {
+		return err
+	}
+	if !limited {
+		return nil
+	}
+	return limitSignInsTx(tx, name, now)
+}
 
 // boundTx reports whether the account has an identity at a company login.
 func boundTx(tx *sql.Tx, name string) (bool, error) {
@@ -104,9 +125,11 @@ func refuseMarkerAdmin(tx *sql.Tx, name string) error {
 // the marker and one bound only to a login that is off are left as they
 // are: while its login is off the account keeps the password, as an account
 // linked then does, until turning the login on drops it
-// (SetProviderEnabled). Its tokens stay, and an unspent invite is cleared.
-// Runs inside tx.
-func dropDemotedPassword(tx *sql.Tx, name string) error {
+// (SetProviderEnabled). Its tokens stay, and an unspent invite is cleared;
+// when limited (the caller's judgement of a login, nil judging none) answers
+// true for a login that is on and the account is bound to, every sign-in it
+// holds is given an end counted from now (writeMarkerTx). Runs inside tx.
+func dropDemotedPassword(tx *sql.Tx, name string, limited func(LoginProvider) bool, now time.Time) error {
 	var hash, role string
 	err := tx.QueryRow(`SELECT password_hash, role FROM users WHERE username = ?`, name).Scan(&hash, &role)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -118,12 +141,23 @@ func dropDemotedPassword(tx *sql.Tx, name string) error {
 	if role != RoleAdmin || hash == ProviderPasswordMarker {
 		return nil
 	}
-	var on bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM user_identities i JOIN login_providers p ON p.id = i.provider_id
-		WHERE i.username = ? AND p.enabled)`, name).Scan(&on); err != nil || !on {
+	on, err := queryStrings(tx, `SELECT i.provider_id FROM user_identities i JOIN login_providers p ON p.id = i.provider_id
+		WHERE i.username = ? AND p.enabled ORDER BY i.provider_id`, name)
+	if err != nil || len(on) == 0 {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, ProviderPasswordMarker, name); err != nil {
+	ends := false
+	for _, id := range on {
+		if limited == nil || ends {
+			break
+		}
+		p, err := loadProvider(tx, id)
+		if err != nil {
+			return err
+		}
+		ends = limited(p)
+	}
+	if err := writeMarkerTx(tx, name, ends, now); err != nil {
 		return err
 	}
 	return clearInvite(tx, name)

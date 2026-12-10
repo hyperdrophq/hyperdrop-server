@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/liveshare"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -181,6 +182,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditShareCreated(r, liveShareView(rec))
 	writeJSON(w, http.StatusCreated, liveShareAnswer(rec))
 }
 
@@ -262,9 +264,13 @@ func (h *handler) liveShareFailJob(w http.ResponseWriter, r *http.Request) {
 // the registry-side equivalent of metadb.DeleteShare.
 func (h *handler) deleteLiveShare(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	gone, held := h.auditLiveShare(id, reqUser(r).Username)
 	if !shareid.ValidID(id) || !h.liveShareReg.Delete(id, reqUser(r).Username) {
 		http.NotFound(w, r)
 		return
+	}
+	if held {
+		h.auditShare(r, auditlog.ActShareDeleted, liveShareView(gone), nil)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -392,8 +398,13 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	// one registry update that stores it, so a refused PATCH changes nothing:
 	// the opens rule on the share as it stands plus the request, the page on
 	// the files this same request leaves, the gallery gate on them too.
+	var before liveshare.Record
+	audited := h.auditOn()
 	rec, err := h.liveShareReg.Patch(r.PathValue("id"), reqUser(r).Username, edit,
 		func(current, next liveshare.Record) error {
+			if audited {
+				before = current
+			}
 			opens := linkOpens{Listing: current.Listing, Gallery: current.Media, Entry: current.Entry != ""}
 			if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
 				return err
@@ -417,6 +428,10 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeRefusal(w, err)
 	default:
+		if audited {
+			h.auditShareEdit(r, liveShareView(before), liveShareView(rec), nil, req.Listing != nil || req.Media != nil || req.Entry != nil)
+			h.auditLiveFiles(r, before, rec)
+		}
 		writeJSON(w, http.StatusOK, liveShareAnswer(rec))
 	}
 }

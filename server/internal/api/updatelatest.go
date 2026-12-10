@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/selfupdate"
 )
 
@@ -54,6 +55,10 @@ func (h *handler) updateLatest(w http.ResponseWriter, r *http.Request) {
 		h.nudgeWebFetch()
 		writeJSON(w, http.StatusOK, map[string]any{"updated": false, "reason": "already current"})
 	default:
+		if h.auditOn() {
+			h.audit(r, auditlog.ActServerUpdated, auditWhat{Target: "server",
+				Detail: auditlog.SettingChanged{Field: "version", Old: h.version, New: version}})
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"version": version})
 	}
 }

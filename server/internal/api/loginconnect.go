@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -23,7 +23,9 @@ import (
 // session cookie on that navigation, so the stored start, not a cookie, says
 // who is connecting. A non-administrator bound to a login that is on holds
 // the password marker; an administrator keeps the password. Binding keeps the account's
-// tokens and sessions. No state, code or token is ever logged.
+// tokens and sessions signed in; when it drops the password at a login whose
+// sign-ins end on a schedule, it gives each of them an end
+// (metadb.BindIdentity). No state, code or token is ever logged.
 
 // linkSubjectMax bounds the subject an admin names for a link.
 const linkSubjectMax = 256
@@ -50,9 +52,15 @@ func (h *handler) identityTaken(p metadb.LoginProvider, subject, username string
 // person at p. Binding the person the account is already bound to changes
 // nothing. The password gives way to the marker unless the account is an
 // administrator or the login is off (metadb.BindIdentity); the connect's
-// route had the person confirm it. Every connect follows the directory calling the person a member, so a
-// new binding carries that answer, given at answered (memberAnswer).
-func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
+// route had the person confirm it. When it does and the login's sign-ins
+// end on a schedule (limited, asked of the login as the binding's
+// transaction reads it), every sign-in the account already holds is given
+// an end in the binding's transaction. Every connect follows the directory calling the person a member, so a
+// new binding carries that answer, given at answered (memberAnswer). A
+// binding it makes, and what it changes in the HyperDrop groups of the
+// login's pushed groups (metadb.BindIdentityGroups), is recorded as the
+// account's own, by the request r.
+func (h *handler) bindConnect(r *http.Request, username string, p metadb.LoginProvider, id metadb.Identity, answered, now time.Time) error {
 	u, err := h.db.User(username)
 	if errors.Is(err, metadb.ErrUserNotFound) {
 		return noAccess("")
@@ -64,23 +72,34 @@ func (h *handler) bindConnect(username string, p metadb.LoginProvider, id metadb
 		return rf
 	}
 	id.ProviderID, id.Username = p.ID, u.Username
-	switch err := h.db.BindIdentity(memberAnswer(id, answered), true, now); {
+	had := h.auditBound(u.Username, p.ID, id.Subject)
+	groups, err := h.db.BindIdentityGroups(memberAnswer(id, answered), true, h.limited, now)
+	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		return h.identityTaken(p, id.Subject, u.Username)
 	case errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
 		return mintRefusal(err)
 	case errors.Is(err, metadb.ErrUserNotFound):
 		return noAccess("")
-	default:
+	case err != nil:
 		return err
 	}
+	via := ""
+	if reqUser(r).Username == "" {
+		via = auditlog.ViaWebSession
+	}
+	if !had {
+		h.auditLinked(r, u.Username, via, u.Username, loginName(p))
+	}
+	h.auditBoundGroups(r, u.Username, via, groups)
+	return nil
 }
 
 // finishConnect binds the member idn the provider p vouched for to the
 // account the consumed connect start st names (bindConnect), at the
-// callback that asked the directory now.
-func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, idn companylogin.Identity, now time.Time) error {
-	return h.bindConnect(st.Username, p, metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now, now)
+// callback r that asked the directory now.
+func (h *handler) finishConnect(r *http.Request, st metadb.LoginStart, p metadb.LoginProvider, idn companylogin.Identity, now time.Time) error {
+	return h.bindConnect(r, st.Username, p, metadb.Identity{Subject: idn.Subject, Email: idn.Email, DisplayName: idn.DisplayName}, now, now)
 }
 
 // connectIdentity is POST /api/me/identities/{provider}/connect
@@ -105,8 +124,11 @@ func (h *handler) finishConnect(st metadb.LoginStart, p metadb.LoginProvider, id
 // provider-not-ready, or 404 for an unknown login; an administrator's
 // connect also goes on while the login owes its provider a new redirect
 // address, since that round trip is how the new address is proved,
-// readyLoginOwing). Only then is a start of purpose connect naming the
-// caller's account stored, capped as a sign-in's (beginLogin), the sign-in
+// readyRecord; then the start's place on the caps, taken before the
+// provider is built, so a connect past a cap fetches nothing
+// (holdLoginStart: 429 locked-out, or 503); then the provider, built
+// (readyProvider: provider-unavailable)). Only then is a start of purpose
+// connect naming the caller's account stored (beginLogin), the sign-in
 // cookie set to its state, answered {"url": "<the provider's page>"} for
 // the browser to go to. The callback then binds the person (finishConnect)
 // and lands on the account page.
@@ -151,15 +173,12 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeStepUpRequired(w)
 		return
 	}
-	prov, _, p, err := h.readyLoginOwing(r.PathValue("provider"), u.IsAdmin())
+	p, err := h.readyRecord(r.PathValue("provider"), u.IsAdmin())
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
-		return
-	}
-	authURL, state, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, now)
+	state, err := h.holdLoginStart(r, p, now)
 	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
 		writeLoginStartHeld(w, held, now)
 		return
@@ -168,6 +187,30 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	begun := false
+	defer func() {
+		if !begun {
+			h.loginStarts.release(state)
+		}
+	}()
+	prov, _, err := h.readyProvider(r.Context(), p)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		return
+	}
+	authURL, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, state, now)
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	begun = true
 	setLoginCookie(w, state)
 	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
 }
@@ -203,7 +246,10 @@ func (h *handler) providerBound(name string) error {
 // must still be ready; then bindConnect binds the person to the caller,
 // with the directory's answer of the callback stamped at the start's
 // StartedAt (no later than that callback).
-// Every answer drops the sign-in cookie; success is 204. A start of an app's
+// Every answer drops the sign-in cookie; success is 204, and sets the
+// caller's session cookie again from its row (restateSession), since the
+// bind may have given the session an earlier end; no answer of an app's
+// sign-in sets a session cookie. A start of an app's
 // sign-in (purpose device) is parked again at "device" for the caller once
 // bound, keeping the sign-in cookie, and answers {"next": "device"}, the
 // confirm page; when the caller's password session passed the account's
@@ -230,7 +276,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		h.endLogin(w, "", metadb.ErrLoginExpired)
 		return
 	}
-	_, _, p, err := h.readyLogin(st.ProviderID)
+	_, _, p, err := h.readyLogin(r.Context(), st.ProviderID)
 	if errors.Is(err, metadb.ErrNoSuchProvider) {
 		err = providerNotReady("")
 	}
@@ -239,11 +285,13 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		return
 	}
 	if rf := h.adminOnTypedCode(st, u); rf != nil {
+		h.auditLoginRefused(r, u.Username, rf)
 		h.endLogin(w, "", rf)
 		return
 	}
-	if err := h.bindConnect(u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
+	if err := h.bindConnect(r, u.Username, p, metadb.Identity{Subject: st.VerifiedSubject, Email: st.VerifiedEmail,
 		DisplayName: st.VerifiedName}, st.StartedAt(), now); err != nil {
+		h.auditLoginRefused(r, u.Username, err)
 		h.endLogin(w, "", err)
 		return
 	}
@@ -259,6 +307,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 		writeNextDevice(w)
 		return
 	}
+	h.restateSession(w, r, u.Username, now)
 	clearLoginCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -272,7 +321,8 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // (404 user-not-found) and can sign in (403 no-access, with the reason
 // suspended or signed-off); the login holds verified credentials, whether
 // it is on or off, so an administrator matches accounts before turning it
-// on (verifiedSlack: provider-not-ready; an unknown one is 404); the person
+// on (directoryReader with needVerified, and a directory that reads one
+// person: provider-not-ready; an unknown one is 404); the person
 // is not bound to another account (409 identity-taken); the caller's
 // step-up is sent (403 step-up-required); the login's directory calls the
 // person a member now (personNow); and then the step-up is checked
@@ -282,7 +332,9 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // binding stores the name and email the directory answered and keeps an
 // administrator's password; a non-administrator's is dropped (the marker)
 // when the login is on as the binding is written, and kept while it is
-// off, until turning the login on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204.
+// off, until turning the login on drops it (metadb.SetProviderEnabled). The account's tokens stay. → 204,
+// recorded as the caller's with what the bind changed in the HyperDrop
+// groups of the login's pushed groups (metadb.BindIdentityGroups).
 func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider string `json:"provider"`
@@ -316,9 +368,14 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	roster, err := h.verifiedSlack(p)
+	roster, err := h.logins.directoryReader(r.Context(), p, needVerified)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	people, ok := roster.(companylogin.People)
+	if !ok {
+		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	if id, err := h.db.IdentityBySubject(p.ID, req.Subject); err == nil && id.Username != target.Username {
@@ -334,7 +391,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
 	defer cancel()
-	m, err := h.personNow(ctx, roster, p, req.Subject, time.Now())
+	m, err := h.personNow(ctx, people, p, req.Subject, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -346,8 +403,9 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 	if called == "" {
 		called = m.DisplayName
 	}
-	err = h.db.BindIdentity(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
-		Email: m.Email, DisplayName: called}, time.Now()), true, time.Now())
+	had := h.auditBound(target.Username, p.ID, req.Subject)
+	groups, err := h.db.BindIdentityGroups(memberAnswer(metadb.Identity{ProviderID: p.ID, Subject: req.Subject, Username: target.Username,
+		Email: m.Email, DisplayName: called}, time.Now()), true, h.limited, time.Now())
 	switch {
 	case errors.Is(err, metadb.ErrIdentityTaken):
 		err = h.identityTaken(p, req.Subject, target.Username)
@@ -358,21 +416,28 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if !had {
+		h.auditLinked(r, "", "", target.Username, loginName(p))
+	}
+	h.auditBoundGroups(r, "", "", groups)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // personNow asks the directory of the login p who subject is now, for an
 // admin's link, as memberNow asks about a sign-in: the person for a member
 // (whose answer is recorded at now when subject is bound at p),
-// provider-unavailable when the directory does not answer (logged), and
-// not-a-member for anyone else.
-func (h *handler) personNow(ctx context.Context, roster *slack.Slack, p metadb.LoginProvider, subject string,
+// provider-unavailable when the directory does not answer (logged),
+// provider-not-ready for a person the company's directory has not pushed
+// (notSentYet), and not-a-member for anyone else.
+func (h *handler) personNow(ctx context.Context, people companylogin.People, p metadb.LoginProvider, subject string,
 	now time.Time) (companylogin.Member, error) {
-	m, status, err := roster.Person(ctx, subject)
+	m, status, err := people.Person(ctx, subject)
 	switch {
 	case status == companylogin.StatusUnknown:
-		log.Printf("company login %s: the directory did not answer at an admin's link: %v", p.ID, err)
+		log.Printf("company login %s: the directory did not answer at an admin's link: %s", p.ID, logCause(err))
 		return companylogin.Member{}, errProviderUnavailable
+	case errors.Is(err, companylogin.ErrNotAssigned):
+		return companylogin.Member{}, notSentYet(p.Label)
 	case status != companylogin.StatusMember:
 		return companylogin.Member{}, errNotAMember
 	}
@@ -380,12 +445,22 @@ func (h *handler) personNow(ctx context.Context, roster *slack.Slack, p metadb.L
 	return m, nil
 }
 
+// notSentYet refuses a link to a person the company's directory has not
+// pushed to the login labelled label (companylogin.ErrNotAssigned): 409
+// provider-not-ready, since the link can go on once it does.
+func notSentYet(label string) error {
+	if label == "" {
+		label = "The company's directory"
+	}
+	return refuse(http.StatusConflict, "provider-not-ready", label+" has not sent this person to the server.")
+}
+
 // unlinkMe is DELETE /api/me/identities/{provider}: an administrator
 // removing its own account's identity at the login (unlink). Only an
 // administrator reaches it, since an administrator keeps a password; a
 // non-administrator's account is unlinked by an administrator.
 func (h *handler) unlinkMe(w http.ResponseWriter, r *http.Request) {
-	h.unlink(w, reqUser(r).Username, r.PathValue("provider"))
+	h.unlink(w, r, reqUser(r).Username, r.PathValue("provider"))
 }
 
 // unlinkUser is DELETE /api/users/{name}/identities/{provider}: an admin
@@ -397,17 +472,19 @@ func (h *handler) unlinkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	h.unlink(w, name, r.PathValue("provider"))
+	h.unlink(w, r, name, r.PathValue("provider"))
 }
 
 // unlink removes the identity of the account name, which must be bound at
 // the login providerID (404 not-found otherwise), and signs out what the
-// login signed in (metadb.UnbindIdentity): every token of an account
+// login signed in (metadb.UnbindIdentityGroups): every token of an account
 // holding the marker, and of an account with a password only the sign-ins
 // the login made. An administrator keeps the password, and a
 // non-administrator holding the marker has no way to sign in until an
-// administrator sets a password or sends an invite. → 204.
-func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
+// administrator sets a password or sends an invite. → 204, recorded as the
+// caller's (r), with what the unbind changed in the HyperDrop groups of the
+// login's pushed groups.
+func (h *handler) unlink(w http.ResponseWriter, r *http.Request, name, providerID string) {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) || (err == nil && id.ProviderID != providerID) {
 		writeErrorCode(w, http.StatusNotFound, "not-found", "this account is not connected to that company login")
@@ -417,10 +494,17 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.db.UnbindIdentity(name); err != nil {
+	login := h.auditLoginNamed(providerID)
+	groups, err := h.db.UnbindIdentityGroups(name, time.Now())
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	if h.auditOn() {
+		h.audit(r, auditlog.ActIdentityUnlinked, auditWhat{Target: name,
+			Detail: auditlog.FieldChanged{Field: "identity", Old: login}})
+	}
+	h.auditBoundGroups(r, "", "", groups)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -430,9 +514,10 @@ func (h *handler) unlink(w http.ResponseWriter, name, providerID string) {
 // (who keeps a password, so the directory decides nothing about its
 // sign-ins), or for one bound to a login that vouches for nobody now (off
 // or without verified credentials: turning a login off signs its accounts
-// without a password out, and the others sign in with their password);
-// otherwise the login's directory must call the person a member now
-// (memberNow).
+// without a password out, and the others sign in with their password), or
+// for one bound to a login with no directory to ask (askDirectory), which
+// records nothing, since no provider answered; otherwise the login's
+// directory must call the person a member now (memberNow).
 func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	id, err := h.db.IdentityOf(name)
 	if errors.Is(err, metadb.ErrNoSuchIdentity) {
@@ -448,12 +533,15 @@ func (h *handler) boundMemberNow(ctx context.Context, name string) error {
 	if u.IsAdmin() {
 		return nil
 	}
-	_, roster, p, err := h.logins.provider(id.ProviderID)
+	_, roster, p, err := h.logins.provider(ctx, id.ProviderID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if !h.askDirectory(roster) {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, loginFinishTimeout)
 	defer cancel()

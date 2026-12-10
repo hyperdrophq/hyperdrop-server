@@ -17,6 +17,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
@@ -35,12 +36,13 @@ import (
 // stops the boot at that point, as main's own would.
 
 // openServingVolume opens the database and the share store under bc.DataDir,
-// builds the linked roots, seeds the first administrator and runs the boot
-// pass's scan, so the volume is settled before anything else reads it; the
-// answer's bootSweep is the rest of the pass, which the API phase starts
-// once the API exists (startBootSweep). main closes the answer's database
-// when it returns (closeVolume).
-func openServingVolume(bc bootConfig) (api.Backend, bootSweep) {
+// builds the linked roots, seeds the first administrator, starts the audit
+// log beside them (startAuditLog) and runs the boot pass's scan, so the
+// volume is settled before anything else reads it; the answer's bootSweep is
+// the rest of the pass, which the API phase starts once the API exists
+// (startBootSweep). main closes the answer's database and audit log when it
+// returns (closeVolume).
+func openServingVolume(bc bootConfig) (api.Backend, bootSweep, *auditlog.Log) {
 	volumeStart := time.Now()
 	dataDir := bc.DataDir
 	db, err := metadb.Open(dataDir)
@@ -69,21 +71,64 @@ func openServingVolume(bc bootConfig) (api.Backend, bootSweep) {
 	// Accounts live on the data volume beside the shares they own. The first
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
-	// env values are ignored (renames and password changes win), and so is
-	// HYPERDROP_AUTO_UPDATE, the new volume's automatic-update choice.
+	// env values are ignored (renames and password changes win), and so are
+	// HYPERDROP_AUTO_UPDATE and HYPERDROP_AUDIT_LOG, the new volume's
+	// automatic-update and audit log choices.
 	if bc.AutoUpdateErr != nil {
 		log.Fatalf("HYPERDROP_AUTO_UPDATE: %v", bc.AutoUpdateErr)
 	}
-	if err := seedAdmin(db, bc.AutoUpdate); err != nil {
+	if bc.AuditLogErr != nil {
+		log.Fatalf("HYPERDROP_AUDIT_LOG: %v", bc.AuditLogErr)
+	}
+	seeded, err := seedAdmin(db, bc.AutoUpdate, bc.AuditLog)
+	if err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
+	audit := startAuditLog(dataDir, db, store, seeded)
 	if bc.DiskReserveErr != nil {
 		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", bc.DiskReserveErr)
 	}
 	store.ReservePercent = bc.DiskReserve
 	sweep := bootPass(db, store)
 	log.Printf("boot: volume ready: %s", bootDuration(time.Since(volumeStart)))
-	return api.Backend{DB: db, FS: store, Roots: roots}, sweep
+	return api.Backend{DB: db, FS: store, Roots: roots}, sweep, audit
+}
+
+// startAuditLog builds the audit log over dataDir, its free space read from
+// the share store and its retention from the database, and settles it with
+// the stored switch (auditlog.Log.Start). The audit-on or audit-off a settle
+// writes names the system when this boot created the first administrator
+// with the log on, the install's choice, and the operator otherwise, since
+// only the operator's audit-log command moves the switch while the server is
+// stopped. A switch that cannot be read leaves the log off, for the first
+// reread (api.Server.RereadAuditLog) to settle; a file that cannot be opened
+// leaves it on and failing. Neither stops the boot.
+func startAuditLog(dataDir string, db *metadb.DB, store *sharefs.FS, seeded bool) *auditlog.Log {
+	l := auditlog.New(auditlog.Options{
+		Dir: dataDir,
+		Free: func() (int64, int64, error) {
+			sp, err := store.Space()
+			return sp.Free, sp.Total, err
+		},
+		Retention: func(now time.Time) (int, error) { return api.AuditRetentionAt(db, now) },
+		Logf:      log.Printf,
+	})
+	on, err := api.AuditLogOn(db)
+	if err != nil {
+		log.Printf("audit log: reading the switch: %v; it is followed at the next reread", err)
+		return l
+	}
+	by := auditlog.KindOperator
+	if seeded && on {
+		by = auditlog.KindSystem
+	}
+	if err := l.Start(on, by); err != nil {
+		log.Printf("audit log: %v", err)
+	}
+	if on {
+		log.Print("audit log: on")
+	}
+	return l
 }
 
 // bootDuration is d as the boot lines state it: to the millisecond.
@@ -253,6 +298,8 @@ type upkeep struct {
 	missingFiles *atomic.Int64
 	owed         *owedCheck
 	bg           *sync.WaitGroup
+	// audit is the audit log, which closeVolume closes; nil for none.
+	audit *auditlog.Log
 }
 
 // owedCheck decides what a damaged daily copy (metadb.ErrCopyDamaged, which
@@ -318,10 +365,37 @@ func (u upkeep) wait(limit time.Duration) bool {
 	}
 }
 
-// closeVolume waits for the background work (housekeepStopLimit), then
-// seals the share store and takes its stage record (sharefs.FS.CloseRecord;
-// a publish opened from then on is refused), and closes the database and
-// records the clean close with the stage record in it (metadb.CloseClean). A
+// auditCloseLimit is how long closeVolume waits for the audit log to write
+// what it holds and close its file: a stalled disk must not hold the
+// shutdown past the time systemd gives it. A variable so a test can shorten
+// it.
+var auditCloseLimit = 5 * time.Second
+
+// closeAuditLog runs closeLog, the audit log's Close, and waits for it at
+// most auditCloseLimit; a close still running then goes on alone, and the
+// entries it holds are lost with the process, which the log says.
+func closeAuditLog(closeLog func()) {
+	done := make(chan struct{})
+	go func() {
+		closeLog()
+		close(done)
+	}()
+	t := time.NewTimer(auditCloseLimit)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		log.Printf("shutdown: the audit log did not close within %s; its queued entries are lost", bootDuration(auditCloseLimit))
+	}
+}
+
+// closeVolume waits for the background work (housekeepStopLimit), closes
+// the audit log (closeAuditLog), then seals the share store and takes its
+// stage record (sharefs.FS.CloseRecord; a publish opened from then on is
+// refused), and closes the database and records the clean close with the
+// stage record in it (metadb.CloseClean). It runs after the listeners'
+// graceful shutdown, so the log takes the entries of every request that
+// finished within it. A
 // goroutine still running after the wait, or a request handler still
 // running past the listeners' grace, meets a closed database at its next
 // query; the connection it holds keeps the write-ahead log, so no clean
@@ -330,6 +404,9 @@ func (u upkeep) wait(limit time.Duration) bool {
 func closeVolume(vol api.Backend, u upkeep) {
 	if !u.wait(housekeepStopLimit) {
 		log.Printf("shutdown: background work still running after %s; closing the database under it", bootDuration(housekeepStopLimit))
+	}
+	if u.audit != nil {
+		closeAuditLog(u.audit.Close)
 	}
 	switch recorded, err := vol.DB.CloseClean(vol.FS.CloseRecord()); {
 	case err != nil:
@@ -773,15 +850,26 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		WebFetcher:     web.fetcher,
 
 		Slack:              bc.Slack.Endpoints(),
+		AllowPrivate:       bc.AllowPrivate,
 		LoginUnlockKeys:    bc.LoginUnlockKeys,
 		LoginRedirectBase:  bc.Slack.RedirectBase,
 		RosterRecheckEvery: bc.Slack.RecheckEvery,
+		Audit:              up.audit,
 	})
 	if web.fetcher != nil {
 		web.fetcher.Start(ctx)
 	}
 	up.pass.Alive = mux.PreparingReportedSince
-	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
+	up.pass.ForgetExpired = mux.ForgetExpired
+	// The audit log's reread runs on its own goroutine, so an audit file
+	// that stalls never holds the signal loop from a later SIGUSR1; one
+	// move at a time is its own rule (api.Server.RereadAuditLog skips while
+	// one is in flight).
+	watchSelfUpdateSwitch(ctx, func() {
+		mux.RereadSelfUpdate()
+		go mux.RereadAuditLog()
+	})
+	go followAuditSwitch(ctx, mux)
 	partsSwept := up.startBootSweep(ctx, vol, sweep)
 	up.dropRetired(vol.DB)
 	// The pass starts once the API exists, because its empty sweep asks the
@@ -812,6 +900,22 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 		}
 	})
 	return mux
+}
+
+// followAuditSwitch rereads the audit log's stored switch every
+// auditlog.Heartbeat until ctx ends, on or off, so a switch the operator's
+// audit-log command turned is followed within a minute.
+func followAuditSwitch(ctx context.Context, mux *api.Server) {
+	t := time.NewTicker(auditlog.Heartbeat)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			mux.RereadAuditLog()
+		}
+	}
 }
 
 // certificatePending answers a function naming dom's served domain while no

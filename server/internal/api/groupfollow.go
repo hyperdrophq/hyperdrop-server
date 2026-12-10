@@ -59,14 +59,16 @@ var (
 // followsOut is what a group that follows a user group says about it: the
 // login, the user group's id ("<workspace>/<id>") and handle (label,
 // "@<handle>"), when its members were last taken from it (null before the
-// first sync that worked) and the error of the last sync ("" when it
-// worked, then omitted).
+// first sync that worked), the error of the last sync ("" when it worked,
+// then omitted), and whether the company's directory pushes it (managed,
+// metadb.IsSCIMGroup: no hand change reaches it; omitted when false).
 type followsOut struct {
 	Provider  string     `json:"provider"`
 	UserGroup string     `json:"userGroup"`
 	Label     string     `json:"label"`
 	SyncedAt  *time.Time `json:"syncedAt"`
 	SyncError string     `json:"syncError,omitempty"`
+	Managed   bool       `json:"managed,omitempty"`
 }
 
 // followsOf is g's follows, nil when it follows nothing.
@@ -75,7 +77,7 @@ func followsOf(g metadb.Group) *followsOut {
 		return nil
 	}
 	return &followsOut{Provider: g.ProviderID, UserGroup: g.ExternalID, Label: g.ExternalLabel, SyncedAt: g.SyncedAt,
-		SyncError: g.SyncError}
+		SyncError: g.SyncError, Managed: metadb.IsSCIMGroup(g)}
 }
 
 // userGroupOut is one user group of the picker's list.
@@ -110,13 +112,41 @@ type groupSync struct {
 }
 
 // followedRefusal is the refusal of a hand change to the members of g, a
-// group that follows a user group: it names the company login by its label.
+// group that follows a user group: it names the company login by its label,
+// and for a group the company's directory pushes is managedRefusal.
 func (h *handler) followedRefusal(g metadb.Group) error {
+	if metadb.IsSCIMGroup(g) {
+		return h.managedRefusal(g)
+	}
 	p, err := h.db.LoginProvider(g.ProviderID)
 	if err != nil || p.Label == "" {
 		return errFollowedGroup
 	}
 	return refuse(http.StatusConflict, "not-allowed", "This group follows a user group in "+p.Label+"; change its members there.")
+}
+
+// managedRefusal is the refusal of any hand change to g, a group the
+// company's directory pushes (metadb.IsSCIMGroup): its name, its members,
+// what it follows, or the group itself. It names the company login by its
+// label.
+func (h *handler) managedRefusal(g metadb.Group) error {
+	p, err := h.db.LoginProvider(g.ProviderID)
+	if err != nil || p.Label == "" {
+		return errManagedGroup
+	}
+	return refuse(http.StatusConflict, "not-allowed", "Managed by "+p.Label+"; change it there.")
+}
+
+// followedByHand is the groups following a user group of the login id that
+// an administrator made follow it: a group the company's directory pushes
+// (metadb.IsSCIMGroup) changes only through that directory's requests, so
+// no sync reading the provider ever reaches one.
+func (h *handler) followedByHand(id string) ([]metadb.Group, error) {
+	groups, err := h.db.FollowingGroups(id)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(groups, metadb.IsSCIMGroup), nil
 }
 
 // groupCallTimeout is the bound on an admin request's calls about user
@@ -131,8 +161,8 @@ func (h *handler) groupCallTimeout() time.Duration {
 // userGroupsOf answers the company login id with its user groups: an
 // unknown login is not-found, and one that is off, unverified, or whose
 // directory has no user groups is provider-not-ready.
-func (h *handler) userGroupsOf(id string) (metadb.LoginProvider, companylogin.UserGroups, error) {
-	_, roster, p, err := h.logins.provider(id)
+func (h *handler) userGroupsOf(ctx context.Context, id string) (metadb.LoginProvider, companylogin.UserGroups, error) {
+	_, roster, p, err := h.logins.provider(ctx, id)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		return p, nil, providerNotReady(p.Label)
 	}
@@ -204,7 +234,7 @@ func writeNoUserGroups(w http.ResponseWriter, label, unavailable string) {
 // provider-unavailable (with Retry-After when it named a wait); a login
 // that is off, unverified or has no user groups provider-not-ready.
 func (h *handler) listUserGroups(w http.ResponseWriter, r *http.Request) {
-	p, ug, err := h.userGroupsOf(r.PathValue("id"))
+	p, ug, err := h.userGroupsOf(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -278,7 +308,7 @@ type followPlan struct {
 // workspace lists it). It writes the refusal and answers false otherwise.
 // Following the user group g already follows keeps the stored external id.
 func (h *handler) planFollow(ctx context.Context, w http.ResponseWriter, g metadb.Group, v followsRequest) (followPlan, bool) {
-	p, ug, err := h.userGroupsOf(v.Provider)
+	p, ug, err := h.userGroupsOf(ctx, v.Provider)
 	if err != nil {
 		writeRefusal(w, err)
 		return followPlan{}, false
@@ -351,7 +381,8 @@ func (h *handler) followGroup(ctx context.Context, g metadb.Group, plan followPl
 // "syncError"; a directory that does not answer is recorded as unavailable
 // and answers 503 provider-unavailable (with Retry-After when it named a
 // wait). A group following nothing is 409 conflict, a sync of it already
-// running 409 conflict, and a login that is off provider-not-ready.
+// running 409 conflict, a group the company's directory pushes 409
+// not-allowed (managedRefusal), and a login that is off provider-not-ready.
 func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validGroupID(id) {
@@ -374,7 +405,11 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, errNotFollowingAny)
 		return
 	}
-	p, ug, err := h.userGroupsOf(g.ProviderID)
+	if metadb.IsSCIMGroup(g) {
+		writeRefusal(w, h.managedRefusal(g))
+		return
+	}
+	p, ug, err := h.userGroupsOf(r.Context(), g.ProviderID)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -383,6 +418,7 @@ func (h *handler) syncGroupNow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	listing, lerr := ug.UserGroups(ctx, tenantIDs(p))
 	res := h.syncFollowed(ctx, p, ug, listing, lerr, g, time.Now())
+	h.auditGroupSynced(r, g, res)
 	switch {
 	case res.err != nil:
 		writeRefusal(w, res.err)
@@ -504,11 +540,11 @@ func boundNames(bound []metadb.Identity, subjects []string) []string {
 }
 
 // syncLoginGroups is the daily sync's step for the groups following a user
-// group of the login p: it reads the login's list of user groups once,
-// paced as the sweep is, and syncs each group (syncListedGroup) that no
-// other sync is syncing, until ctx ends.
+// group of the login p (followedByHand): it reads the login's list of user
+// groups once, paced as the sweep is, and syncs each group
+// (syncListedGroup) that no other sync is syncing, until ctx ends.
 func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, now time.Time) {
-	groups, err := h.db.FollowingGroups(p.ID)
+	groups, err := h.followedByHand(p.ID)
 	if err != nil {
 		log.Printf("company login %s: the daily sync could not read its groups: %v", p.ID, err)
 		return
@@ -516,7 +552,7 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 	if len(groups) == 0 {
 		return
 	}
-	login, ug, err := h.userGroupsOf(p.ID)
+	login, ug, err := h.userGroupsOf(ctx, p.ID)
 	if err != nil {
 		log.Printf("company login %s: the daily sync syncs no group: %v", p.ID, err)
 		return
@@ -547,7 +583,8 @@ func (h *handler) syncLoginGroups(ctx context.Context, p metadb.LoginProvider, n
 // claims the group, reads it again and syncs it only while it still
 // follows the user group it followed when it was read. ok is false, and
 // nothing is synced, for a group another sync holds or that follows
-// something else by then.
+// something else by then. What a sync changed is recorded as the
+// directory's (auditGroupSynced).
 func (h *handler) syncListedGroup(ctx context.Context, login metadb.LoginProvider, ug companylogin.UserGroups,
 	listing []companylogin.UserGroup, listErr error, snap metadb.Group, now time.Time) (res groupSync, ok bool) {
 	if h.groupSyncHook != nil {
@@ -561,5 +598,7 @@ func (h *handler) syncListedGroup(ctx context.Context, login metadb.LoginProvide
 	if err != nil || g.ProviderID != login.ID || g.ExternalID != snap.ExternalID {
 		return groupSync{}, false
 	}
-	return h.syncFollowed(ctx, login, ug, listing, listErr, g, now), true
+	res = h.syncFollowed(ctx, login, ug, listing, listErr, g, now)
+	h.auditGroupSynced(nil, g, res)
+	return res, true
 }

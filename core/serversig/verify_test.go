@@ -1,6 +1,7 @@
 package serversig
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
@@ -36,6 +37,12 @@ func TestVerifyAcceptsWhatSignWrites(t *testing.T) {
 	}
 }
 
+// withCR puts a carriage return inside the signature line's base64.
+func withCR(sig []byte) []byte {
+	i := bytes.Index(sig, []byte("signature ")) + len("signature ") + 10
+	return append(append(append([]byte{}, sig[:i]...), '\r'), sig[i:]...)
+}
+
 func TestVerifyRefuses(t *testing.T) {
 	k, other := newKey(t), newKey(t)
 	raw := []byte("a server binary")
@@ -47,11 +54,12 @@ func TestVerifyRefuses(t *testing.T) {
 		arch string
 		want string
 	}{
-		"another key":    {[]string{PublicKey(other)}, sig, raw, "amd64", "release key"},
-		"changed binary": {[]string{PublicKey(k)}, sig, []byte("something else"), "amd64", "not the one"},
-		"other arch":     {[]string{PublicKey(k)}, sig, raw, "arm64", "signed for amd64"},
-		"no signature":   {[]string{PublicKey(k)}, nil, raw, "amd64", "not signed"},
-		"garbage":        {[]string{PublicKey(k)}, []byte("hello\n"), raw, "amd64", "malformed"},
+		"another key":      {[]string{PublicKey(other)}, sig, raw, "amd64", "release key"},
+		"changed binary":   {[]string{PublicKey(k)}, sig, []byte("something else"), "amd64", "not the one"},
+		"other arch":       {[]string{PublicKey(k)}, sig, raw, "arm64", "signed for amd64"},
+		"no signature":     {[]string{PublicKey(k)}, nil, raw, "amd64", "not signed"},
+		"CR in the base64": {[]string{PublicKey(k)}, withCR(sig), raw, "amd64", "malformed"},
+		"garbage":          {[]string{PublicKey(k)}, []byte("hello\n"), raw, "amd64", "malformed"},
 	}
 	for name, c := range cases {
 		_, err := Verify(c.keys, c.sig, c.raw, c.arch)

@@ -174,6 +174,9 @@ type Params struct {
 	ResetAdmin bool
 	// AutoUpdate is an install's automatic-update choice for a new server.
 	AutoUpdate bool
+	// AuditLog is an install's audit log choice for a new server. No MCP
+	// tool sets it: only the person's form or command line does.
+	AuditLog bool
 	// Account is the account a two-factor reset acts on, and the account an
 	// account rescue proposes (the person picks the one it acts on).
 	Account string

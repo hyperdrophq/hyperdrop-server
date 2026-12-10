@@ -53,6 +53,11 @@ var (
 	ErrNoAccess       = errors.New("this person has no access to this server")
 )
 
+// ErrNotAssigned is a sign-in refused because the login's directory, pushed
+// to the server and active, holds no row for the person that is active and
+// in the OK state (pushedAssignedTx). It is an ErrNoAccess.
+var ErrNotAssigned = fmt.Errorf("%w: the company's directory does not assign this person", ErrNoAccess)
+
 // ErrSharingPaused is a grant added or widened while sharing with people is
 // paused.
 var ErrSharingPaused = errors.New("sharing with people is paused")

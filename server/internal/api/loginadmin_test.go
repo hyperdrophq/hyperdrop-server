@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +209,28 @@ func TestASecondLoginIsRefused(t *testing.T) {
 	wantRefusal(t, "a second login", rec, http.StatusConflict, "provider-exists")
 	rec = s.admin(t, "POST", "/api/login-providers", `{"kind":"other","defaultQuotaBytes":0}`)
 	wantRefusal(t, "an unknown kind", rec, http.StatusBadRequest, "invalid")
+}
+
+// A create naming no kind this server runs is told every kind the table holds.
+func TestAnUnknownKindIsToldTheKinds(t *testing.T) {
+	s := newSetupFixture(t)
+	rec := s.admin(t, "POST", "/api/login-providers", `{"kind":"other","defaultQuotaBytes":0}`)
+	wantRefusal(t, "an unknown kind", rec, http.StatusBadRequest, "invalid")
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := `expected {"kind": "authentik" | "google" | "keycloak" | "microsoft" | "oidc" | "okta" | "saml" | "slack", "defaultQuotaBytes": <bytes, 0 for no limit>}`
+	if body.Error != want {
+		t.Fatalf("message = %q, want %q", body.Error, want)
+	}
+	for kind := range loginKinds {
+		if !strings.Contains(body.Error, `"`+kind+`"`) {
+			t.Errorf("the message leaves out %q", kind)
+		}
+	}
 }
 
 func TestCredentialsNeedTheStepUp(t *testing.T) {
@@ -452,7 +475,7 @@ func (s setupFixture) members(t *testing.T, id, query string) []memberRow {
 func TestMembersHidesGuestsAndBots(t *testing.T) {
 	s := newSetupFixture(t)
 	id := s.configured(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.f.db.PutPick(metadb.Pick{ProviderID: id, Subject: bob.ID, PickedBy: metadb.DefaultAdminName, PickedAt: time.Now()}); err != nil {
@@ -514,7 +537,7 @@ func TestPickWithMessageSendsOneSlackMessage(t *testing.T) {
 func TestPickingSeveralAtOnce(t *testing.T) {
 	s := newSetupFixture(t)
 	id := s.enabled(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	out := s.pick(t, id, `"`+anna.ID+`","`+bob.ID+`","`+guest.ID+`","`+boss.ID+`"`)
@@ -629,7 +652,7 @@ func TestTurningOffAnswersHowManyAreSignedOut(t *testing.T) {
 	if rec := s.admin(t, "PATCH", providerPath(id, ""), `{"enabled":true,`+stepUpOnly(t)+`}`); rec.Code != http.StatusOK {
 		t.Fatalf("turning on = %d %s", rec.Code, rec.Body)
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var p providerOut
@@ -693,7 +716,7 @@ func TestAutoCreateWaitsForTheMatchStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	oid := other.configured(t)
-	if err := other.f.db.BindIdentity(metadb.Identity{ProviderID: oid, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := other.f.db.BindIdentity(metadb.Identity{ProviderID: oid, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := other.admin(t, "PATCH", providerPath(oid, ""), `{"autoCreate":true}`); rec.Code != http.StatusOK {
@@ -704,12 +727,12 @@ func TestAutoCreateWaitsForTheMatchStep(t *testing.T) {
 func TestDeletingALoginNeedsTheStepUpAndNoAccounts(t *testing.T) {
 	s := newSetupFixture(t)
 	id := s.configured(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantRefusal(t, "deleting a login accounts sign in with", s.admin(t, "DELETE", providerPath(id, ""), `{}`),
 		http.StatusConflict, "provider-in-use")
-	if err := s.f.db.UnbindIdentity("alice"); err != nil {
+	if err := s.f.db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	wantRefusal(t, "deleting without the step-up", s.admin(t, "DELETE", providerPath(id, ""), `{}`),
@@ -728,7 +751,7 @@ func TestDeletingALoginNeedsTheStepUpAndNoAccounts(t *testing.T) {
 func TestAnotherWorkspaceIsRefusedWhileAccountsAreBound(t *testing.T) {
 	s := newSetupFixture(t)
 	id := s.enabled(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := s.admin(t, "DELETE", providerPath(id, "/credentials"), `{`+stepUpOnly(t)+`}`); rec.Code != http.StatusOK ||

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/core/loginnotice"
 )
 
 // ServerSettings is GET /api/server/settings (admins): whether the server
@@ -24,6 +25,11 @@ type ServerSettings struct {
 	// DomainChanges are the moves of the server's address in the last
 	// week, oldest first (server 1.4, admins).
 	DomainChanges []domainconn.ChangeNotice `json:"domainChanges,omitempty"`
+	// LoginTrustNotices are the last week's trust changes of the server's
+	// SAML logins, oldest first (server 1.9, admins): each a daily metadata
+	// read taking up other signing certificates or another sign-in address,
+	// worded by core/loginnotice.
+	LoginTrustNotices []loginnotice.TrustNotice `json:"loginTrustNotices,omitempty"`
 	// RequireTwoFactor is the server's "require two-factor for every
 	// account" switch (server 1.5); absent means off.
 	RequireTwoFactor bool `json:"requireTwoFactor,omitempty"`
@@ -35,6 +41,23 @@ type ServerSettings struct {
 	// SharingPaused reports that an administrator paused sharing with
 	// people (server 1.9); absent means not paused.
 	SharingPaused bool `json:"sharingPaused,omitempty"`
+	// AuditLog is whether the audit log records (server 1.9); absent means
+	// off. While it is on, AuditRetentionDays is how long an entry is kept,
+	// AuditEntries and AuditBytes what the log holds, and AuditState is
+	// "paused" or "failing" when it is not recording as it should.
+	AuditLog           bool   `json:"auditLog,omitempty"`
+	AuditRetentionDays int    `json:"auditRetentionDays,omitempty"`
+	AuditEntries       int64  `json:"auditEntries,omitempty"`
+	AuditBytes         int64  `json:"auditBytes,omitempty"`
+	AuditState         string `json:"auditState,omitempty"`
+	// AuditRetentionEraseFrom, AuditRetentionChangedBy and
+	// AuditRetentionInEffectDays are present only while a lowered retention
+	// waits to take effect (server 1.9): when it does, erasing the entries
+	// older than AuditRetentionDays, the username of the administrator who
+	// chose it, and the retention that keeps entries until then.
+	AuditRetentionEraseFrom    *time.Time `json:"auditRetentionEraseFrom,omitempty"`
+	AuditRetentionChangedBy    string     `json:"auditRetentionChangedBy,omitempty"`
+	AuditRetentionInEffectDays int        `json:"auditRetentionInEffectDays,omitempty"`
 }
 
 // UpdateFailure is the newest release that did not install itself.

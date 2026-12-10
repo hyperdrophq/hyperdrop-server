@@ -24,7 +24,7 @@ func TestRecordChecksRevokesOnlyNonMembers(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
 	for _, n := range []string{"alice", "bob", "carol"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 		signedIn(t, db, n)
@@ -98,7 +98,7 @@ func TestRecordChecksLeavesAdminPasswords(t *testing.T) {
 	}
 	mustUser(t, db, "anna")
 	for _, n := range []string{"root", "anna"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 		signedIn(t, db, n)
@@ -125,7 +125,7 @@ func TestRecordChecksSkipsAStatusItDoesNotKnow(t *testing.T) {
 	db := openTest(t)
 	p := newProvider(t, db)
 	mustUser(t, db, "anna")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	signedIn(t, db, "anna")
@@ -291,7 +291,7 @@ func TestALeaverIsSignedOutOnce(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
 	for _, n := range []string{"bob", "carol"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + n, Username: n}, true, nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -363,14 +363,14 @@ func methods(t *testing.T, db *DB, name string) []string {
 func TestALeaverAdminLosesOnlyWhatTheLoginSignedIn(t *testing.T) {
 	db := teamsServer(t, true)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	root, err := db.User("root")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -415,7 +415,7 @@ func TestALeaverAdminWithOnlyPasswordSessionsKeepsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-root", Username: "root"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintWebSessionIfPasswordIs("root", "Safari", root.PasswordHash, "", false, time.Now()); err != nil {
@@ -449,7 +449,7 @@ func TestACompanyLoginWebSessionIsStampedAndEnds(t *testing.T) {
 	if err != nil || raw == "" {
 		t.Fatalf("CreateBoundAccount = %v, session %q", err, raw)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U-bob", Username: "bob", Label: "Firefox"}, time.Now()); err != nil {
@@ -480,7 +480,7 @@ func TestACompanyLoginWebSessionIsStampedAndEnds(t *testing.T) {
 func TestRecordCheckEndedSaysWhatItEnded(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	signedIn(t, db, "bob")
@@ -507,7 +507,7 @@ func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, subject := range map[string]string{"root": "U-root", "bob": "U-bob"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -550,7 +550,7 @@ func TestAnAdministratorIsDueOnlyWithACompanyLoginSession(t *testing.T) {
 func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
 	db := teamsServer(t, true)
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	root, err := db.User("root")
@@ -558,7 +558,7 @@ func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, subject := range map[string]string{"root": "U-root", "bob": "U-bob", "carol": "U-carol"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, name != "root", nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -612,7 +612,7 @@ func TestSignedInSubjectsFollowsTheRevocationRule(t *testing.T) {
 func TestRecordChecksSkipsAnAnswerOlderThanTheRecordedOne(t *testing.T) {
 	db := teamsServer(t, true)
 	p := newProvider(t, db)
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-bob", Username: "bob"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	listed := loginNow.Add(time.Hour)

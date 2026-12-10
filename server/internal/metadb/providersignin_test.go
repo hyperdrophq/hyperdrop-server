@@ -17,10 +17,10 @@ func readyLogin(t *testing.T) (*DB, LoginProvider) {
 	}
 	mustUser(t, db, "anna")
 	p := provisioned(t, db)
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	return db, p
@@ -88,26 +88,26 @@ func TestProviderMintRefusesAChangedAccount(t *testing.T) {
 			}
 		}, ErrSignInOff},
 		{"unbound", func(t *testing.T, db *DB, _ LoginProvider) {
-			if err := db.UnbindIdentity("anna"); err != nil {
+			if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrNoSuchIdentity},
 		{"bound to another account", func(t *testing.T, db *DB, p LoginProvider) {
-			if err := db.UnbindIdentity("anna"); err != nil {
+			if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			mustUser(t, db, "bob")
-			if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, loginNow); err != nil {
+			if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, nil, loginNow); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrNoSuchIdentity},
 		{"login off", func(t *testing.T, db *DB, p LoginProvider) {
-			if _, err := db.SetProviderEnabled(p.ID, false); err != nil {
+			if _, err := db.SetProviderEnabled(p.ID, false, nil, time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrProviderNotReady},
 		{"credentials cleared", func(t *testing.T, db *DB, p LoginProvider) {
-			if _, err := db.ClearProviderCredentials(p.ID); err != nil {
+			if _, err := db.ClearProviderCredentials(p.ID, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}, ErrProviderNotReady},
@@ -170,7 +170,7 @@ func TestProviderMintNeverTrims(t *testing.T) {
 
 func TestProviderMintAdmitsAnAdmin(t *testing.T) {
 	db, p := readyLogin(t)
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U9", Username: "root"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U9", Username: "root"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	u, raw, err := db.MintProviderSignInAs(ProviderSignIn{Username: "root", ProviderID: p.ID, Subject: "U9", Label: "Admin's Mac", Platform: "macos"}, loginNow)
@@ -286,7 +286,7 @@ func TestProviderMintNeedsThePassedFactor(t *testing.T) {
 	}
 	// The factor passed admits an account without one as well.
 	mustUser(t, db, "bob")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintProviderSignInAs(ProviderSignIn{Username: "bob", ProviderID: p.ID, Subject: "U2", Label: "MacBook",

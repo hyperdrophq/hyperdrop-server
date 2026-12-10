@@ -237,11 +237,11 @@ func TestBrowserSignInNeedsAReadyProvider(t *testing.T) {
 	}
 	wantNotReady("an unknown login", "nosuchlogin")
 	wantNotReady("no login named", "")
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	wantNotReady("a disabled login", s.id)
-	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	newBrowserSignIn(t, s, loopbackReturn)
@@ -647,7 +647,7 @@ func TestDisablingTheProviderVoidsAnApprovedRequest(t *testing.T) {
 	s := boundSlackFlow(t)
 	req := newBrowserSignIn(t, s, loopbackReturn)
 	proof := proofIn(t, approveAs(t, s, req, "alice", anna.ID), req.ID)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rec, out := pollBrowser(t, s.f, req, proof)
@@ -730,7 +730,7 @@ func TestAPollAtTheDeviceLimitIsTooManyDevices(t *testing.T) {
 
 func TestAnAdminSignsInThroughTheBrowserLane(t *testing.T) {
 	s := boundSlackFlow(t)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req := newBrowserSignIn(t, s, loopbackReturn)
@@ -768,8 +768,10 @@ func TestRecheckSignsOutAnAppSignedInThroughTheBrowser(t *testing.T) {
 // the same lane: nothing here branches on the kind.
 func TestAnAppSignsInThroughAKindItDoesNotKnow(t *testing.T) {
 	s := boundSlackFlow(t)
-	providerKindNames["future"] = "Example"
-	t.Cleanup(func() { delete(providerKindNames, "future") })
+	future := loginKinds["slack"]
+	future.name = "Example"
+	loginKinds["future"] = future
+	t.Cleanup(func() { delete(loginKinds, "future") })
 	execRaw(t, s.f.dir, `UPDATE login_providers SET kind = 'future' WHERE id = ?`, s.id)
 	got := healthLoginProviders(t, s.f)
 	if len(got) != 1 || got[0]["kind"] != "future" || got[0]["label"] != providerLabel || got[0]["name"] != "Example" {

@@ -147,7 +147,7 @@ func TestAPasswordChangeAndItsNewTokenAreOneWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	signedIn := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
-	raw, err := db.SetPasswordMintingToken("alice", "new-password", "mac", signedIn)
+	raw, err := db.SetPasswordMintingToken("alice", "new-password", "mac", signedIn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestAPasswordChangeAndItsNewTokenAreOneWrite(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetPasswordMintingToken("alice", "newer-password", "mac", signedIn); err == nil {
+	if _, err := db.SetPasswordMintingToken("alice", "newer-password", "mac", signedIn, nil); err == nil {
 		t.Fatal("the change succeeded with its mint refused")
 	}
 	if _, err := db.Authenticate("alice", "new-password"); err != nil {

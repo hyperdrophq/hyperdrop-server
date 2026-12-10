@@ -37,6 +37,14 @@ type shareView struct {
 	// off on a named site grant alone (siteNamedAsset): its answer is the
 	// reader's own, as one a grant cookie opened is.
 	namedAsset bool
+	// namedBy is the account the named site grant of a namedAsset read was
+	// minted for.
+	namedBy string
+	// client is the request's client credential as serveFile resolves it
+	// (clientFetchOnce), once per request, so readerOf names the account a
+	// download ticket was spent for; nil on a view serveFile did not
+	// produce.
+	client *clientMemo
 	// whole is the whole share's count and bytes on a view whose Files is
 	// one page of it (publicShare); nil on every other view.
 	whole *shareTotals

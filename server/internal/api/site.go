@@ -330,7 +330,7 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) 
 			h.refuseGate(w, r, gateLinksOff, true)
 			return sc, false, true
 		}
-		if grant != "" && h.namedSiteGrantValid(grant, v) {
+		if grant != "" && h.namedSiteGrantHolds(grant, v) {
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, false, false
 		}
@@ -373,16 +373,20 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) 
 // request carries no grant cookie that holds: a named site grant in the
 // path, on a subresource destination, which is all a sandboxed page's
 // stylesheet, script, font or picture can carry. It answers the request's
-// site context. The proof covers non-page files only: serveFile answers the
-// links-off page for a file that fails grantServes, whatever Sec-Fetch-Dest
-// the request claimed.
-func (h *handler) siteNamedAsset(w http.ResponseWriter, r *http.Request, v shareView) (siteCtx, bool) {
+// site context and the account the grant was minted for. The proof covers
+// non-page files only: serveFile answers the links-off page for a file that
+// fails grantServes, whatever Sec-Fetch-Dest the request claimed.
+func (h *handler) siteNamedAsset(w http.ResponseWriter, r *http.Request, v shareView) (siteCtx, string, bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
-	if grant == "" || !siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) || !h.namedSiteGrantValid(grant, v) {
-		return siteCtx{}, false
+	if grant == "" || !siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
+		return siteCtx{}, "", false
+	}
+	holder, ok := h.namedSiteGrantValid(grant, v)
+	if !ok {
+		return siteCtx{}, "", false
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, true
+	return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, holder, true
 }
 
 func siteAssetDest(dest string) bool {
@@ -464,9 +468,9 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
 		},
-		linksOffProof: func(w http.ResponseWriter, r *http.Request, v shareView) (proven bool) {
-			sc, proven = h.siteNamedAsset(w, r, v)
-			return proven
+		linksOffProof: func(w http.ResponseWriter, r *http.Request, v shareView) (holder string, proven bool) {
+			sc, holder, proven = h.siteNamedAsset(w, r, v)
+			return holder, proven
 		},
 		resolve:  func(_ *http.Request, files fileLookup) resolution { return siteResolve(files, sc) },
 		iconAddr: func(_ shareView, icon fileView) string { return siteAddr(sc.base, icon.Path) },

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
@@ -208,6 +209,10 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "" {
 		mimeType = mimetype.Detect(f, name)
 	}
+	// A server folder's file belongs to no share: its entry names the
+	// account and the file's server path.
+	w = h.transferWriter(w, r, auditlog.ActFileDownloaded, shareView{}, &fileView{File: metadb.File{Path: rel, Size: st.Size()}},
+		h.readerOf(r, shareView{}), nil)
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name))
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")

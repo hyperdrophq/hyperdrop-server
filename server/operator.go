@@ -15,7 +15,8 @@ import (
 	"unicode"
 
 	"hyperdrop/core/loginunlock"
-	"hyperdrop/server/dsmpage"
+	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/selfupdate"
@@ -158,6 +159,7 @@ func runResetAdmin(dataDir, name, seed string) int {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActPasswordReset, got, nil)
 	fmt.Printf("admin password reset for %s\n", got)
 	return 0
 }
@@ -378,6 +380,7 @@ func runSetPassword(dataDir string, args []string, seed string) int {
 		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActPasswordReset, account, nil)
 	fmt.Println("SETPASSWORD-DONE")
 	return 0
 }
@@ -415,9 +418,18 @@ func runAutoUpdate(dataDir string, args []string) int {
 	}
 	defer db.Close()
 	if set {
+		was, err := selfupdate.AutoIn(db)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+			return 1
+		}
 		if err := selfupdate.Switch(db, on); err != nil {
 			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
 			return 1
+		}
+		if was != on {
+			operatorAudit(dataDir, db, auditlog.ActSettingChanged, "",
+				auditlog.SettingChanged{Field: "autoUpdate", Old: strconv.FormatBool(was), New: strconv.FormatBool(on)})
 		}
 	}
 	on, err := selfupdate.AutoIn(db)
@@ -432,6 +444,49 @@ func runAutoUpdate(dataDir string, args []string) int {
 	}
 	if official != "true" {
 		fmt.Println("unavailable:", notOfficialUpdates)
+	}
+	return 0
+}
+
+// auditLogUsage is the usage line of the audit-log subcommand.
+const auditLogUsage = "audit-log: usage: hyperdrop-server audit-log on | off | status"
+
+// runAuditLog powers `audit-log on|off|status`: it stores the audit log's
+// switch on the volume, or reads it, and prints "on" or "off". It never
+// opens or creates the audit log's file and signals nothing: a running
+// server follows the stored switch at its next reread (once a minute, or on
+// SIGUSR1) and writes the audit-on or audit-off entry as the operator's, and
+// a stopped one at its next start. A volume that does not exist yet has no
+// switch (exit 1, nothing created).
+func runAuditLog(dataDir string, args []string) int {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off" && args[0] != "status") {
+		fmt.Fprintln(os.Stderr, auditLogUsage)
+		return 2
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		fmt.Fprintf(os.Stderr, "audit-log: no HyperDrop database in %s: %v\n", dataDir, err)
+		return 1
+	}
+	db, exit := openVolume("audit-log", dataDir)
+	if db == nil {
+		return exit
+	}
+	defer db.Close()
+	if args[0] != "status" {
+		if err := api.SetAuditLogSwitch(db, args[0] == "on", time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
+			return 1
+		}
+	}
+	on, err := api.AuditLogOn(db)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
+		return 1
+	}
+	if on {
+		fmt.Println("on")
+	} else {
+		fmt.Println("off")
 	}
 	return 0
 }
@@ -485,6 +540,7 @@ func runSignOutAll(dataDir string) int {
 			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 			return 1
 		}
+		operatorAudit(dataDir, db, auditlog.ActCompanySignOutAll, "", auditlog.SignedOut{N: n})
 	}
 	fmt.Printf("ended %d sign-ins of accounts with a company login\n", n)
 	return 0
@@ -534,6 +590,7 @@ func runLoginUnlock(dataDir, code string) int {
 		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActLoginUnlocked, "", nil)
 	fmt.Println("holds a code for", st.Domain)
 	return 0
 }
@@ -552,6 +609,7 @@ func runLoginLock(dataDir string) int {
 			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
 			return 1
 		}
+		operatorAudit(dataDir, db, auditlog.ActLoginLocked, "", nil)
 	}
 	fmt.Println("locked")
 	return 0
@@ -620,6 +678,7 @@ func runReset2FA(dataDir, account string) int {
 		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
 		return 1
 	}
+	operatorAudit(dataDir, db, auditlog.ActTwoFactorReset, account, nil)
 	fmt.Println("RESET2FA-DONE")
 	return 0
 }
@@ -701,6 +760,13 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// server SIGUSR1 so a switch turned on checks at once. Whoever
 		// runs it already holds the box, which is more than any admin.
 		return runAutoUpdate(dataDir, rest), false
+	case "audit-log":
+		// audit-log on|off|status: stores the audit log's switch on the
+		// data volume, or prints it, for the Synology DSM page and an
+		// operator. It never touches the audit log's file; the running
+		// server follows the switch within a minute, or at once on
+		// SIGUSR1, and records the change as the operator's.
+		return runAuditLog(dataDir, rest), false
 	case "checkdb":
 		// An integrity check of the data volume's database, printed.
 		return runCheck("checkdb", dataDir, true), false
@@ -730,12 +796,12 @@ func operatorCommand(dataDir string, args []string) (exit int, serve bool) {
 		// The CGI behind the package's page in DSM's main menu
 		// (ui/index.cgi execs it once per request). It never opens the
 		// data volume, so it answers while the server is stopped.
-		return dsmpage.Serve(), false
+		return runDSMPage(), false
 	case "dsmpage-apply":
 		// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
 		// in a session of its own because stopping, starting and
 		// watching the server outlasts the request.
-		return dsmpage.RunApply(rest), false
+		return runDSMPageApply(rest), false
 	case "version", "--version", "-version":
 		// The over-the-air update installer runs this against a STAGED
 		// binary before it replaces a working one, so "does this file

@@ -54,13 +54,14 @@ func TestVerifyManagementProgram(t *testing.T) {
 		keys         []string
 		sig, program []byte
 	}{
-		"changed byte":        {keys, sig, append([]byte("X"), managementProgramVector[1:]...)},
-		"untrusted key":       {[]string{base64.StdEncoding.EncodeToString(other.Public().(ed25519.PublicKey))}, sig, managementProgramVector},
-		"no signature":        {keys, nil, managementProgramVector},
-		"not base64":          {keys, []byte("not a signature\n"), managementProgramVector},
-		"archive signature":   {keys, archiveSig, managementProgramVector},
-		"oversized signature": {keys, []byte(strings.Repeat("A", 2048)), managementProgramVector},
-		"no keys":             {nil, sig, managementProgramVector},
+		"changed byte":         {keys, sig, append([]byte("X"), managementProgramVector[1:]...)},
+		"untrusted key":        {[]string{base64.StdEncoding.EncodeToString(other.Public().(ed25519.PublicKey))}, sig, managementProgramVector},
+		"no signature":         {keys, nil, managementProgramVector},
+		"not base64":           {keys, []byte("not a signature\n"), managementProgramVector},
+		"archive signature":    {keys, archiveSig, managementProgramVector},
+		"oversized signature":  {keys, []byte(strings.Repeat("A", 2048)), managementProgramVector},
+		"CR inside the base64": {keys, []byte(string(sig[:10]) + "\r" + string(sig[10:])), managementProgramVector},
+		"no keys":              {nil, sig, managementProgramVector},
 	} {
 		err := VerifyManagementProgram(c.keys, c.sig, c.program)
 		if !errors.Is(err, ErrProgramSignature) {

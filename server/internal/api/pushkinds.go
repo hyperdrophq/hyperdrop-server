@@ -22,6 +22,18 @@ const (
 	// (pushlogin.go): never muted and never left to a computer.
 	pushKindLoginFailing = "loginChecksFailing"
 	pushKindLoginAddress = "loginNeedsAddress"
+	// pushKindLoginTrust is a SAML login's daily metadata read taking up
+	// other signing certificates or another sign-in address, told to every
+	// admin (pushlogintrust.go): never muted and never left to a computer.
+	pushKindLoginTrust = "loginTrustChanged"
+	// pushKindAuditFailing is the audit log having stopped recording, told
+	// to every admin (pushaudit.go): never muted (a device mutes only
+	// metadb.PushKinds) and never left to a computer.
+	pushKindAuditFailing = "auditFailing"
+	// pushKindAuditRetention is an administrator lowering the audit log's
+	// retention, told to every other admin while it waits to take effect
+	// (pushaudit.go): never muted and never left to a computer.
+	pushKindAuditRetention = "auditRetention"
 	// pushKindDeviceSignedIn is a computer a phone signed in
 	// (pushsignin.go): sent to every other registered device of the
 	// account whatever any computer's activity, and never muted.

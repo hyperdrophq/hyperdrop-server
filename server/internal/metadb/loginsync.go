@@ -204,8 +204,8 @@ func (db *DB) SignedInSubjects(providerID string) (out map[string]bool, err erro
 	out = map[string]bool{}
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT i.subject FROM user_identities i WHERE i.provider_id = ? AND EXISTS
-			(SELECT 1 FROM tokens WHERE tokens.username = i.username AND `+endedByAnswer("i.username", "?", "?")+`)`,
-			providerID, RoleAdmin, SignInMethodProvider)
+			(SELECT 1 FROM tokens WHERE tokens.username = i.username AND `+endedByAnswer("i.username", "?", "?", "?")+`)`,
+			providerID, RoleAdmin, ProviderPasswordMarker, SignInMethodProvider)
 		if err != nil {
 			return err
 		}

@@ -101,8 +101,9 @@ answer_address() {
 # first refusal and answering 1. start-stop-status SOURCES the conf, so each
 # value is held to characters that can neither leave its line nor its quotes,
 # and to the shape the server itself demands at boot: a domain name, the
-# names service's free-name shape, the server's username rule, a port, and
-# for the proxy list IP addresses and CIDR ranges.
+# names service's free-name shape, the server's username rule, a port, true
+# or false for the audit log's box, and for the proxy list IP addresses and
+# CIDR ranges.
 validate_answers() {
     if [ -n "$wizard_address" ]; then
         case "$(answer_address)" in
@@ -195,6 +196,15 @@ validate_answers() {
             return 1
         fi
     fi
+    # The audit log's box answers true or false; a terminal caller may also
+    # pass the server's own spellings.
+    case "${wizard_audit_log:-}" in
+    "" | true | false | 1 | 0 | on | off) ;;
+    *)
+        echo "The audit log answer is true or false."
+        return 1
+        ;;
+    esac
     [ -n "$wizard_trusted_proxies" ] || return 0
     # Proxy address: IP addresses or CIDR ranges separated by commas (spaces
     # allowed). The whole value is held to the address characters first,
@@ -615,7 +625,7 @@ own_data() {
     U=$(id -un "$PKG" 2>/dev/null || echo "")
     [ -n "$U" ] || return 0
     [ -d "$VAR/." ] && chown -h "$U" "$VAR/." 2>/dev/null
-    for f in "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed" "$VAR/address-request"; do
+    for f in "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed" "$VAR/audit-log.seed" "$VAR/address-request"; do
         plain_file "$f" && chown -h "$U" "$f" 2>/dev/null
     done
     # shellcheck disable=SC2012 # one directory, and ls is on every DSM

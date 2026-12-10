@@ -20,13 +20,16 @@ const SignInMethodProvider = "provider"
 // ProviderSignIn is an app's sign-in a company login vouched for in the
 // browser: the account, the login and the person's subject at it, the
 // app's label and client platform, whether the browser flow passed the
-// account's second factor, and who approved it when the approval is to be
-// named on the token ("" for none).
+// account's second factor, who approved it when the approval is to be
+// named on the token ("" for none), and whether the token ends
+// LimitedDeviceFor after its mint (sessionlimit.go), asked in the mint's
+// transaction.
 type ProviderSignIn struct {
 	Username, ProviderID, Subject string
 	Label, Platform               string
 	FactorPassed                  bool
 	ApprovedBy                    string
+	Limited                       LimitedBy
 }
 
 // MintProviderSignInAs mints the device token of the app's sign-in s.
@@ -38,19 +41,24 @@ type ProviderSignIn struct {
 //     check;
 //   - the subject is still bound to name at the provider
 //     (ErrNoSuchIdentity otherwise);
+//   - the login's pushed directory, when it is active, assigns the person
+//     (pushedAssignedTx: ErrNotAssigned);
 //   - the account can sign in at now (ErrInactive when it is suspended or
 //     expired, ErrSignInOff when its sign-in is off). An administrator is
 //     admitted;
 //   - an account with a confirmed second factor is admitted only when the
 //     browser flow passed it (FactorPassed; ErrTOTPRequired otherwise);
-//   - the account holds fewer than MaxTokensPerAccount tokens
+//   - the account holds fewer than MaxTokensPerAccount sign-ins that have
+//     not ended
 //     (ErrTooManyDevices): this mint never trims, so it cannot push another
 //     device out.
 //
 // The token is labelled label, created at now to the second, marked
 // SignInMethodProvider and carries platform when it is a well-formed client
 // platform ("" otherwise), and carries ApprovedBy as its approved_by_label
-// (NULL when ""), which GET /api/me/tokens lists as approvedBy. A refusal
+// (NULL when ""), which GET /api/me/tokens lists as approvedBy. When
+// s.Limited answers so of the login as this transaction reads it, it ends
+// LimitedDeviceFor after now to the second. A refusal
 // writes nothing. The account is answered as the transaction leaves it,
 // holding the new token.
 func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw string, err error) {
@@ -66,6 +74,9 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		if id.Username != name {
 			return ErrNoSuchIdentity
 		}
+		if err := pushedAssignedTx(tx, providerID, subject); err != nil {
+			return err
+		}
 		if u, err = scanUser(tx, name); err != nil {
 			return err
 		}
@@ -78,7 +89,7 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		if u.TwoFactorEnabled() && !s.FactorPassed {
 			return ErrTOTPRequired
 		}
-		if len(u.Tokens) >= MaxTokensPerAccount {
+		if liveTokens(u.Tokens, now) >= MaxTokensPerAccount {
 			return ErrTooManyDevices
 		}
 		var tokenID string
@@ -91,6 +102,16 @@ func (db *DB) MintProviderSignInAs(s ProviderSignIn, now time.Time) (u User, raw
 		if _, err := tx.Exec(`UPDATE tokens SET sign_in_method = ?, client_platform = ?, approved_by_label = ? WHERE id = ?`,
 			SignInMethodProvider, platform, nullIfEmpty(s.ApprovedBy), tokenID); err != nil {
 			return err
+		}
+		limited, err := limitedTx(tx, providerID, s.Limited)
+		if err != nil {
+			return err
+		}
+		if limited {
+			end := secs(now).Add(LimitedDeviceFor)
+			if err := setDeviceEnd(tx, tokenID, &end); err != nil {
+				return err
+			}
 		}
 		u, err = scanUser(tx, name)
 		return err

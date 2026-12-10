@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hyperdrop/core/webbundle"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/webapp"
 )
 
@@ -211,9 +212,14 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
 		return
 	}
+	was := h.auditWebVersion()
 	if err := h.dep.Web.Install(archive, sig, version, build, contract); err != nil {
 		writeWebBundleRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		h.audit(r, auditlog.ActServerUpdated, auditWhat{Target: "web",
+			Detail: auditlog.SettingChanged{Field: "version", Old: was, New: version}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"version": version, "build": build})
 }

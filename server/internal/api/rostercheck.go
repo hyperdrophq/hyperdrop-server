@@ -166,11 +166,15 @@ func (h *handler) recheckDue(ctx context.Context, now time.Time) (checked, revok
 	return checked, revoked
 }
 
-// recheckAnswer is the directory's answer about one person.
+// recheckAnswer is the directory's answer about one person: the account
+// they are bound to (username) and whether their last recorded answer left
+// them a member (wasMember, lastKnownMember) come with it.
 type recheckAnswer struct {
-	subject  string
-	status   companylogin.Status
-	notFound bool
+	subject   string
+	status    companylogin.Status
+	notFound  bool
+	username  string
+	wasMember bool
 }
 
 // rosterAsker asks one login's directory about people within a pass, gap
@@ -215,14 +219,21 @@ func found(status companylogin.Status, notFound bool) bool {
 // signs nobody out, records nothing as a check and marks the directory
 // silent. A pass with nobody due and the directory marked silent asks about
 // up to recheckProbes bound people until one is found, so the mark does not
-// outlive the outage.
+// outlive the outage. A login that is on with no active directory
+// (directoryOf) is not built, and one built with no directory to ask
+// (askDirectory) or whose directory pushes its changes to the server
+// (companylogin.Pushed) is not asked: nobody is signed out and nothing is
+// recorded, the moment its directory stopped answering included.
 func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider, now time.Time) (checked, revoked int) {
 	defer func() {
 		if v := recover(); v != nil {
 			log.Printf("company login %s: the recheck stopped: %v", stored.ID, v)
 		}
 	}()
-	_, roster, p, err := h.logins.provider(stored.ID)
+	if needOn.ready(stored) && h.directoryOf(stored).State != dirStateActive {
+		return 0, 0
+	}
+	_, roster, p, err := h.logins.provider(ctx, stored.ID)
 	if errors.Is(err, metadb.ErrProviderNotReady) {
 		if stored.UnknownSince != nil {
 			h.setUnknownSince(stored.ID, nil)
@@ -231,6 +242,9 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 	}
 	if err != nil {
 		log.Printf("company login %s: the recheck could not build the login: %v", stored.ID, err)
+		return 0, 0
+	}
+	if _, pushed := roster.(companylogin.Pushed); pushed || !h.askDirectory(roster) {
 		return 0, 0
 	}
 	_, _, age := h.recheckTimes()
@@ -280,7 +294,8 @@ func (h *handler) recheckLogin(ctx context.Context, stored metadb.LoginProvider,
 			continue
 		}
 		silent = 0
-		answers = append(answers, recheckAnswer{id.Subject, status, notFound})
+		answers = append(answers, recheckAnswer{subject: id.Subject, status: status, notFound: notFound,
+			username: id.Username, wasMember: lastKnownMember(id)})
 		proved = proved || found(status, notFound)
 	}
 	if len(answers) > 0 && !proved {
@@ -379,6 +394,7 @@ func (h *handler) recordAnswers(p metadb.LoginProvider, answers []recheckAnswer,
 		if ended {
 			revoked++
 		}
+		h.auditMembership(a.username, leaver, ended || a.wasMember, a.wasMember, "recheck")
 	}
 	return checked, revoked
 }

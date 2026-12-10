@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	companylogin "hyperdrop/server/internal/login"
-	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -62,8 +62,12 @@ type memberOut struct {
 // one directory page; with q, the people whose names or email contain it
 // (any case), read page after page until memberPageMax are found,
 // memberSearchPages pages are read or the directory ends, and nextCursor
-// continues from there. A login without credentials is
-// provider-not-ready; no answer from the directory 503 provider-unavailable.
+// continues from there. The directory is the one directoryReader answers:
+// the one the login's credentials read, or the people its company's
+// directory pushed (active rows with a usable id), both while that
+// directory fills and once it is active. A login without credentials, or with no
+// directory to list, is provider-not-ready; no answer from the directory
+// 503 provider-unavailable.
 func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	query, cursor := strings.ToLower(strings.TrimSpace(q.Get("q"))), q.Get("cursor")
@@ -76,9 +80,13 @@ func (h *handler) providerMembers(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.logins.directoryReader(r.Context(), p, needCredentials)
 	if err != nil {
 		writeRefusal(w, err)
+		return
+	}
+	if !h.askDirectory(s) {
+		writeRefusal(w, providerNotReady(p.Label))
 		return
 	}
 	tenant := q.Get("tenant")
@@ -230,7 +238,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.pickDirectoryOf(r.Context(), p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -276,7 +284,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		}
 		m, status, err := s.Person(ctx, subject)
 		if status == companylogin.StatusUnknown {
-			log.Printf("company login %s: the directory did not answer at a pick: %v", p.ID, err)
+			log.Printf("company login %s: the directory did not answer at a pick: %s", p.ID, logCause(err))
 			writeRefusal(w, errProviderUnavailable)
 			return
 		}
@@ -308,6 +316,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		}
 		if created {
 			inserted[res.Subject] = true
+			h.auditPick(r, auditlog.ActLoginPickAdded, k)
 			continue
 		}
 		cur, err := h.db.PickOf(p.ID, res.Subject)
@@ -365,6 +374,53 @@ var errPickClaimed = errors.New("the pick's message is claimed by another send")
 var errPickLeft = refuse(http.StatusConflict, "conflict",
 	"This person is no longer in the workspace, so they can't sign in. Remove the pick, or wait for them to come back.")
 
+// pickDirectory is what picking people needs of a login's directory:
+// reading one person, and messaging them.
+type pickDirectory interface {
+	companylogin.People
+	companylogin.Messenger
+}
+
+// pickDirectoryOf answers the directory of the login p, built from its
+// stored credentials whether or not it is on (assemble with
+// needCredentials): provider-not-ready while it holds none, or when its
+// directory cannot read one person and message them, a kind whose
+// credentials read no directory before anything is built.
+func (h *handler) pickDirectoryOf(ctx context.Context, p metadb.LoginProvider) (pickDirectory, error) {
+	if !kindReadsDirectory(p) {
+		return nil, providerNotReady(p.Label)
+	}
+	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
+	if err != nil {
+		return nil, err
+	}
+	d, ok := roster.(pickDirectory)
+	if !ok {
+		return nil, providerNotReady(p.Label)
+	}
+	return d, nil
+}
+
+// loginMessenger answers what sends messages for the login p, built from
+// its stored credentials whether or not it is on (assemble with
+// needCredentials): provider-not-ready while it holds none, or when it
+// sends no messages, a kind whose credentials read no directory before
+// anything is built.
+func (h *handler) loginMessenger(ctx context.Context, p metadb.LoginProvider) (companylogin.Messenger, error) {
+	if !kindReadsDirectory(p) {
+		return nil, providerNotReady(p.Label)
+	}
+	_, roster, err := h.logins.assemble(ctx, p, needCredentials)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := roster.(companylogin.Messenger)
+	if !ok {
+		return nil, providerNotReady(p.Label)
+	}
+	return m, nil
+}
+
 // sendPickMessage sends the picked person k the sign-in link once it has
 // claimed the send in the database (metadb.ClaimPickMessage with
 // olderThan): a claim another send holds sends nothing and answers claimed
@@ -375,7 +431,7 @@ var errPickLeft = refuse(http.StatusConflict, "conflict",
 // before it; the failure is logged and answered with claimed true. A pick
 // marked left is sent nothing and answers claimed false with
 // metadb.ErrPickLeft.
-func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
+func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
 	olderThan *time.Time) (claimed bool, err error) {
 	claim, claimed, err := h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, time.Now())
 	if errors.Is(err, metadb.ErrPickLeft) {
@@ -389,7 +445,7 @@ func (h *handler) sendPickMessage(ctx context.Context, s *slack.Slack, p metadb.
 		return false, errPickClaimed
 	}
 	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, p, signIn)); err != nil {
-		log.Printf("company login %s: the sign-in message to a picked person was not sent: %v", p.ID, err)
+		log.Printf("company login %s: the sign-in message to a picked person was not sent: %s", p.ID, logCause(err))
 		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, claim); rerr != nil {
 			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
 		}
@@ -421,10 +477,10 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	if len(waiting) == 0 {
 		return 0, failed
 	}
-	s, err := h.setupSlack(p)
+	s, err := h.loginMessenger(ctx, p)
 	base, berr := h.setupBase()
 	if err != nil || berr != nil {
-		log.Printf("company login %s: the waiting picks were not messaged: %v %v", p.ID, err, berr)
+		log.Printf("company login %s: the waiting picks were not messaged: %s %v", p.ID, logCause(err), berr)
 		for _, k := range waiting {
 			failed = append(failed, k.Subject)
 		}
@@ -445,15 +501,22 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 }
 
 // messagePick is POST /api/login-providers/{id}/picks/{subject}/message: the
-// picked person is sent the sign-in link again. Someone not picked is 404
-// not-found; a login that is off provider-not-ready (turning it on sends
-// the link); a pick the daily sync found gone from the directory (LeftAt,
-// read again when the send is claimed) 409 conflict; the send is claimed only when no message went to them within
+// picked person is sent the sign-in link again. A login that sends no
+// messages (loginMessenger) is provider-not-ready, whoever is named; then
+// someone not picked is 404 not-found; a login that is off
+// provider-not-ready (turning it on sends the link); a pick the daily sync
+// found gone from the directory (LeftAt, read again when the send is
+// claimed) 409 conflict; the send is claimed only when no message went to them within
 // pickMessageEvery and no other send holds it (429 rate-limited with
 // Retry-After otherwise); a message that does not go gives the claim back
 // and is 503 provider-unavailable → {"messaged": true}.
 func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	s, err := h.loginMessenger(r.Context(), p)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -469,11 +532,6 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	}
 	if k.LeftAt != nil {
 		writeRefusal(w, errPickLeft)
-		return
-	}
-	s, err := h.setupSlack(p)
-	if err != nil {
-		writeRefusal(w, err)
 		return
 	}
 	base, err := h.setupBase()
@@ -501,6 +559,7 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 			"The message was not sent. Copy the sign-in link to them instead.")
 		return
 	}
+	h.auditPick(r, auditlog.ActLoginPickMessaged, k)
 	writeJSON(w, http.StatusOK, map[string]bool{"messaged": true})
 }
 
@@ -513,9 +572,13 @@ func (h *handler) removePick(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	k, had := h.auditPickOf(id, r.PathValue("subject"))
 	if err := h.db.DeletePick(id, r.PathValue("subject")); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if had {
+		h.auditPick(r, auditlog.ActLoginPickRemoved, k)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -535,5 +598,5 @@ func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), providerKindNames[p.Kind], signInURL(base))})
+	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), kindName(p), signInURL(base))})
 }

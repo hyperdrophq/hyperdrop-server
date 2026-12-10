@@ -660,7 +660,7 @@ func TestTheProviderShowsTheDailyCheck(t *testing.T) {
 
 func TestAProviderTurnedOffIsNotSynced(t *testing.T) {
 	s, _ := syncFlow(t)
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	s.f.hd.syncDuePass(context.Background(), time.Now())
@@ -670,7 +670,7 @@ func TestAProviderTurnedOffIsNotSynced(t *testing.T) {
 	if rs := runs(t, s.f, s.id); len(rs) != 0 {
 		t.Fatalf("runs of a login turned off: %+v", rs)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	s.f.hd.syncDuePass(context.Background(), time.Now())
@@ -824,7 +824,7 @@ func TestTheRecheckCountsWhatItEnded(t *testing.T) {
 func TestTheRecheckAsksAboutAnAdministratorOnlyWithALoginSession(t *testing.T) {
 	s := newSlackFlow(t, false)
 	f := s.f
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	gone := boss
@@ -856,7 +856,7 @@ func TestTheSyncKeepsAnAdministratorsPasswordSessions(t *testing.T) {
 	s, _ := syncFlow(t)
 	f := s.f
 	bindTo(t, f, s.id, "alice", anna.ID)
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U8", Username: metadb.DefaultAdminName}, false, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U8", Username: metadb.DefaultAdminName}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()

@@ -170,6 +170,41 @@ func TestInstallPassesAutoUpdate(t *testing.T) {
 	}
 }
 
+// --audit-log reaches the form; without it a new server keeps no audit log.
+func TestInstallPassesAuditLog(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		h := installHarness(t, "")
+		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}
+		if on {
+			args = append(args, "--audit-log")
+		}
+		if code := h.run(args...); code != 0 {
+			t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+		}
+		if got := h.jobs.provisions[0].AuditLog; got != on {
+			t.Fatalf("--audit-log %v reached the form as %v", on, got)
+		}
+	}
+}
+
+// An install that runs as a job carries --audit-log in its parameters.
+func TestAnInstallJobCarriesTheAuditLogChoice(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		h := installHarness(t, "")
+		w := windowed(h, installedState(true))
+		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--json"}
+		if on {
+			args = append(args, "--audit-log")
+		}
+		if code := h.run(args...); code != 0 {
+			t.Fatalf("exit = %d, stderr %q", code, h.stderr)
+		}
+		if len(w.reqs) != 1 || w.reqs[0].Params.AuditLog != on {
+			t.Fatalf("--audit-log %v: requests %+v", on, w.reqs)
+		}
+	}
+}
+
 // askOnce is a Provision that asks q once and records the answer.
 func askOnce(h *harness, q flow.Question, got *flow.Answer) {
 	h.jobs.provision = func(_ flow.InstallForm, _ func(flow.Event), ask func(flow.Question) flow.Answer) (flow.Installed, error) {

@@ -5,6 +5,7 @@ import (
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
 	"hyperdrop/core/updatenotice"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/liveshare"
@@ -36,10 +37,11 @@ type Server struct {
 
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also stops the pusher,
-// after any send in flight, the membership recheck, the daily sync and the
-// group pass, ending their calls to a directory, writes every visit still
-// pending, so a shutdown loses none, and stops the duplicates' copies
-// (duplicate.go).
+// after any send in flight, the membership recheck, the daily sync, the
+// group pass and the setup refresh, ending their calls to a directory or a
+// provider, writes every visit still pending and every audit count of the
+// visits past the cap (auditcap.go), so a shutdown loses none, and
+// stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
@@ -47,9 +49,12 @@ func (s *Server) Drain() {
 	s.h.stopRechecks()
 	s.h.stopSyncs()
 	s.h.stopGroupPasses()
+	s.h.stopSetupRefreshes()
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
+	s.h.stopVisitSummaries()
+	s.h.drainVisitCap()
 	s.h.updates.Stop()
 	s.h.copies.stop(copyStopWait)
 }
@@ -144,6 +149,15 @@ type Deployment struct {
 	// Slack is where the company login reaches Slack; the zero value is
 	// slack.Production().
 	Slack slack.Endpoints
+	// LoginOutbound is the client a company login fetches a provider's
+	// documents with; nil is outbound.New over the environment's policy.
+	LoginOutbound *http.Client
+	// OIDCBases is where a Google or Entra company login reaches its
+	// issuer; an empty field is the provider's own address.
+	OIDCBases OIDCBases
+	// AllowPrivate is a development server's HYPERDROP_ALLOW_PRIVATE=1: a
+	// company login's issuer may then be an http:// address.
+	AllowPrivate bool
 	// LoginUnlockKeys are the keys a company login unlock code may be
 	// signed by (loginunlock.TrustedKeys, plus a development server's own);
 	// with none the server is locked (loginUnlocked).
@@ -161,20 +175,28 @@ type Deployment struct {
 	// runs, its first pass included (groupPassTimes in grouppass.go), for a
 	// test server whose directory changes within seconds.
 	RosterRecheckEvery time.Duration
+	// Audit is the audit log's writer over the data directory, settled by
+	// boot (auditlog.Log.Start) and closed with the volume; nil is a log
+	// over the file store's data directory that stays off until an
+	// administrator turns it on.
+	Audit *auditlog.Log
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
-// visit-flusher goroutine, the company logins' membership recheck
-// (rostercheck.go), daily sync (rostersync.go) and group pass
-// (grouppass.go) and, with push on, the pusher, so it is the constructor for
+// visit-flusher goroutine, the audit log's summary pass of the visits past
+// the cap (auditcap.go), the company logins' membership recheck
+// (rostercheck.go), daily sync (rostersync.go), group pass (grouppass.go)
+// and setup refresh (loginrefresh.go) and, with push on, the pusher, so it is the constructor for
 // a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
+	h.startVisitSummaries()
 	h.updates.Start()
 	h.startRechecks()
 	h.startSyncs()
 	h.startGroupPasses()
+	h.startSetupRefreshes()
 	if h.push != nil {
 		h.push.start()
 	}
@@ -220,10 +242,21 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			NewSlug: shareid.NewSlug, NewFileKey: shareid.NewFileKey, MaxVisitors: metadb.MaxVisitorsPerShare,
 			MaxFiles: liveShareManifestMaxFiles, MaxJobs: liveShareMaxJobs(ReadMemory().Limit),
 		}),
-		visits: newVisitTracker(b.DB),
-		prep:   newPrepTracker(),
-		logins: newLoginRegistry(b.DB, dep.Slack),
+		visits:        newVisitTracker(b.DB),
+		prep:          newPrepTracker(),
+		logins:        newLoginRegistry(b.DB, dep.Slack),
+		scimRate:      newSCIMLimiter(),
+		postedAnswers: newAnswerBook(postedAnswersMax, postedAnswerShares),
 	}
+	if dep.LoginOutbound != nil {
+		h.logins.outbound = dep.LoginOutbound
+	}
+	h.logins.oidcBases = oidcBasesOr(dep.OIDCBases)
+	h.auditLog = dep.Audit
+	if h.auditLog == nil {
+		h.auditLog = auditlog.NewIdle(auditlog.Options{Dir: b.FS.DataDir()})
+	}
+	h.auditSwitch = make(chan struct{}, 1)
 	h.recheckGap = recheckGap
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
@@ -270,6 +303,9 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		}
 		h.push.updates = func() []updatenotice.Notice { return h.updates.Facts().Notices }
 		h.push.logins = h.loginFacts
+		h.push.auditState = h.auditLog.State
+		h.push.auditSettled = h.auditLog.Settled
+		h.push.auditRetention = h.pendingAuditRetention
 		h.push.domainChanges = func() []domainconn.ChangeNotice {
 			list, err := h.db.DomainChanges(time.Now())
 			if err != nil {

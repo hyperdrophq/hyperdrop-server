@@ -81,6 +81,15 @@ const (
 // nobody, so a caller that weighs many answers together can tell that apart from people who left.
 var ErrNotFound = errors.New("login: the directory does not find the person")
 
+// ErrNotAssigned comes with StatusNotInTenant when a directory the company
+// writes to the server holds no row for the person: nobody assigned them to
+// the login, which is how such a directory admits people.
+var ErrNotAssigned = errors.New("login: the directory does not assign this person to the login")
+
+// Pushed marks a Roster the company's directory writes to the server: nothing asks it in the
+// background, since every change already arrived as a request.
+type Pushed interface{ Pushed() }
+
 // Member is one person a directory lists as a member of a tenant.
 type Member struct {
 	Subject, DisplayName, RealName, Email, Tenant string
@@ -169,6 +178,24 @@ type Homed interface {
 	// that kept the provider from answering.
 	Home(ctx context.Context) error
 }
+
+// Messenger sends a person a message from the company's login, in the provider's own messages.
+type Messenger interface {
+	// Message sends text to the person the provider knows as subject.
+	Message(ctx context.Context, subject, text string) error
+}
+
+// People reads one person from a provider's directory.
+type People interface {
+	// Person answers who the directory says subject is, with the status the membership rule
+	// gives them: StatusUnknown comes with the error that kept it from answering, and
+	// StatusDeactivated with ErrNotFound when the directory does not find subject at all.
+	Person(ctx context.Context, subject string) (Member, Status, error)
+}
+
+// ErrUnreachable is a provider that cannot be built because it cannot be reached: a caller
+// answers it as the provider being unavailable, and nothing built from it is kept.
+var ErrUnreachable = errors.New("login: the provider cannot be reached")
 
 // Directory reads a provider's whole directory at once, for a daily sync.
 type Directory interface {

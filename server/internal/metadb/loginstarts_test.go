@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -278,5 +279,104 @@ func TestParkingStampsTheParkTime(t *testing.T) {
 	}
 	if !got.StoredAt().Equal(parkedAt) || !got.ExpiresAt.Equal(created.ExpiresAt) {
 		t.Fatalf("the parked start: stored at %v expiring %v, want %v and %v", got.StoredAt(), got.ExpiresAt, parkedAt, created.ExpiresAt)
+	}
+}
+
+// A start keeps the digest of the pending save it was built from through
+// its store, a park and its consume.
+func TestAStartKeepsItsPendingDigest(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-1", Purpose: "test",
+		PendingDigest: "digest-1"}, "state-1", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil || got.PendingDigest != "digest-1" || got.Purpose != "test" {
+		t.Fatalf("consumed start = %+v, %v; want its pending digest", got, err)
+	}
+	if err := db.ParkLoginStart(got, "code", loginNow.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := db.TakeParkedStart("state-1", "code", loginNow.Add(2*time.Minute))
+	if err != nil || parked.PendingDigest != "digest-1" {
+		t.Fatalf("parked start = %+v, %v; want its pending digest", parked, err)
+	}
+	newStart(t, db, p.ID, "state-2")
+	if got, err := db.ConsumeLoginStart("state-2", loginNow.Add(time.Minute)); err != nil || got.PendingDigest != "" {
+		t.Fatalf("a start with no digest = %+v, %v", got, err)
+	}
+}
+
+// The pending slot's digest names one save: another save, even of the same
+// values, has another, and none carries the secret.
+func TestThePendingDigestNamesOneSave(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	if _, d, err := db.PendingSlot(p.ID); err != nil || d != "" {
+		t.Fatalf("an empty slot = %q, %v; want no digest", d, err)
+	}
+	pc := PendingCredentials{ClientID: "c", ClientSecret: "the-secret", Issuer: "https://sso.example",
+		Tenants: []LoginTenant{{ID: "https://sso.example"}}}
+	if err := db.SavePendingCredentials(p.ID, pc); err != nil {
+		t.Fatal(err)
+	}
+	got, first, err := db.PendingSlot(p.ID)
+	if err != nil || got.ClientSecret != "the-secret" || len(first) != 64 || strings.Contains(first, "the-secret") {
+		t.Fatalf("the slot = %+v, %q, %v", got, first, err)
+	}
+	if _, again, _ := db.PendingSlot(p.ID); again != first {
+		t.Fatalf("one save read twice = %q then %q", first, again)
+	}
+	if err := db.SavePendingCredentials(p.ID, pc); err != nil {
+		t.Fatal(err)
+	}
+	if _, second, _ := db.PendingSlot(p.ID); second == first || len(second) != 64 {
+		t.Fatalf("a second save of the same values = %q, the first %q", second, first)
+	}
+}
+
+// A live start is read without being spent: the callback still consumes it.
+// A parked, an expired and an unknown state are no live start.
+func TestLiveLoginStart(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "anna")
+	s, err := db.CreateLoginStart(LoginStart{ProviderID: p.ID, Nonce: "n-1", Purpose: "connect", Username: "anna"}, "state-1", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LiveLoginStart("state-1", loginNow.Add(time.Minute))
+	if err != nil || got.ID != s.ID || got.ProviderID != p.ID || got.Purpose != "connect" || got.Username != "anna" {
+		t.Fatalf("live start = %+v, %v", got, err)
+	}
+	if _, err := db.ConsumeLoginStart("state-1", loginNow.Add(time.Minute)); err != nil {
+		t.Fatalf("consume after the read: %v", err)
+	}
+	if _, err := db.LiveLoginStart("state-1", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a consumed start: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-2")
+	parked, err := db.ConsumeLoginStart("state-2", loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkLoginStart(parked, "choose", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LiveLoginStart("state-2", loginNow.Add(time.Minute)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("a parked start: err = %v, want ErrLoginExpired", err)
+	}
+
+	newStart(t, db, p.ID, "state-3")
+	if _, err := db.LiveLoginStart("state-3", loginNow.Add(LoginStartTTL)); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("an expired start: err = %v, want ErrLoginExpired", err)
+	}
+	if _, err := db.LiveLoginStart("no-such-state", loginNow); !errors.Is(err, ErrLoginExpired) {
+		t.Fatalf("an unknown state: err = %v, want ErrLoginExpired", err)
+	}
+	if n := loginStartRows(t, db); n != 2 {
+		t.Fatalf("rows after the reads = %d, want the parked and the expired start", n)
 	}
 }

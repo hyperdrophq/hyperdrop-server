@@ -104,6 +104,31 @@ var routeExposure = map[string]inboxExposure{
 	// A company login's pages: the {id} is the login's, never a share's.
 	"GET /login/{id}/start":    notShareScoped,
 	"GET /login/{id}/callback": notShareScoped,
+	"POST /login/{id}/acs":     notShareScoped,
+	"GET /login/{id}/metadata": notShareScoped,
+	// The SCIM endpoint: its {id} names a pushed person or group, never a share.
+	"GET /scim/v2/ServiceProviderConfig": notShareScoped,
+	"GET /scim/v2/ResourceTypes":         notShareScoped,
+	"GET /scim/v2/ResourceTypes/{name}":  notShareScoped,
+	"GET /scim/v2/Schemas":               notShareScoped,
+	"GET /scim/v2/Schemas/{name}":        notShareScoped,
+	"GET /scim/v2/Users":                 notShareScoped,
+	"POST /scim/v2/Users":                notShareScoped,
+	"GET /scim/v2/Users/{id}":            notShareScoped,
+	"PUT /scim/v2/Users/{id}":            notShareScoped,
+	"PATCH /scim/v2/Users/{id}":          notShareScoped,
+	"DELETE /scim/v2/Users/{id}":         notShareScoped,
+	"GET /scim/v2/Groups":                notShareScoped,
+	"POST /scim/v2/Groups":               notShareScoped,
+	"GET /scim/v2/Groups/{id}":           notShareScoped,
+	"PUT /scim/v2/Groups/{id}":           notShareScoped,
+	"PATCH /scim/v2/Groups/{id}":         notShareScoped,
+	"DELETE /scim/v2/Groups/{id}":        notShareScoped,
+	"GET /scim/v2/{path...}":             notShareScoped,
+	"POST /scim/v2/{path...}":            notShareScoped,
+	"PUT /scim/v2/{path...}":             notShareScoped,
+	"PATCH /scim/v2/{path...}":           notShareScoped,
+	"DELETE /scim/v2/{path...}":          notShareScoped,
 }
 
 // Every registered public route is classified, and every classification is a

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 )
@@ -262,6 +263,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditAccount(r, auditlog.ActUserCreated, u.Username)
 	user := h.toUserOut(u)
 	if err := h.withGroups(&user); err != nil {
 		log.Printf("users: %s: reading the account's groups: %v", u.Username, err)
@@ -359,6 +361,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	groupsBefore := h.auditGroupsOf(name, req.Groups != nil)
 	// The refusals the edit would meet in its write whatever the step-up
 	// says are answered here, so they spend no code.
 	if err := h.knownEditRefusal(current, req.Role, req.SignInOff, setsPassword); err != nil {
@@ -408,6 +411,9 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		s.Password = &password
 	}
 	s.SignInOff = req.SignInOff
+	// A demotion that drops a bound administrator's password gives its
+	// sign-ins an end at a login whose sign-ins end on a schedule.
+	s.LimitedLogin = h.limited
 	// A sign-in state judged unchanged, in an edit that checked no step-up,
 	// is refused by the write if the row has moved since.
 	s.SignInOffUnstepped = req.SignInOff != nil && !stepUp && !setsPassword
@@ -427,6 +433,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if password != "" {
 		h.forgetSignInGuesses(u.Username)
 	}
+	h.auditUserEdit(r, current, u, groupsBefore, req.Groups != nil, password != "")
 	// The edit is committed from here on, and the answer reports it: a
 	// generated password exists nowhere else, so nothing after this point
 	// may turn the answer into an error. The second revoke pass and the
@@ -532,6 +539,7 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	// Live shares live in the registry, not the rows, and are keyed by the
 	// name: one left running would pass to the next account of that name.
 	h.liveShareReg.DeleteOwner(name)
+	h.auditAccount(r, auditlog.ActUserDeleted, name)
 	w.WriteHeader(http.StatusNoContent)
 }
 

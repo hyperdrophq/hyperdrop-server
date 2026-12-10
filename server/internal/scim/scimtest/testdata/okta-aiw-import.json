@@ -1,0 +1,12 @@
+{
+  "name": "okta-aiw-import",
+  "source": "An import of every user. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Retrieve users\": \"Okta uses count=100\"; \"If the value of totalResults is higher than 100, then after Okta finishes retrieving the first 100 resources, the startIndex becomes startIndex+100 ... This pagination operation repeats until all pages are viewed\"; the sample request is GET /Users?startIndex=1&count=100.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?startIndex=1&count=100",
+      "want": 200,
+      "pages": true
+    }
+  ]
+}

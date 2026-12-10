@@ -1,0 +1,19 @@
+{
+  "name": "authentik-delete",
+  "source": "Recorded in the Authentik SCIM rehearsal (platforms/web/e2e/authentik-scim.spec.ts, the e2e run's server answering ghcr.io/goauthentik/server:2026.11.0 on 2026-12-08, every request captured off the wire): a SCIM provider with Authentication mode Static token, the default user and group mappings (\"authentik default SCIM Mapping: User\" and \": Group\"), compatibility mode Default and one group filter, attached to the application as its backchannel provider. Every request carries Authorization: Bearer <token>, Accept and Content-Type application/scim+json and User-Agent authentik@2026.11.0. A person taken out of the provider's scope (out of its group filter or of the users the application's bindings let in), then the provider's full sync: Authentik reads /ServiceProviderConfig and the two first pages of /Users and /Groups, PUTs the people still in scope and deletes, with a DELETE of the id its create answered, every user it pushed that is no longer in scope (204). Going back in scope is a new POST /Users, as in authentik-initial. The lookup that opens the scene is not Authentik's: Authentik keeps the id its create answered (its SCIM user and group connections) and sends no filter; the scene sends the lookup because it replays on its own and keeps no id from an earlier replay.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "DELETE",
+      "path": "/Users/{{id:each}}",
+      "want": 204,
+      "each": "person"
+    }
+  ]
+}

@@ -51,7 +51,8 @@ func listUsersAs(t *testing.T, h http.Handler, bearer string) map[string]listedU
 func TestUsersListShowsTheIdentity(t *testing.T) {
 	s := newSlackFlow(t, false)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice",
-		DisplayName: anna.RealName, Email: anna.Email}, true, time.Now()); err != nil {
+		DisplayName: anna.RealName, Email: anna.Email}, true, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	checked := time.Now().Truncate(time.Second)
@@ -253,7 +254,7 @@ func TestRequireTwoFactorSkipsABoundUser(t *testing.T) {
 	wantSetupRequired(t, "the unlinked account's share", s.f.req(t, "POST", "/api/shares", session, `{"name":"y"}`))
 
 	// Bound, keeping its password: held.
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	alice := s.f.signIn(t, false)
@@ -265,7 +266,8 @@ func TestRequireTwoFactorSkipsABoundUser(t *testing.T) {
 	// second factor: held.
 	clearSeededAdminTOTP(t, s.f.db)
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: metadb.DefaultAdminName},
-		false, time.Now()); err != nil {
+		false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if u, err := s.f.db.User(metadb.DefaultAdminName); err != nil || u.SlackOnly() {
@@ -279,7 +281,7 @@ func TestRequireTwoFactorSkipsABoundUser(t *testing.T) {
 // and with it, unless the same edit gives it a password.
 func TestPromotingASlackOnlyAccountIsRefused(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, body := range []string{`{"role":"admin"}`, `{"role":"admin"` + adminStepUp(t) + `}`} {
@@ -304,10 +306,10 @@ func TestDemotingABoundAdminDropsThePassword(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "chief"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "chief"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, s.f.h, "PATCH", "/api/users/boss", testToken, `{"role":"user"`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
@@ -406,7 +408,7 @@ func TestTurningABoundAdminBackOnNeedsAPassword(t *testing.T) {
 	if _, _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	turnOff(t, s.f.h, "boss")
@@ -500,7 +502,8 @@ func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
 
 	// Connected, keeping its password: the identity, and no passwordless.
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice",
-		DisplayName: anna.RealName}, false, time.Now()); err != nil {
+		DisplayName: anna.RealName}, false, nil,
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	alice := s.f.signIn(t, false)
@@ -537,13 +540,13 @@ func TestMeSaysHowTheAccountSignsIn(t *testing.T) {
 // not for one keeping a password, a bound administrator included.
 func TestUserRowsSayPasswordless(t *testing.T) {
 	s := newSlackFlow(t, false)
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.f.db.CreateUser("chief", "chief-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: bob.ID, Username: "chief"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: bob.ID, Username: "chief"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var row struct {
@@ -570,10 +573,10 @@ func TestDemotingABoundAdminWhileTheLoginIsOffKeepsThePassword(t *testing.T) {
 	if _, _, err := s.f.db.CreateUser("boss", "boss-long-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, time.Now()); err != nil {
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: boss.ID, Username: "boss"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, false); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, s.f.h, "PATCH", "/api/users/boss", testToken, `{"role":"user"`+adminStepUp(t)+`}`); rec.Code != http.StatusOK {
@@ -585,7 +588,7 @@ func TestDemotingABoundAdminWhileTheLoginIsOffKeepsThePassword(t *testing.T) {
 	if _, code := login(t, s.f.h, "boss", "boss-long-pw"); code != http.StatusOK {
 		t.Fatalf("the demoted account's password while the login is off = %d, want 200", code)
 	}
-	if _, err := s.f.db.SetProviderEnabled(s.id, true); err != nil {
+	if _, err := s.f.db.SetProviderEnabled(s.id, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if u, _ := s.f.db.User("boss"); !u.SlackOnly() {

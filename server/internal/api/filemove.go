@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
@@ -104,6 +105,12 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if h.auditOn() {
+		moved, _ := v.FileByPath(from)
+		moved.Path = from
+		h.audit(r, auditlog.ActFileMoved, auditWhat{Share: &v, File: &moved,
+			Detail: auditlog.FieldChanged{Field: "path", Old: from, New: to}})
 	}
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, from+" → "+to)
 	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))

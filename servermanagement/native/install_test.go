@@ -230,6 +230,27 @@ func TestProvisionInstallsTheDownloadedServerAndSignsIn(t *testing.T) {
 	}
 }
 
+// The form's audit log choice reaches the provisioner's environment on the
+// box as HYPERDROP_AUDIT_LOG=1, and nothing names it when it is off.
+func TestProvisionCarriesTheAuditLogChoice(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		w, k := newWorld(t, compatwindow.Contract)
+		d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
+		f := installForm()
+		f.AuditLog = on
+		if _, err := w.actions(t, d, k).Provision(context.Background(), f, func(flow.Event) {}, noQuestions(t)); err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		run := string(d.s.uploads[provision.RemoteRunPath+".new"])
+		if got := strings.Contains(run, "HYPERDROP_AUDIT_LOG=1"); got != on {
+			t.Fatalf("AuditLog %v: the run wrapper names HYPERDROP_AUDIT_LOG=1: %v", on, got)
+		}
+		if !on && strings.Contains(run, "HYPERDROP_AUDIT_LOG") {
+			t.Fatal("an install without the audit log names HYPERDROP_AUDIT_LOG")
+		}
+	}
+}
+
 // Provision notes the admin password it seeds before it dials, and the
 // session token once it signs in, on the context's secret note, so a job
 // hides both from its public state from then on.

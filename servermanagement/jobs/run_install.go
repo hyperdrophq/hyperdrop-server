@@ -20,7 +20,7 @@ const nextJoin = "Open in HyperDrop in the Server Management window signs you in
 // installForm is the install Params name, and the free name to claim (empty
 // for a domain): exactly one of a domain and a free name.
 func installForm(p Params) (flow.InstallForm, string, error) {
-	form := flow.InstallForm{AdminUser: strings.TrimSpace(p.AdminUser), ResetAdmin: p.ResetAdmin, AutoUpdate: p.AutoUpdate}
+	form := flow.InstallForm{AdminUser: strings.TrimSpace(p.AdminUser), ResetAdmin: p.ResetAdmin, AutoUpdate: p.AutoUpdate, AuditLog: p.AuditLog}
 	if form.AdminUser != "" && !flow.ValidUsername(form.AdminUser) {
 		return flow.InstallForm{}, "", badParams(flow.UsernameRule)
 	}

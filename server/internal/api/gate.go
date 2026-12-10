@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"hyperdrop/server/internal/auditlog"
 )
 
 // bcryptSem caps concurrent bcrypt compares. Each costs ~100 ms of pure CPU
@@ -161,7 +163,11 @@ func withoutPassword(u *url.URL) string {
 // everyone behind it, nor pause the share page for first-party visitors, by
 // making their browser guess wrong.
 func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string, keep bool) (unlocked, done bool, left int) {
-	unlocked, done, left = h.guessSharePassword(w, r, v, password)
+	via := auditlog.ViaLink
+	if v.Inbox {
+		via = auditlog.ViaInbox
+	}
+	unlocked, done, left = h.guessSharePassword(w, r, v, password, via)
 	if unlocked {
 		h.setAccessCookie(w, r, v.ID, v.PasswordGen, keep)
 	}
@@ -171,8 +177,11 @@ func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareVie
 // guessSharePassword is unlockShare without the cookie: the one guess, its
 // limiter and its answers. The caller sets whichever cookie a right password
 // earns (a file link's is its own, never the share's). left is unlockShare's,
-// read after the wrong guess is recorded.
-func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool, left int) {
+// read after the wrong guess is recorded. The guess is audited as made
+// through via (auditGuess), and a guess the lockout refuses unchecked once
+// per block (auditLockedOut); a client that left while queueing guessed
+// nothing.
+func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v shareView, password, via string) (unlocked, done bool, left int) {
 	now := time.Now()
 	addr := ""
 	keys := []string{shareCrossLaneKey(v.ID)}
@@ -188,6 +197,7 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 		ok = att != nil
 	}
 	if !ok {
+		h.auditLockedOut(r, v, via, until.Sub(now), addr != "", !forShare())
 		h.renderLockedOut(w, until, now, forShare())
 		return false, true, -1
 	}
@@ -199,6 +209,7 @@ func (h *handler) guessSharePassword(w http.ResponseWriter, r *http.Request, v s
 		}
 		return false, true, -1
 	}
+	h.auditGuess(r, v, via, matched, addr != "")
 	if !matched {
 		if until, blocked := att.failed(v.ID); blocked {
 			h.renderLockedOut(w, until, now, forShare())

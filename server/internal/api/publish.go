@@ -325,12 +325,14 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	var res metadb.PublishResult
 	var commits []metadb.PublishCommit
+	var held map[string]bool
 	retired := false
 	prepare := func() error {
 		staged, err := h.fs.StagedFiles(v.ID, pid)
 		if err != nil {
 			return err
 		}
+		held = h.auditHeld(v.ID, files)
 		if _, held, err := h.fs.ReadJournal(v.ID, pid); held || err != nil {
 			return errPublishCommitted
 		}
@@ -409,6 +411,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, quotaFor(a, err))
 		return
 	}
+	h.auditPublished(r, v, res, held)
 	// Tiles take path locks of their own, so they go after WithSwap: a
 	// deleted file's slug no longer resolves, so its tile serves nothing.
 	for _, f := range res.Deleted {

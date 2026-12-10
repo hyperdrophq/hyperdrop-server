@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -87,7 +88,7 @@ type identityOut struct {
 func identitiesOut(ids []metadb.AccountIdentity) []identityOut {
 	var out []identityOut
 	for _, id := range ids {
-		out = append(out, identityOut{Provider: id.ProviderID, Kind: id.Kind, Name: providerKindNames[id.Kind],
+		out = append(out, identityOut{Provider: id.ProviderID, Kind: id.Kind, Name: kindName(metadb.LoginProvider{Kind: id.Kind, Label: id.Label}),
 			Label: id.Label, DisplayName: id.DisplayName, LastCheck: id.LastCheck, LastCheckAt: id.LastCheckAt})
 	}
 	return out
@@ -151,6 +152,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.auditCodeUsed(r, u.Username, u.TwoFactorEnabled(), req.TOTP)
+	h.auditSignIn(r, u.Username, metadb.SignInMethodPassword, req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 
@@ -162,7 +165,12 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 // lane that spaces its guesses is answered as the account's wait
 // (writeAccountLockedOut) before any password is compared; a guess that
 // locks the caller out is answered by lockedOut. It answers the account and
-// that credential, or writes the refusal itself and reports false.
+// that credential, or writes the refusal itself and reports false. Every
+// refusal of a guess is recorded as sign-in-refused (a missing code, which
+// guesses nothing, is not), and a lockout's once per block
+// (auditSignInLockedOut); a right password the account's state refuses is
+// recorded as the company login records it (auditAccountRefused); the
+// caller records the sign-in.
 func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password, lane string,
 	lockedOut func(http.ResponseWriter, time.Time, time.Time), mint func(u metadb.User) (string, error)) (metadb.User, string, bool) {
 	if username == "" || password == "" {
@@ -171,22 +179,29 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 	}
 	if until, ok := att.extend(lane); !ok {
 		writeAccountLockedOut(w, until, att.now)
+		h.auditSignInLockedOut(r, username, "lane", until, att.now)
 		return metadb.User{}, "", false
 	}
 	if until, over := h.signInMeter.over(username); over {
 		// The meter counts correct passwords, so its wait names no failure.
 		writeLockedOut(w, until, att.now, "too many sign-ins for this account, try again later")
+		h.auditSignInLockedOut(r, username, "meter", until, att.now)
 		return metadb.User{}, "", false
 	}
+	lockedOut = h.signInLockout(r, username, "account", lockedOut)
 	u, err := h.authenticate(r.Context(), clientIP(r), username, password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
 		if !lockedOutBy(w, att, loginTarget(username), lockedOut) {
 			writeRefusal(w, err)
+			h.auditPasswordRefused(r, username, "bad-credentials")
 		}
 		return metadb.User{}, "", false
 	case err != nil:
 		writeAuthenticateError(w, r, err)
+		if h.auditOn() {
+			h.auditAccountRefused(r, h.accountNamed(username), err)
+		}
 		return metadb.User{}, "", false
 	}
 	h.signInMeter.spend(u.Username)
@@ -211,6 +226,10 @@ func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt,
 			return metadb.User{}, "", false
 		}
 		writeRefusal(w, err)
+		if errors.Is(err, metadb.ErrTOTPInvalid) {
+			h.auditSignInRefused(r, u.Username, "totp-invalid", "")
+		}
+		h.auditAccountRefused(r, u.Username, err)
 		return metadb.User{}, "", false
 	}
 	// Cleared only once the WHOLE sign-in succeeded. Clearing it on the
@@ -267,6 +286,7 @@ func (h *handler) admitLogin(w http.ResponseWriter, r *http.Request, now time.Ti
 	att, until, ok := h.limits.login.admit(now, addrKeys(clientIP(r))...)
 	if !ok {
 		writeLoginLockedOut(w, until, now)
+		h.auditSignInLockedOut(r, "", "account", until, now)
 	}
 	return att, ok
 }
@@ -414,10 +434,12 @@ func writeAuthenticateError(w http.ResponseWriter, r *http.Request, err error) {
 // already signed out.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	if id := h.callerToken(r).ID; id != "" {
-		if _, err := h.db.RevokeTokenCascade(reqUser(r).Username, id, nil); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		revoked, err := h.db.RevokeTokenCascade(reqUser(r).Username, id, nil)
+		if err != nil && !errors.Is(err, metadb.ErrNotFound) {
 			writeRefusal(w, err)
 			return
 		}
+		h.auditRevoked(r, reqUser(r), id, revoked)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -466,13 +488,19 @@ func (h *handler) fillSharing(out *userOut, u metadb.User) {
 
 // listMyTokens shows the calling USER's device tokens - id, label, dates,
 // and which row is the caller itself - never the hashes. This is the only
-// place tokens are visible at all: they never expire, so without a list the
-// question "what can still sign in as me?" has no answer.
+// place tokens are visible at all: most never expire, so without a list the
+// question "what can still sign in as me?" has no answer. A sign-in that
+// ends whatever its use names that end as renewAt (metadb.Token.RenewAt);
+// one that has ended is not listed.
 func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	cur := h.callerToken(r).ID
+	now := time.Now()
 	rows := make([]map[string]any, 0, len(u.Tokens))
 	for _, tok := range u.Tokens {
+		if tok.Ended(now) {
+			continue
+		}
 		row := map[string]any{"id": tok.ID, "label": tok.Label, "createdAt": tok.CreatedAt}
 		if !tok.LastUsedAt.IsZero() {
 			row["lastUsedAt"] = tok.LastUsedAt
@@ -500,6 +528,11 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		if tok.ApprovedByLabel != "" {
 			row["approvedBy"] = tok.ApprovedByLabel
+		}
+		// A sign-in that ends whatever its use names when: the account
+		// signs in again by then.
+		if tok.RenewAt != nil {
+			row["renewAt"] = tok.RenewAt.UTC()
 		}
 		rows = append(rows, row)
 	}
@@ -537,6 +570,7 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.auditRevoked(r, u, caller.ID, revoked)
 	// A web session among the revoked rows is signed out, so when it is the
 	// caller its cookie goes with it, as at DELETE /api/web/session.
 	if caller.Kind == metadb.TokenKindWeb && slices.Contains(revoked, caller.ID) {
@@ -606,20 +640,28 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.forgetSignInGuesses(u.Username)
+		h.auditAccount(r, auditlog.ActPasswordChanged, "")
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
 	caller := h.callerToken(r)
 	// A browser never holds a device token: a web session's replacement is
-	// a new web session of the same kind, label and sign-in time, set as the
-	// cookie, and the answer carries no token.
+	// a new web session of the same kind, label, sign-in time and limit, set
+	// as the cookie, and the answer carries no token.
 	if caller.Kind == metadb.TokenKindWeb {
-		raw, err := h.db.SetPasswordMintingWebSession(u.Username, req.Password, caller.Label, caller.Keep, caller.CreatedAt, time.Now())
+		var limitedUntil *time.Time
+		if caller.Limited {
+			end := caller.ExpiresAt
+			limitedUntil = &end
+		}
+		raw, err := h.db.SetPasswordMintingWebSession(u.Username, req.Password, caller.Label, caller.Keep, caller.CreatedAt,
+			time.Now(), limitedUntil)
 		if err != nil {
 			writeRefusal(w, err)
 			return
 		}
 		h.forgetSignInGuesses(u.Username)
+		h.auditAccount(r, auditlog.ActPasswordChanged, "")
 		setWebCookie(w, raw, caller.Keep)
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": true})
 		return
@@ -635,12 +677,19 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		signedIn = time.Now()
 	}
 	// One transaction: a mint that fails leaves the old password and this
-	// device's token in place.
-	token, err := h.db.SetPasswordMintingToken(u.Username, req.Password, caller.Label, signedIn)
+	// device's token in place. The replacement ends when this token would
+	// have.
+	var end *time.Time
+	if !caller.ExpiresAt.IsZero() {
+		e := caller.ExpiresAt
+		end = &e
+	}
+	token, err := h.db.SetPasswordMintingToken(u.Username, req.Password, caller.Label, signedIn, end)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
 	h.forgetSignInGuesses(u.Username)
+	h.auditAccount(r, auditlog.ActPasswordChanged, "")
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
 }

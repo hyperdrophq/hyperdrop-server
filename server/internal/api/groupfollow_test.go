@@ -219,7 +219,7 @@ func TestAGroupWithHandMembersFollowsAndTheyAreReplaced(t *testing.T) {
 func TestSyncNowAddsAndRemoves(t *testing.T) {
 	p, eng := newFollowFix(t)
 	p.follow(t, eng.ID, "T1/S1")
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID, boss.ID)
@@ -352,7 +352,7 @@ func TestFollowingNeedsALoginThatIsOnAndAListedUserGroup(t *testing.T) {
 	wantCode(t, "an id that cannot be a user group's", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin", p.followBody("S1")), http.StatusNotFound, "not-found")
 	wantCode(t, "an unknown login", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin",
 		`{"follows":{"provider":"0123456789abcdef","userGroup":"T1/S1"}}`), http.StatusNotFound, "not-found")
-	if _, err := p.f.db.SetProviderEnabled(p.login, false); err != nil {
+	if _, err := p.f.db.SetProviderEnabled(p.login, false, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	wantCode(t, "a login that is off", p.do(t, "PATCH", "/api/groups/"+eng.ID, "admin", p.followBody("T1/S1")), http.StatusConflict, "provider-not-ready")
@@ -492,7 +492,7 @@ func TestAStoredFollowResolvesUnderAnotherWorkspace(t *testing.T) {
 // group: the sync maps again once.
 func TestAVanishedAccountDoesNotFailTheGroup(t *testing.T) {
 	p, eng := newFollowFix(t)
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "dave"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", bob.ID, boss.ID)
@@ -546,7 +546,7 @@ func TestRemovingAMemberEndsTheirGroupAccess(t *testing.T) {
 	p, eng := newFollowFix(t)
 	// alice, the share's owner, is boss at the login and in the user group,
 	// so she sees the group she shares with.
-	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, time.Now()); err != nil {
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: boss.ID, Username: "alice"}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p.fake.AddUserGroup(slacktest.Team, "S1", "eng", "Engineering", anna.ID, bob.ID, boss.ID)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 )
@@ -166,6 +167,10 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
 	var applyErr error
+	var was string
+	if h.auditOn() {
+		was = h.dom.Current()
+	}
 	if h.ddns != nil && ddns.InFreeZone(strings.ToLower(strings.TrimSuffix(req.Domain, "."))) {
 		writeError(w, 400, "a hyperdrop.link name is connected through your HyperDrop account: choose it as a free address (PUT /api/ddns), not as a domain of your own")
 		return
@@ -201,6 +206,10 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	if applyErr != nil {
 		writeDomainError(w, applyErr)
 		return
+	}
+	if h.auditOn() {
+		h.audit(r, auditlog.ActDomainChanged, auditWhat{
+			Detail: auditlog.SettingChanged{Field: "domain", Old: was, New: h.dom.Current()}})
 	}
 	writeJSON(w, http.StatusOK, h.domainOut())
 }

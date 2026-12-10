@@ -9,12 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/shareid"
 )
@@ -1069,7 +1071,11 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 
 // A volume holding company-login rows is served by the previous release: it
 // lists the accounts, refuses a password against a provider-only account's
-// hash, creates a share, and this tree reads every row back unchanged.
+// hash, serves a kept web session an active directory took the limits off,
+// creates a share, and this tree reads every row back unchanged, the login's
+// SCIM token, its userName match and its pushed users and group included,
+// and reads the saml login with its metadata, its SCIM match and the details
+// waiting in its pending slot.
 func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -1089,6 +1095,11 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 			redirect_url, needs_redirect, match_done, setup_link_hash, setup_link_expires_at, unknown_since)
 			VALUES ('p1', 'slack', 'Acme', 'https://slack.com', 'cid', x'0102', x'0304', 'E1', 1, 1000, 'g1', 1, 1700000001,
 			1700000002, x'05', 'https://x/cb', 'https://y/cb', 1, 'hash1', 1700000003, 1700000004)`,
+		`INSERT INTO login_providers (id, kind, label, issuer, client_id, client_secret_sealed, default_quota_bytes, enabled,
+			created_at, verified_at, pending_credentials_sealed, settings)
+			VALUES ('p2', 'okta', 'Okta', 'https://acme.okta.test', 'cid2', x'0708', 1000, 0, 1700000011, 1700000012, x'09',
+			'{"requiredClaim":"groups","requiredValue":"hd","scimMatch":"userName"}')`,
+		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p2', 'acme.okta.test', 'Acme')`,
 		`INSERT INTO login_provider_tenants (provider_id, tenant, label) VALUES ('p1', 'T1', 'Acme team')`,
 		`INSERT INTO user_identities (provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check)
 			VALUES ('p1', 'U1', 'carol', 'carol@acme.test', 'Carol', 1700000005, 1700000006, 'ok')`,
@@ -1102,11 +1113,82 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	// dora signs in with the okta login alone; her kept session is limited
+	// while the login's directory is connecting and unlimited again when it
+	// is active.
+	now := time.Now()
+	if _, _, err := db.CreateUser("dora", "pw-dora", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, db, `UPDATE users SET password_hash = '!provider' WHERE username = 'dora'`)
+	execRaw(t, db, `INSERT INTO user_identities (provider_id, subject, username, bound_at) VALUES ('p2', 'D1', 'dora', 1700000013)`)
+	session, err := db.MintWebSession("dora", "Web browser", true, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The okta login's directory pushes three people and a group of two
+	// while it is connecting.
+	if err := db.SetSCIMToken("p2", "scim-hash", now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.TouchSCIM("p2", now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var pushed []string
+	for _, in := range []SCIMUserInput{{UserName: "D1", ExternalID: "x-dora", DisplayName: "Dora"},
+		{UserName: "erin@acme.test", Email: "erin@acme.test"}, {UserName: "finn@acme.test", Active: new(bool)}} {
+		u, _, err := db.SCIMCreateUser("p2", in, now.Add(-2*time.Minute), AnySCIMToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushed = append(pushed, u.ID)
+	}
+	if _, _, err := db.SCIMCreateGroup("p2", SCIMGroupInput{DisplayName: "Sales", ExternalID: "g-sales", Members: pushed[:2]},
+		now.Add(-2*time.Minute), AnySCIMToken); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{DirectoryActive, DirectoryConnecting, DirectoryActive} {
+		if err := db.SetDirectoryState("p2", state, now.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tok := tokenNamedIn(t, mustUserRow(t, db, "dora"), WebSessionHash(session)); tok.Limited || tok.RenewAt != nil {
+		t.Fatalf("dora's session after the activation: limited %v, renewAt %v", tok.Limited, tok.RenewAt)
+	}
+	// A saml login adopted its details (the provider's metadata and the SCIM
+	// match in settings), its metadata was refreshed, and new details wait in
+	// its pending slot.
+	execRaw(t, db, `INSERT INTO login_providers (id, kind, label, issuer, default_quota_bytes, created_at)
+		VALUES ('p3', 'saml', '', '', 1000, 1700000021)`)
+	if err := db.SavePendingCredentials("p3", samlPending()); err != nil {
+		t.Fatal(err)
+	}
+	proven, err := db.PendingCredentials("p3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AdoptPendingCredentials("p3", Adoption{Proven: proven}, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := *samlPending().Settings.SAML
+	refreshed.Certificates, refreshed.FetchedAt = []string{"Y2VydC10d28="}, 1795086400
+	if err := db.RefreshSAMLMetadata("p3", loginNow, samlEntity, refreshed, nil); err != nil {
+		t.Fatal(err)
+	}
+	waiting := samlPending()
+	waiting.Label = "Waiting"
+	if err := db.SavePendingCredentials("p3", waiting); err != nil {
+		t.Fatal(err)
+	}
 	rows := func(db *DB) []string {
 		t.Helper()
 		var out []string
 		for _, q := range []string{
-			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since) FROM login_providers`,
+			`SELECT quote(id)||quote(kind)||quote(label)||quote(issuer)||quote(client_id)||quote(client_secret_sealed)||quote(roster_token_sealed)||quote(enterprise_id)||quote(auto_create)||quote(default_quota_bytes)||quote(default_groups)||quote(enabled)||quote(created_at)||quote(verified_at)||quote(pending_credentials_sealed)||quote(redirect_url)||quote(needs_redirect)||quote(match_done)||quote(setup_link_hash)||quote(setup_link_expires_at)||quote(unknown_since)||quote(settings)||quote(directory_state)||quote(scim_token_hash)||quote(scim_token_at)||quote(scim_last_request_at) FROM login_providers ORDER BY id`,
+			`SELECT quote(provider_id)||quote(id)||quote(external_id)||quote(user_name)||quote(user_name_fold)||quote(display_name)||quote(given_name)||quote(family_name)||quote(formatted)||quote(email)||quote(active)||quote(subject)||quote(state)||quote(inactive_since)||quote(created_at)||quote(modified_at)||quote(conflict_reason) FROM scim_users ORDER BY provider_id, id`,
+			`SELECT quote(provider_id)||quote(id)||quote(external_id)||quote(display_name)||quote(display_fold)||quote(group_id)||quote(created_at)||quote(modified_at) FROM scim_groups ORDER BY provider_id, id`,
+			`SELECT quote(provider_id)||quote(scim_group_id)||quote(scim_user_id) FROM scim_group_members ORDER BY provider_id, scim_group_id, scim_user_id`,
+			`SELECT quote(username)||quote(kind)||quote(keep)||quote(limited) FROM tokens ORDER BY username, id`,
 			`SELECT quote(provider_id)||quote(tenant)||quote(label) FROM login_provider_tenants`,
 			`SELECT quote(provider_id)||quote(subject)||quote(username)||quote(email)||quote(display_name)||quote(bound_at)||quote(last_check_at)||quote(last_check) FROM user_identities`,
 			`SELECT quote(provider_id)||quote(subject)||quote(display_name)||quote(email)||quote(quota_bytes)||quote(picked_by)||quote(picked_at)||quote(messaged_at) FROM login_picks`,
@@ -1138,11 +1220,14 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
 	}
 	users, err := prev.Users()
-	if err != nil || len(users) != 2 {
+	if err != nil || len(users) != 3 {
 		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
 	}
 	if _, err := prev.Authenticate("carol", "any password"); !errors.Is(err, prevrelease.ErrBadCredentials) {
 		t.Fatalf("server %s authenticates the provider-only account: %v", prevrelease.Version, err)
+	}
+	if u, _, err := prev.UserByWebSession(session, prevrelease.ClientInfo{}, now, true); err != nil || u.Username != "dora" {
+		t.Fatalf("server %s serves the session the directory unlimited = %q, %v", prevrelease.Version, u.Username, err)
 	}
 	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
 		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}}); err != nil {
@@ -1159,6 +1244,19 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	defer db.Close()
 	if after := rows(db); !slices.Equal(before, after) {
 		t.Fatalf("rows changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+	if p, err := db.LoginProvider("p2"); err != nil || p.Settings.SCIMMatch != SCIMMatchUserName || p.SCIMTokenAt == nil {
+		t.Fatalf("the okta login after the rollback: %+v, %v", p, err)
+	}
+	if p, err := db.LoginProvider("p3"); err != nil || p.Kind != "saml" || !p.HasCredentials || !p.HasPending ||
+		p.Settings.SCIMMatch != SCIMMatchUserName || !reflect.DeepEqual(p.Settings.SAML, &refreshed) {
+		t.Fatalf("the saml login after the rollback: %+v, %v", p, err)
+	}
+	if pend, err := db.PendingCredentials("p3"); err != nil || !pendingEqual(pend, waiting) {
+		t.Fatalf("the saml login's waiting details after the rollback: %+v, %v", pend, err)
+	}
+	if people, _, err := db.SCIMPeople("p2", "", "", 10); err != nil || len(people) != 3 {
+		t.Fatalf("the pushed people after the rollback: %d, %v", len(people), err)
 	}
 	var dangling int
 	if err := db.w.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&dangling); err != nil || dangling != 0 {
@@ -1314,10 +1412,10 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 		ProviderSecrets{ClientSecret: "s", RosterToken: "r"}, "", loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetProviderEnabled(p.ID, true); err != nil {
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("anna", "phone"); err != nil {
@@ -1423,6 +1521,97 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 	}
 }
 
+// A volume holding sign-ins that end on a schedule (a device token with an
+// end, a kept web session marked limited) is served by the previous
+// release: it authenticates and lists both, and this tree reads their ends
+// back unchanged.
+func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateUser("anna", "pw-anna", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := db.CreateLoginProvider("oidc", 1<<30, loginNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetProviderCredentials(p.ID, "client-1", "Example", "", []LoginTenant{{ID: "T1", Label: "Example"}},
+		ProviderSecrets{ClientSecret: "s"}, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetProviderEnabled(p.ID, true, nil, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, rawDevice, err := db.MintProviderSignInAs(ProviderSignIn{Username: "anna", ProviderID: p.ID, Subject: "U1",
+		Label: "Anna's iPhone", Platform: "ios", Limited: limitedIf(true)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rawWeb, err := db.MintWebSessionForIdentity(IdentitySignIn{ProviderID: p.ID, Subject: "U1", Username: "anna",
+		Label: "Web browser", Keep: true, Limited: limitedIf(true)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := func(db *DB) []string {
+		t.Helper()
+		var out []string
+		r, err := db.w.Query(`SELECT quote(id)||quote(kind)||quote(expires_at)||quote(limited)||quote(keep) FROM tokens ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		for r.Next() {
+			var s string
+			if err := r.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	before := ends(db)
+	if len(before) != 2 {
+		t.Fatalf("wrote %d token rows, want the device token and the session", len(before))
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if got, err := prev.UserByToken(rawDevice, prevrelease.ClientInfo{}); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s authenticates the limited device token as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	if got, _, err := prev.UserByWebSession(rawWeb, prevrelease.ClientInfo{}, now.Add(time.Minute), false); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s reads the limited session as %q: %v", prevrelease.Version, got.Username, err)
+	}
+	listed, err := prev.User("anna")
+	if err != nil || len(listed.Tokens) != 2 {
+		t.Fatalf("server %s lists %d sign-ins: %v", prevrelease.Version, len(listed.Tokens), err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	defer db.Close()
+	if after := ends(db); !slices.Equal(before, after) {
+		t.Fatalf("ends changed across the rollback:\n before %q\n after  %q", before, after)
+	}
+}
+
 // A volume holding the daily sync's state (runs in login_syncs, a pick
 // marked left, a group following a user group with its last sync and error)
 // and a web session the company login signed in (sign_in_method 'provider')
@@ -1484,7 +1673,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	if _, err := db.StartSync(p.ID, loginNow.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-alice", Username: "alice"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-alice", Username: "alice"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := time.Now()
@@ -1960,5 +2149,118 @@ func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
 	}
 	if key.String != shareid.FoldPath("Notes.TXT") {
 		t.Fatalf("fold_key = %q, want rekeyFolds' %q", key.String, shareid.FoldPath("Notes.TXT"))
+	}
+}
+
+// The audit log is its own file, audit.db, beside hyperdrop.db, and three
+// settings rows (api's auditLogKey, "audit_log", auditRetentionKey,
+// "audit_retention_days", the retention in effect, and
+// auditRetentionPendingKey, "audit_retention_pending", a lowered retention
+// waiting to take effect). The previous release opens, serves and edits a
+// volume holding them, reads the switch and the retention in effect back,
+// leaves the pending row as it is, and never touches the file; back on
+// this tree, the log's heartbeat is older than auditlog.HeartbeatStale, so
+// starting it writes the audit-gap from that heartbeat to the start.
+func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateUser("owner", "pw-owner", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting("audit_log", fmt.Sprint(t0.UnixNano())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting("audit_retention_days", "120"); err != nil {
+		t.Fatal(err)
+	}
+	pending := `{"days":30,"from":120,"eraseFrom":"2026-12-14T09:00:00Z","by":"owner"}`
+	if err := db.SetSetting("audit_retention_pending", pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock := t0
+	now := func() time.Time { return clock }
+	l := auditlog.New(auditlog.Options{Dir: dir, Now: now})
+	if err := l.Start(true, auditlog.KindOperator); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	auditPath := filepath.Join(dir, auditlog.FileName)
+	before, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("this tree wrote no %s: %v", auditlog.FileName, err)
+	}
+
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateUser("alice", "pw-alice", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+		t.Fatalf("server %s creates an account: %v", prevrelease.Version, err)
+	}
+	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice"}); err != nil {
+		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	}
+	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
+		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+	}
+	if v, ok, err := prev.Setting("audit_log"); err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
+		t.Fatalf("server %s reads the switch as %q, %v: %v", prevrelease.Version, v, ok, err)
+	}
+	if v, ok, err := prev.Setting("audit_retention_days"); err != nil || !ok || v != "120" {
+		t.Fatalf("server %s reads the retention as %q, %v: %v", prevrelease.Version, v, ok, err)
+	}
+	if v, ok, err := prev.Setting("audit_retention_pending"); err != nil || !ok || v != pending {
+		t.Fatalf("server %s reads the pending retention as %q, %v: %v", prevrelease.Version, v, ok, err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(auditPath)
+	if err != nil || !slices.Equal(before, after) {
+		t.Fatalf("server %s changed %s (%d bytes, was %d): %v", prevrelease.Version, auditlog.FileName, len(after), len(before), err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+	}
+	v, ok, err := db.Setting("audit_log")
+	pv, pok, perr := db.Setting("audit_retention_pending")
+	db.Close()
+	if err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
+		t.Fatalf("the switch reads back as %q, %v: %v", v, ok, err)
+	}
+	if perr != nil || !pok || pv != pending {
+		t.Fatalf("the pending retention reads back as %q, %v: %v", pv, pok, perr)
+	}
+	back := t0.Add(3 * time.Hour)
+	clock = back
+	l = auditlog.New(auditlog.Options{Dir: dir, Now: now})
+	if err := l.Start(true, auditlog.KindOperator); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	s, err := auditlog.OpenExisting(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	es, _, err := s.Query(auditlog.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(es) != 2 || es[0].Action != auditlog.ActAuditGap || es[1].Action != auditlog.ActAuditOn {
+		t.Fatalf("the log holds %+v, want audit-on then audit-gap", es)
+	}
+	g, ok := es[0].Detail.(auditlog.Gap)
+	if !ok || !g.From.Equal(t0) || !g.To.Equal(back) || g.Why != auditlog.WhyNotRecording || es[0].ActorKind != auditlog.KindSystem {
+		t.Fatalf("the gap is %+v by %s, want %s to %s, %q", es[0].Detail, es[0].ActorKind, t0, back, auditlog.WhyNotRecording)
 	}
 }

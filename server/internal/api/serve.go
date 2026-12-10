@@ -28,6 +28,10 @@ import (
 // grant proves access for the type the request was resolved as, and an
 // entry that became a page meanwhile goes through the cookie gate.
 //
+// acc is the transfer the answer records (transferWriter), decided by the
+// answer itself once admit has passed: a refusal, a 304 and a range that
+// continues the file record nothing.
+//
 // A linked entry opens through its source's root rather than the share's
 // (openEntry), which is the only difference between serving a folder the
 // server already held and serving uploaded bytes.
@@ -46,7 +50,7 @@ import (
 // representation: its own length, an entity tag naming the links, no
 // Last-Modified (the page's date cannot see the icon change), and Range
 // answered from the rewritten bytes.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icons func() pageIcons, admit func(fileView) bool) {
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icons func() pageIcons, admit func(fileView) bool, acc access) {
 	rs, fi, f, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
@@ -56,6 +60,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	if admit != nil && !admit(f) {
 		return
 	}
+	w = h.transferWriter(w, r, acc.action, v, &f, acc.who, nil)
 	name := path.Base(f.Path)
 	mimeType, sha256 := f.Mime, f.SHA256
 	switch {

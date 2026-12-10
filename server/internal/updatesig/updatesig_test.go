@@ -46,16 +46,17 @@ func TestTheCoreVectorVerifies(t *testing.T) {
 
 func TestEveryMismatchIsRefused(t *testing.T) {
 	cases := map[string]error{
-		"no signature": verify("", vectorRaw, "amd64", "0.9.0"),
-		"other binary": verify(vectorFile, []byte("something else"), "amd64", "0.9.0"),
-		"other arch":   verify(vectorFile, vectorRaw, "arm64", "0.9.0"),
-		"downgrade":    verify(vectorFile, vectorRaw, "amd64", "1.0.1"),
-		"edited arch":  verify(strings.Replace(vectorFile, "arch amd64", "arch arm64", 1), vectorRaw, "arm64", "0.9.0"),
-		"edited ver":   verify(strings.Replace(vectorFile, "version 1.0.0", "version 9.9.9", 1), vectorRaw, "amd64", "0.9.0"),
-		"extra line":   verify(vectorFile+"x\n", vectorRaw, "amd64", "0.9.0"),
-		"garbled":      verify("hyperdrop-server-signature 3\nnonsense\n", vectorRaw, "amd64", "0.9.0"),
-		"wrong header": verify(strings.Replace(vectorFile, "signature 3", "signature 4", 1), vectorRaw, "amd64", "0.9.0"),
-		"retired line": verify(strings.Replace(vectorFile, "signature 3", "signature 2", 1), vectorRaw, "amd64", "0.9.0"),
+		"no signature":         verify("", vectorRaw, "amd64", "0.9.0"),
+		"other binary":         verify(vectorFile, []byte("something else"), "amd64", "0.9.0"),
+		"other arch":           verify(vectorFile, vectorRaw, "arm64", "0.9.0"),
+		"downgrade":            verify(vectorFile, vectorRaw, "amd64", "1.0.1"),
+		"edited arch":          verify(strings.Replace(vectorFile, "arch amd64", "arch arm64", 1), vectorRaw, "arm64", "0.9.0"),
+		"edited ver":           verify(strings.Replace(vectorFile, "version 1.0.0", "version 9.9.9", 1), vectorRaw, "amd64", "0.9.0"),
+		"extra line":           verify(vectorFile+"x\n", vectorRaw, "amd64", "0.9.0"),
+		"garbled":              verify("hyperdrop-server-signature 3\nnonsense\n", vectorRaw, "amd64", "0.9.0"),
+		"wrong header":         verify(strings.Replace(vectorFile, "signature 3", "signature 4", 1), vectorRaw, "amd64", "0.9.0"),
+		"CR inside the base64": verify(strings.Replace(vectorFile, "signature /wYtAQ2eBbHRiADUZ2Cf", "signature /wYtAQ2eBbHRiADUZ2Cf\r", 1), vectorRaw, "amd64", "0.9.0"),
+		"retired line":         verify(strings.Replace(vectorFile, "signature 3", "signature 2", 1), vectorRaw, "amd64", "0.9.0"),
 	}
 	for name, err := range cases {
 		if err == nil {

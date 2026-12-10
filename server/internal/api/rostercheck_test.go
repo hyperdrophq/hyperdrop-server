@@ -23,7 +23,7 @@ import (
 // sign-in binds a non-administrator: the password gives way to the marker.
 func bindTo(t *testing.T, f webFixture, id, name, subject string) {
 	t.Helper()
-	if err := f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, true, time.Now()); err != nil {
+	if err := f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: subject, Username: name}, true, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -861,7 +861,7 @@ func TestASilentMarkProbesPastAPersonNotFound(t *testing.T) {
 // that ends cuts the wait short with no answer.
 func TestTheRecheckWaitsBetweenCallsUntilItsContextEnds(t *testing.T) {
 	s := newSlackFlow(t, false)
-	_, roster, _, err := s.f.hd.logins.provider(s.id)
+	_, roster, _, err := s.f.hd.logins.provider(context.Background(), s.id)
 	if err != nil {
 		t.Fatal(err)
 	}

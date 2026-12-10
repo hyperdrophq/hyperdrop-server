@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/sharefs"
@@ -230,7 +231,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body}
+		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body, share: v}
 	if staged {
 		h.uploadStaged(w, r, p, pid)
 		return
@@ -297,9 +298,12 @@ func (a shareAccess) pathDecides() bool {
 // replaced. A grantee's ?replaces= is held to their switches in the
 // replace's own transaction (rights, nil for the owner; created, whether
 // the commit created rel: metadb.ReplaceEntryAs); a grantee's ?replaceAll=1
-// leaves the share's name as it is (metadb.ReplaceAllAs).
-func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry metadb.File, rights *metadb.Rights,
-	created bool) (metadb.File, error) {
+// leaves the share's name as it is (metadb.ReplaceAllAs). With the audit
+// log on, each file the replace removed, other than rel, is recorded as
+// file-removed and a share the replace renamed as share-renamed, all
+// naming the share as the request found it (share).
+func (h *handler) applyReplaces(r *http.Request, share shareView, id, rel, replaces string, replaceAll bool,
+	entry metadb.File, rights *metadb.Rights, created bool) (metadb.File, error) {
 	if replaces == "" && !replaceAll {
 		return entry, nil
 	}
@@ -344,6 +348,10 @@ func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry
 		}
 		h.removeUnnamed(id, f.Path)
 		h.fs.RemoveThumb(id, f.Slug)
+		h.auditFile(r, auditlog.ActFileRemoved, share, f)
+	}
+	if h.auditOn() && d.Name != share.Name {
+		h.auditShare(r, auditlog.ActShareRenamed, share, auditlog.FieldChanged{Field: "name", Old: share.Name, New: d.Name})
 	}
 	for _, f := range d.Files {
 		if f.Path == rel {

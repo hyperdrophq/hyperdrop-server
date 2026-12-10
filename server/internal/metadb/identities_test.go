@@ -184,7 +184,7 @@ func TestBindDropsTheNonAdminPassword(t *testing.T) {
 	if _, err := db.MintToken("bob", "Mac"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	u, err := db.User("bob")
@@ -203,7 +203,7 @@ func TestBindKeepsTheAdminPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "root"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "root"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	u, err := db.User("root")
@@ -220,16 +220,16 @@ func TestASubjectBindsOnce(t *testing.T) {
 	p := newProvider(t, db)
 	mustUser(t, db, "alice")
 	mustUser(t, db, "bob")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice", Email: "a@example.test"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice", Email: "a@example.test"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, loginNow); !errors.Is(err, ErrIdentityTaken) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "bob"}, false, nil, loginNow); !errors.Is(err, ErrIdentityTaken) {
 		t.Fatalf("subject on a second account: err = %v, want ErrIdentityTaken", err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "alice"}, false, loginNow); !errors.Is(err, ErrIdentityTaken) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "alice"}, false, nil, loginNow); !errors.Is(err, ErrIdentityTaken) {
 		t.Fatalf("second subject on the account: err = %v, want ErrIdentityTaken", err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice", Email: "new@example.test"}, true,
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice", Email: "new@example.test"}, true, nil,
 		loginNow.Add(time.Hour)); err != nil {
 		t.Fatalf("binding the same subject again: %v", err)
 	}
@@ -243,10 +243,10 @@ func TestASubjectBindsOnce(t *testing.T) {
 	if u, _ := db.User("alice"); u.SlackOnly() {
 		t.Fatal("the repeat bind dropped the password")
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, false, loginNow); !errors.Is(err, ErrUserNotFound) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, false, nil, loginNow); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("bind to an unknown account: err = %v, want ErrUserNotFound", err)
 	}
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.IdentityBySubject(p.ID, "U1"); !errors.Is(err, ErrNoSuchIdentity) {
@@ -262,7 +262,7 @@ func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
 	p := newProvider(t, db)
 	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
 	mustUser(t, db, "alice")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("alice", "Mac"); err != nil {
@@ -272,7 +272,7 @@ func TestUnbindSignsAPasswordlessAccountOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	share := mustShare(t, db, CreateOptions{Name: "report", Owner: "alice"})
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n := providerTokenCount(t, db, "alice"); n != 0 {
@@ -291,7 +291,7 @@ func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
 	}
 	mustUser(t, db, "bob")
 	for _, name := range []string{"root", "bob"} {
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + name, Username: name}, false, loginNow); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U-" + name, Username: name}, false, nil, loginNow); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.MintToken(name, "Mac"); err != nil {
@@ -302,7 +302,7 @@ func TestUnbindEndsOnlyTheLoginsSignInsOfAnAccountWithAPassword(t *testing.T) {
 			t.Fatal(err)
 		}
 		execRaw(t, db, `UPDATE tokens SET sign_in_method = ? WHERE sha256 = ?`, SignInMethodProvider, WebSessionHash(raw))
-		if err := db.UnbindIdentity(name); err != nil {
+		if err := db.UnbindIdentity(name, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if n := providerTokenCount(t, db, name); n != 1 {
@@ -316,7 +316,7 @@ func TestNotAMemberRevokes(t *testing.T) {
 	p := newProvider(t, db)
 	execRaw(t, db, `UPDATE login_providers SET enabled = 1 WHERE id = ?`, p.ID)
 	mustUser(t, db, "alice")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.MintToken("alice", "Mac"); err != nil {
@@ -358,7 +358,7 @@ func TestDueForCheckSkipsAccountsWithoutSessions(t *testing.T) {
 	bind := func(name, subject string) {
 		t.Helper()
 		mustUser(t, db, name)
-		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, true, now); err != nil {
+		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: subject, Username: name}, true, nil, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -410,7 +410,7 @@ func boundAlice(t *testing.T, db *DB, withFactor bool) (LoginProvider, string, [
 	t.Helper()
 	p := newProvider(t, db)
 	mustUser(t, db, "alice")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, false, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, false, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if !withFactor {
@@ -482,7 +482,7 @@ func TestAnIdentitySignInNeedsTheBindingAndAnAccountThatSignsIn(t *testing.T) {
 	if err := db.SetSignInOff("alice", false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UnbindIdentity("alice"); err != nil {
+	if err := db.UnbindIdentity("alice", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.MintWebSessionForIdentity(in, time.Now()); !errors.Is(err, ErrNoAccess) {
@@ -548,13 +548,13 @@ func TestBindRefusesAnAccountThatCannotSignIn(t *testing.T) {
 	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); !errors.Is(err, ErrInactive) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, nil, loginNow); !errors.Is(err, ErrInactive) {
 		t.Fatalf("bind to a suspended account: err = %v, want ErrInactive", err)
 	}
 	if err := db.SetSignInOff("bob", true, loginNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, true, loginNow); !errors.Is(err, ErrSignInOff) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, true, nil, loginNow); !errors.Is(err, ErrSignInOff) {
 		t.Fatalf("bind to an account signed off: err = %v, want ErrSignInOff", err)
 	}
 	for _, name := range []string{"alice", "bob"} {
@@ -690,7 +690,8 @@ func TestAccountIdentitiesCarryTheirProvider(t *testing.T) {
 	}
 	for _, b := range []struct{ subject, name string }{{"U1", "alice"}, {"U2", "bob"}} {
 		if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: b.subject, Username: b.name, DisplayName: b.name + " at work"},
-			false, loginNow); err != nil {
+			false, nil,
+			loginNow); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -766,13 +767,13 @@ func TestABindingDeletesThePersonsPick(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
 		t.Fatalf("U1's pick after the binding: err = %v, want ErrNoSuchPick", err)
 	}
-	if err := db.UnbindIdentity("anna"); err != nil {
+	if err := db.UnbindIdentity("anna", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.PickOf(p.ID, "U1"); !errors.Is(err, ErrNoSuchPick) {
@@ -791,7 +792,7 @@ func TestABindingDeletesThePersonsPick(t *testing.T) {
 	if _, err := db.PutPick(Pick{ProviderID: p.ID, Subject: "U3", DisplayName: "U3", PickedBy: "admin", PickedAt: loginNow}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, true, loginNow); !errors.Is(err, ErrUserNotFound) {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U3", Username: "nobody"}, true, nil, loginNow); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("binding to no account: err = %v", err)
 	}
 	if _, err := db.PickOf(p.ID, "U3"); err != nil {
@@ -832,7 +833,7 @@ func TestAnOlderAnswerDoesNotUndoANewerOne(t *testing.T) {
 	p := newProvider(t, db)
 	readyProvider(t, db, p.ID)
 	mustUser(t, db, "alice")
-	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, loginNow); err != nil {
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice"}, true, nil, loginNow); err != nil {
 		t.Fatal(err)
 	}
 	passBegan, signedIn := loginNow.Add(time.Hour), loginNow.Add(time.Hour+time.Minute)

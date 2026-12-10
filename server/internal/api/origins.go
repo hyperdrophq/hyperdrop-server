@@ -139,10 +139,14 @@ func isPagePath(path string) bool {
 	// where an uploaded page could be served as the same origin. /app is
 	// the web client, whose session cookie is host-only on the app origin.
 	// /login/ is a company login's start and callback, which set and read
-	// the host-only sign-in cookie and the session cookie.
+	// the host-only sign-in cookie and the session cookie, and a SAML
+	// login's ACS and metadata, whose addresses the provider is given on
+	// the app origin. /scim/ is the company login's SCIM endpoint, whose
+	// address the administrator gives the provider on the app origin.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
 		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, reaccessPrefix) ||
 		strings.HasPrefix(path, "/receive/") || strings.HasPrefix(path, "/login/") ||
+		strings.HasPrefix(path, "/scim/") ||
 		path == "/" || path == "/join" || path == "/app" || strings.HasPrefix(path, "/app/")
 }
 

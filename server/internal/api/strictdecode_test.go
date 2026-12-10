@@ -23,6 +23,9 @@ var lenientDecodes = map[string]struct {
 	"pushsignin.go":       {1, "the phone sign-ins already announced, read back from the database"},
 	"pushdomainchange.go": {1, "the address changes already pushed, read back from the database"},
 	"pushlogin.go":        {1, "the company-login outages already pushed, read back from the database"},
+	"pushlogintrust.go":   {1, "the company-login trust changes already pushed, read back from the database"},
+	"pushaudit.go":        {2, "the audit notice and the lowered retention already pushed, read back from the database"},
+	"auditswitch.go":      {1, "the pending audit-log retention, read back from the server's settings"},
 }
 
 // A JSON request body decoded leniently drops a field this server does not

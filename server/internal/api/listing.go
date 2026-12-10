@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/shareid"
 )
@@ -123,6 +124,15 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// leads to is the same visitor. After the unfurler card and the waiting
 	// page, which are not reads of the share.
 	h.recordVisit(v, h.mintVisitor(w, r))
+	// Each answer that opens the share is the share opened, recorded once per
+	// reader and minute where that answer is decided: the gallery and the
+	// redirects as they are chosen, the listing once its folder is found. A
+	// HEAD sends no page and records none.
+	opened := func() {
+		if r.Method != http.MethodHead {
+			h.auditTransfer(r, auditlog.ActShareOpened, v, nil, h.publicReader(r, v), nil)
+		}
+	}
 	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.
@@ -131,6 +141,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// as a gallery: the owner chose the kind deliberately, and handing over
 	// the raw image instead would answer a different question.
 	if v.Media && !filesFlag {
+		opened()
 		h.galleryPage(w, r, p, after)
 		return
 	}
@@ -152,6 +163,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		site = h.payloadURL(entry)
 	}
 	if site != "" && !filesFlag {
+		opened()
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -167,6 +179,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if one {
+			opened()
 			http.Redirect(w, r, h.payloadURL("/view/"+id+"/"+f.Slug), http.StatusFound)
 			return
 		}
@@ -190,6 +203,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		h.notFoundPage(w, r)
 		return
 	}
+	opened()
 	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
 	folderZip := ""
 	if dir != "" && page.beneath > 0 {

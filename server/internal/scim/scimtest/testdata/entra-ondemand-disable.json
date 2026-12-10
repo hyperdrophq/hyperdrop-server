@@ -1,0 +1,31 @@
+{
+  "name": "entra-ondemand-disable",
+  "source": "A disable through Provision on demand. Microsoft, \"Provision a user or group on demand using the Microsoft Entra provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/provision-on-demand, ms.date 2025-03-04): the steps are test connection, import, scope, \"Match user between source and target\" (the matching query, documented in the tutorial's \"Get User by query\"), and \"Perform action\"; Microsoft, \"Known issues and resolutions with SCIM 2.0 protocol compliance of the Microsoft Entra user provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility, ms.date 2025-08-25): the aadOptscim062020 flag \"currently doesn't work with on-demand provisioning\", so the disable is the unflagged request (active the string \"False\"). Not documented: the test-connection request on demand (\"a request for a test user\", shown only when it fails), left out.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Replace",
+            "path": "active",
+            "value": "False"
+          }
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}

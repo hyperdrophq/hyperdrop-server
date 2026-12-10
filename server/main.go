@@ -138,6 +138,9 @@ type bootConfig struct {
 	// AutoUpdate (HYPERDROP_AUTO_UPDATE, selfupdate.ParseChoice) is a new
 	// volume's automatic-update choice.
 	AutoUpdate bool
+	// AuditLog (HYPERDROP_AUDIT_LOG, selfupdate.ParseChoice's rule) is a new
+	// volume's audit log choice.
+	AuditLog bool
 	// DiskReserve (HYPERDROP_DISK_RESERVE) is the upload reserve
 	// (diskReservePercent).
 	DiskReserve int
@@ -184,12 +187,13 @@ type bootConfig struct {
 	// The fields below each hold the error of a value resolveBoot could not
 	// parse, which a later boot phase refuses or logs where it first uses the
 	// value rather than with resolveBoot's own error: a malformed
-	// HYPERDROP_AUTO_UPDATE or HYPERDROP_DISK_RESERVE is fatal in
+	// HYPERDROP_AUTO_UPDATE, HYPERDROP_AUDIT_LOG or HYPERDROP_DISK_RESERVE is fatal in
 	// openServingVolume, a malformed HYPERDROP_ACME_CA_CERT is fatal in
 	// setupCertificates (HTTPS mode only), and a malformed HYPERDROP_PUSH_RELAY
 	// or HYPERDROP_SERVER_RELEASES turns its feature off with a log line in
 	// prepareServices.
 	AutoUpdateErr       error
+	AuditLogErr         error
 	DiskReserveErr      error
 	ACMETrustedRootsErr error
 	PushRelayErr        error
@@ -249,6 +253,7 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	}
 	bc.Supervised = getenv("INVOCATION_ID") != "" && bc.Channel != "synology"
 	bc.AutoUpdate, bc.AutoUpdateErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUTO_UPDATE"))
+	bc.AuditLog, bc.AuditLogErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUDIT_LOG"))
 	bc.DiskReserve, bc.DiskReserveErr = diskReservePercent(getenv("HYPERDROP_DISK_RESERVE"))
 	// Unset is the HyperDrop relay; set and empty turns push off.
 	bc.PushRelay = api.DefaultPushRelay
@@ -510,8 +515,9 @@ func main() {
 	}
 
 	// The phases (boot.go), in the order they run.
-	vol, sweep := openServingVolume(bc)
+	vol, sweep, audit := openServingVolume(bc)
 	up := startUpkeep(bc, vol)
+	up.audit = audit
 	// Deferred after stop and logs.Close, so it runs before them: the
 	// background work stops and is waited for, and the database closes and
 	// records a clean close, while the log still takes lines. A log.Fatal
@@ -545,10 +551,12 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 
 // seedAdmin bootstraps the first administrator from HYPERDROP_ADMIN_USER and
 // the password (EnsureAdmin ignores both once any admin exists), then lets
-// the password go. A volume with no administrator is a new one, so it first
-// records autoUpdate, the volume's automatic-update choice, before the
-// administrator exists: a boot that stops between the two records it again,
-// and a volume that already has an administrator keeps the switch it has. It is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
+// the password go, and reports whether it created that administrator. A
+// volume with no administrator is a new one, so it first records autoUpdate
+// and auditLog, the volume's automatic-update and audit log choices, before
+// the administrator exists: a boot that stops between the two records them
+// again, and a volume that already has an administrator keeps the switches
+// it has. The password is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
 // names when that is set and the file exists, else from
 // HYPERDROP_ADMIN_PASSWORD.
 //
@@ -563,13 +571,13 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 // The variable is unset either way, which keeps it out of every later
 // os.Getenv and of anything this process starts; the copy the kernel shows in
 // /proc/<pid>/environ is the one passed at exec, and it stays.
-func seedAdmin(db *metadb.DB, autoUpdate bool) error {
+func seedAdmin(db *metadb.DB, autoUpdate, auditLog bool) (seeded bool, err error) {
 	defer os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
 	password := os.Getenv("HYPERDROP_ADMIN_PASSWORD")
 	seed := os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")
 	admins, err := db.AdminNames()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(admins) > 0 {
 		if seed != "" {
@@ -580,7 +588,7 @@ func seedAdmin(db *metadb.DB, autoUpdate bool) error {
 				}
 			}
 		}
-		return nil
+		return false, nil
 	}
 	fromFile := false
 	if seed != "" {
@@ -589,21 +597,24 @@ func seedAdmin(db *metadb.DB, autoUpdate bool) error {
 		case err == nil:
 			password, fromFile = string(b), true
 		case !errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("reading the admin password seed: %w", err)
+			return false, fmt.Errorf("reading the admin password seed: %w", err)
 		}
 	}
 	if err := selfupdate.StartWith(db, autoUpdate); err != nil {
-		return fmt.Errorf("recording the automatic-update choice: %w", err)
+		return false, fmt.Errorf("recording the automatic-update choice: %w", err)
+	}
+	if err := api.SetAuditLogSwitch(db, auditLog, time.Now()); err != nil {
+		return false, fmt.Errorf("recording the audit log choice: %w", err)
 	}
 	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), password); err != nil {
-		return err
+		return false, err
 	}
 	if fromFile {
 		if err := os.Remove(seed); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("admin bootstrap: removing %s: %v", seed, err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // redirectToHTTPS is port 80's answer to everything but health, the
