@@ -169,11 +169,14 @@ func TestAModeChangeNeverChangesWhatAGrantOpens(t *testing.T) {
 	}
 }
 
-func TestAModeChangeResetsTheFeeds(t *testing.T) {
+// A mode change rewrites only the shares reached through a grant someone
+// other than the owner added (TestWhoSeesWhomRewritesTheSharesAnotherPersonGranted):
+// with none, it writes nothing.
+func TestAModeChangeWithNoOtherGranterWritesNothing(t *testing.T) {
 	db := teamOf(t, WhoNobody, "ann")
 	head := journalHead(t, db)
 	setMode(t, db, WhoEveryone)
-	if got := journal(t, db, head); !slices.Equal(got, []string{"adm  reset", "ann  reset"}) {
+	if got := journal(t, db, head); len(got) != 0 {
 		t.Fatalf("journal after a mode change = %q", got)
 	}
 	head = journalHead(t, db)

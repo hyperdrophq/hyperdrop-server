@@ -197,16 +197,16 @@ func TestSharedWithMeChangesNeverCarryWhatTheCallerCannotView(t *testing.T) {
 		t.Fatalf("changes = %+v, want the id removed", ch)
 	}
 
-	// An owner who is suspended takes the list with them: the next feed
-	// read tells bob to walk it again.
+	// An owner who is suspended takes their shares with them: the next feed
+	// read names each as removed.
 	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
 	cursor = p.swmList(t, "bob", "")["cursor"].(string)
 	disabled := true
 	if _, err := p.f.db.UpdateUser("alice", metadb.Settings{Disabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
-	if ch := p.swmChanges(t, "bob", cursor, ""); !ch.Reset {
-		t.Fatalf("after the owner was suspended: %+v, want reset", ch)
+	if ch := p.swmChanges(t, "bob", cursor, ""); ch.Reset || len(ch.Changes) != 1 || ch.Changes[0].Removed != p.share {
+		t.Fatalf("after the owner was suspended: %+v, want the share removed", ch)
 	}
 	if list := p.swmList(t, "bob", ""); len(idsOf(t, list)) != 0 {
 		t.Fatalf("a suspended owner's share is listed: %v", list["shares"])

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -314,12 +313,12 @@ func TestSharedWithMeHidesASuspendedOwnersShares(t *testing.T) {
 	if rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"}); len(rows) != 0 || sharedCount(t, db, "bob") != 0 {
 		t.Fatalf("a suspended owner's share is listed: %v", sharedIDs(rows))
 	}
-	// The suspension resets bob's feed, and a row about the share now reads
-	// Removed, as the list no longer holds it.
+	// The suspension writes a row for each of carol's shared shares, and a
+	// row about the share reads Removed, as the list no longer holds it.
 	if _, err := db.UpdateGrant(s.ID, GrantUser, "bob", Rights{Add: true}, "carol", at); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := feedLines(grantSince(t, db, cursor, "bob")), []string{"reset", s.ID + " removed"}; !slices.Equal(got, want) {
+	if got, want := feedLines(grantSince(t, db, cursor, "bob")), []string{s.ID + " removed"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's feed = %v, want %v", got, want)
 	}
 	if _, err := db.UpdateUser("carol", Settings{Disabled: &no}); err != nil {
@@ -400,28 +399,18 @@ func TestSharedWithMePagesThroughATieOnce(t *testing.T) {
 	}
 }
 
-// resetRows is the grantees of the reset rows written after head, sorted.
-func resetRows(t *testing.T, db *DB, head int) []string {
-	t.Helper()
-	var out []string
-	for _, l := range journal(t, db, head) {
-		if f := strings.Fields(l); len(f) == 2 && f[1] == "reset" {
-			out = append(out, f[0])
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func TestAnOwnersSuspensionResetsTheFeedsOfThePeopleTheirSharesReach(t *testing.T) {
+func TestAnOwnersStandingRewritesTheSharesTheyShared(t *testing.T) {
 	db := teamsServer(t, true)
 	mustUser(t, db, "dave") // owns a share nobody is shared with
 	mustShare(t, db, CreateOptions{Name: "alone", Owner: "dave"})
 	s1 := mustShare(t, db, CreateOptions{Name: "one", Owner: "carol"})
 	s2 := mustShare(t, db, CreateOptions{Name: "two", Owner: "carol"})
+	mustShare(t, db, CreateOptions{Name: "kept", Owner: "carol"}) // shared with nobody
 	put(t, db, s1.ID, by("carol"), person("bob", Rights{}))
 	put(t, db, s2.ID, by("carol"), person("bob", Rights{}), toGroup(EveryoneID, Rights{}))
-	everyone := []string{"alice", "bob", "dave", "root"}
+	shared := []string{s1.ID, s2.ID}
+	slices.Sort(shared)
+	rows := []string{grantAnyone + " " + shared[0] + " content", grantAnyone + " " + shared[1] + " content"}
 	cursor := grantCursor(t, db)
 	yes, no := true, false
 
@@ -429,26 +418,26 @@ func TestAnOwnersSuspensionResetsTheFeedsOfThePeopleTheirSharesReach(t *testing.
 	if _, err := db.UpdateUser("carol", Settings{Disabled: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
-		t.Fatalf("resets after the suspension = %v, want one each for %v", got, everyone)
+	if got := journal(t, db, head); !slices.Equal(got, rows) {
+		t.Fatalf("journal after the suspension = %q, want %q", got, rows)
 	}
 	b := grantSince(t, db, cursor, "bob")
-	if got := feedLines(b); !slices.Equal(got, []string{"reset"}) {
-		t.Fatalf("bob's feed after the suspension = %v, want a reset", got)
+	if got, want := feedLines(b), []string{shared[0] + " removed", shared[1] + " removed"}; !slices.Equal(got, want) {
+		t.Fatalf("bob's feed after the suspension = %v, want %v", got, want)
 	}
 
 	head = journalHead(t, db)
 	if _, err := db.UpdateUser("carol", Settings{Disabled: &no}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
-		t.Fatalf("resets after the return = %v, want %v", got, everyone)
+	if got := journal(t, db, head); !slices.Equal(got, rows) {
+		t.Fatalf("journal after the return = %q, want %q", got, rows)
 	}
-	if got := feedLines(grantSince(t, db, b.Next, "bob")); !slices.Equal(got, []string{"reset"}) {
-		t.Fatalf("bob's feed after the return = %v, want a reset", got)
+	if got := feedLines(grantSince(t, db, b.Next, "bob")); !slices.Equal(got, shared) {
+		t.Fatalf("bob's feed after the return = %v, want both shares listed again %v", got, shared)
 	}
-	rows, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"})
-	if got := sharedIDs(rows); len(got) != 2 || !slices.Contains(got, s1.ID) || !slices.Contains(got, s2.ID) {
+	listed, _ := sharedWith(t, db, SharedQuery{Grantee: "bob"})
+	if got := sharedIDs(listed); len(got) != 2 || !slices.Contains(got, s1.ID) || !slices.Contains(got, s2.ID) {
 		t.Fatalf("bob's Shared with me after the return = %v", got)
 	}
 
@@ -465,21 +454,21 @@ func TestAnOwnersSuspensionResetsTheFeedsOfThePeopleTheirSharesReach(t *testing.
 		t.Fatalf("journal after edits that keep carol standing = %v", got)
 	}
 
-	// An expiry moved across now resets, either way.
+	// An expiry moved across now rewrites them, either way.
 	past := time.Now().Add(-time.Hour)
 	head = journalHead(t, db)
 	if _, err := db.UpdateUser("carol", Settings{AccountExpiresAt: &past}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
-		t.Fatalf("resets after the expiry = %v, want %v", got, everyone)
+	if got := journal(t, db, head); !slices.Equal(got, rows) {
+		t.Fatalf("journal after the expiry = %q, want %q", got, rows)
 	}
 	head = journalHead(t, db)
 	if _, err := db.UpdateUser("carol", Settings{ClearAccountExpiry: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resetRows(t, db, head); !slices.Equal(got, everyone) {
-		t.Fatalf("resets after the expiry was cleared = %v, want %v", got, everyone)
+	if got := journal(t, db, head); !slices.Equal(got, rows) {
+		t.Fatalf("journal after the expiry was cleared = %q, want %q", got, rows)
 	}
 
 	// An owner nobody is shared with writes none.
