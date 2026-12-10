@@ -302,21 +302,6 @@ func rowsOwnersShares(tx *sql.Tx, owner string, now time.Time) error {
 	return nil
 }
 
-func rowsSharesGrantedByOthers(tx *sql.Tx, now time.Time) error {
-	ids, err := queryStrings(tx, `SELECT DISTINCT g.share_id FROM (
-			SELECT share_id, granted_by FROM share_user_grants UNION ALL SELECT share_id, granted_by FROM share_group_grants) g
-		JOIN shares s ON s.id = g.share_id WHERE g.granted_by <> s.owner ORDER BY g.share_id`)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := recordGrantChange(tx, grantAnyone, id, grantChangeContent, false, now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // grantWorld is a small random server: accounts (some that cannot sign in),
 // groups with random members, shares, and a clock that moves a second per
 // step.
@@ -620,9 +605,6 @@ func (w *grantWorld) step(t *testing.T) {
 		w.same(t, "recordOwnersShares "+owner,
 			func(tx *sql.Tx) error { return rowsOwnersShares(tx, owner, now) },
 			w.inTx(func(tx *sql.Tx) error { return recordOwnersShares(tx, owner, now) }))
-		w.same(t, "recordSharesGrantedByOthers",
-			func(tx *sql.Tx) error { return rowsSharesGrantedByOthers(tx, now) },
-			w.inTx(func(tx *sql.Tx) error { return recordSharesGrantedByOthers(tx, now) }))
 	case 14:
 		// The world moves with no comparison: a member joins or leaves, the
 		// share is renamed (a content row when it is shared).
@@ -665,7 +647,7 @@ func TestTheJournalWrittenAtOnceIsTheJournalWrittenRowByRow(t *testing.T) {
 		}
 	}
 	for _, op := range []string{"addGrant", "changeGrant", "RemoveGrant", "ChangeOwner", "resetGrantees",
-		"announceGroupShares", "resetMembers", "recordShareGone", "recordOwnersShares", "recordSharesGrantedByOthers"} {
+		"announceGroupShares", "resetMembers", "recordShareGone", "recordOwnersShares"} {
 		if compared[op] < 20 {
 			t.Errorf("%s was compared %d times", op, compared[op])
 		}

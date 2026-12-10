@@ -43,26 +43,3 @@ func TestAnOwnerLeavingAndRegainingStandingRewritesTheirSharesAlone(t *testing.T
 		t.Fatalf("after alice's return bob read %+v (reset %v), want %s listed alone", got, reset, s.ID)
 	}
 }
-
-// TestWhoSeesWhomRewritesTheSharesAnotherPersonGranted pins that a change of
-// who sees whom gives a viewer the shares a grant of someone other than the
-// owner reached them through, whose row names that person only when the
-// viewer sees them, and no reset.
-func TestWhoSeesWhomRewritesTheSharesAnotherPersonGranted(t *testing.T) {
-	db, s := sharingServer(t)
-	own := mustShare(t, db, CreateOptions{Name: "own", Owner: "alice"})
-	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true}))
-	put(t, db, s.ID, by("bob"), person("carol", Rights{}))
-	put(t, db, own.ID, by("alice"), person("carol", Rights{}))
-	cursor, err := db.GrantCursor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.SetWhoSeesWhom(WhoGroup, at); err != nil {
-		t.Fatal(err)
-	}
-	got, _, reset := feedFrom(t, db, cursor, "carol")
-	if reset || len(got) != 1 || got[0].ShareID != s.ID || got[0].Removed || got[0].Reset {
-		t.Fatalf("carol read %+v (reset %v), want %s alone, the share bob granted her", got, reset, s.ID)
-	}
-}

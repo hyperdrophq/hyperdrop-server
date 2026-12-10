@@ -34,9 +34,9 @@ import (
 // The cookie is signed under grantAccessScope at the share's grant
 // generation over the share id, its expiry, the password generation and the
 // id of the web session that minted it, so it opens that one share only,
-// stops verifying when the share's password changes or anyone loses access
-// to it through a grant or a group (grant_gen), and names the session it
-// dies with. It is never renewed: it lives the shorter of grantAccessTTL and
+// stops verifying when the share's password changes, a grant on it is
+// removed or lowered, its owner changes or sharing with people is paused
+// (grant_gen), and names the session it dies with. It is never renewed: it lives the shorter of grantAccessTTL and
 // the minting session's own end. Every request that relies on it is also
 // checked against the present (grantAccessValid): the session is still live
 // and its account still views the share by the rule every share route
