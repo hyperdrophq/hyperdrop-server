@@ -124,9 +124,15 @@ func (u *Updater) settleRecipesLocked(current string) {
 
 // keepsRecipe reports whether the current domain's entry e must stay listed
 // until settleRecipesLocked returns its recipe to the slot: it holds one, and
-// the slot holds neither a free name nor a recipe of e's domain.
+// the slot holds no recipe of e's domain and no free name that stays. A
+// connected free name that is not the domain is one the move is leaving,
+// which settleLocked lists and empties from the slot before the recipe
+// returns.
 func keepsRecipe(e forward.Entry, st State) bool {
-	return e.Recipes() && st.Name == "" && (st.Custom == nil || st.Custom.Domain != e.Domain)
+	if !e.Recipes() || (st.Custom != nil && st.Custom.Domain == e.Domain) {
+		return false
+	}
+	return st.Name == "" || (held(st) && FQDN(st.Name) != e.Domain)
 }
 
 // publishedAddress is the address the current domain's records hold, as

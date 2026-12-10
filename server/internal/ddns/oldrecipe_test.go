@@ -293,3 +293,37 @@ func TestOwnToFreeKeepsTheRecipeOnTheFreeNamesAddress(t *testing.T) {
 		t.Fatalf("the old recipe = %v", got)
 	}
 }
+
+// Back from a free name to the own domain it left: the free name the move
+// parks is still in the slot while the list is settled, and the domain's
+// recipe must survive that to return to the slot.
+func TestOwnToFreeAndBackReturnsTheRecipe(t *testing.T) {
+	r, _ := freeRig(t)
+	p := newRecipeProvider(t)
+	clock := time.Unix(1_800_000_000, 0)
+	r.u.Now = func() time.Time { return clock }
+	r.u.addr = func(context.Context) (string, bool) { return "203.0.113.7", true }
+	r.u.RecipeHTTP = p.srv.Client()
+	r.u.ProbeHost = func(_ context.Context, host, _ string, _ []byte) HostStatus {
+		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
+	}
+	r.set(t, "share.example.com")
+	if err := r.u.ConfigureHTTP(p.recipe("share.example.com")); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.u.Tick(context.Background())
+	if err := r.u.Choose(context.Background(), "alice", "server"); err != nil {
+		t.Fatal(err)
+	}
+	r.set(t, "share.example.com")
+	st := r.store.Snapshot()
+	if st.Custom == nil || st.Custom.Domain != "share.example.com" || st.Custom.Secrets["token"] != "secret-share.example.com" {
+		t.Fatalf("slot after the move back = %+v", st.Custom)
+	}
+	if _, ok := r.fwd.Get("share.example.com"); ok {
+		t.Fatal("the current domain is still listed")
+	}
+	if e, ok := r.fwd.Get("alice.hyperdrop.link"); !ok || !e.Free() {
+		t.Fatalf("the free name's entry = %+v", e)
+	}
+}
