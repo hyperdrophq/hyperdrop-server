@@ -209,3 +209,31 @@ func TestTheOldOwnerSeesTheDeleteAfterAChangeOfOwner(t *testing.T) {
 		t.Fatalf("the new owner's feed = %+v, %v; want the add", now.Changes, err)
 	}
 }
+
+// TestAPruneRemovesTheOldRowsInBatchesAndStopsAtTheFirstNewOne pins the
+// prune's walk: more old rows than one batch all go, over several
+// transactions, the watermark lands on the newest of them, and the prune
+// stops at the first row written at or after the cutoff, keeping an older
+// row behind it for a later prune.
+func TestAPruneRemovesTheOldRowsInBatchesAndStopsAtTheFirstNewOne(t *testing.T) {
+	db := openTest(t)
+	old, cut := int64(1_000), int64(2_000)
+	execRaw(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO changes(owner, share_id, deleted, at) SELECT 'alice', 's' || i, 0, ? FROM n`, 2*pruneBatch+5, old)
+	execRaw(t, db, `INSERT INTO changes(owner, share_id, deleted, at) VALUES('alice', 'new', 0, ?)`, cut)
+	execRaw(t, db, `INSERT INTO changes(owner, share_id, deleted, at) VALUES('alice', 'stepped', 0, ?)`, old)
+	n, err := db.PruneChanges(time.Unix(0, cut))
+	if err != nil || n != 2*pruneBatch+5 {
+		t.Fatalf("pruned %d, %v; want %d", n, err, 2*pruneBatch+5)
+	}
+	if left := countRows(t, db, `SELECT count(*) FROM changes`); left != 2 {
+		t.Fatalf("%d rows left, want the new row and the one behind it", left)
+	}
+	var mark int64
+	if err := db.read(func(tx *sql.Tx) error { var err error; mark, err = prunedThrough(tx, prunedKey); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if mark != int64(2*pruneBatch+5) {
+		t.Fatalf("watermark %d, want %d", mark, 2*pruneBatch+5)
+	}
+}

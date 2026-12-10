@@ -184,35 +184,74 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 // into a Reset. A watermark already past that seq stays where it is
 // (restartGrantFeed sets one above rows the journal still holds), so a prune
 // never makes an ended cursor readable again.
+//
+// A journal is read from its oldest row in seq order and the prune stops at
+// the first row at or after the cutoff: rows are written with the time of
+// their write, so the rows before it are the old ones, and a row a clock
+// step put out of order waits for a later prune. Each transaction removes at
+// most pruneBatch rows, so a prune costs what it removes and never holds the
+// writer for long.
 func (db *DB) PruneChanges(olderThan time.Time) (n int, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		n = 0
-		for _, j := range journals {
-			var top sql.NullInt64
-			if err := tx.QueryRow(`SELECT max(seq) FROM `+j.table+` WHERE at < ?`, toNS(olderThan)).Scan(&top); err != nil {
-				return err
-			}
-			if !top.Valid {
-				continue
-			}
-			res, err := tx.Exec(`DELETE FROM `+j.table+` WHERE seq <= ?`, top.Int64)
+	for _, j := range journals {
+		for {
+			removed, more, err := db.pruneJournal(j.table, j.prunedKey, toNS(olderThan))
+			n += removed
 			if err != nil {
-				return err
+				return n, err
 			}
-			c, _ := res.RowsAffected()
-			n += int(c)
-			pruned, err := prunedThrough(tx, j.prunedKey)
-			if err != nil {
-				return err
-			}
-			if top.Int64 <= pruned {
-				continue
-			}
-			if err := setMeta(tx, j.prunedKey, strconv.FormatInt(top.Int64, 10)); err != nil {
-				return err
+			if !more {
+				break
 			}
 		}
-		return nil
+	}
+	return n, nil
+}
+
+// pruneBatch is the most journal rows one prune transaction removes.
+const pruneBatch = 10000
+
+// pruneJournal removes, in one transaction, the oldest rows of table written
+// before cutoff, at most pruneBatch of them, and answers how many and
+// whether a next batch may hold more.
+func (db *DB) pruneJournal(table, prunedKey string, cutoff int64) (removed int, more bool, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		removed, more = 0, false
+		rows, err := tx.Query(`SELECT seq, at FROM `+table+` ORDER BY seq LIMIT ?`, pruneBatch+1)
+		if err != nil {
+			return err
+		}
+		var top int64
+		read, stopped := 0, false
+		err = eachRow(rows, func() error {
+			if stopped {
+				return nil
+			}
+			var seq, at int64
+			if err := rows.Scan(&seq, &at); err != nil {
+				return err
+			}
+			if at >= cutoff || read == pruneBatch {
+				stopped = true
+				return nil
+			}
+			top = seq
+			read++
+			return nil
+		})
+		if err != nil || read == 0 {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM `+table+` WHERE seq <= ?`, top)
+		if err != nil {
+			return err
+		}
+		c, _ := res.RowsAffected()
+		removed, more = int(c), read == pruneBatch
+		pruned, err := prunedThrough(tx, prunedKey)
+		if err != nil || top <= pruned {
+			return err
+		}
+		return setMeta(tx, prunedKey, strconv.FormatInt(top, 10))
 	})
-	return
+	return removed, more, err
 }
