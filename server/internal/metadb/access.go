@@ -24,8 +24,8 @@ type SourceAccess struct {
 // the wrong owner or mutate a share name does not own. Every flipped share is
 // touched and journaled so the owner's clients wake, and subscribers are
 // woken only when something flipped, the account's groups were set, or its
-// suspension or expiry was written (which can write the reset rows of the
-// grantee feed, resetOwnersGrantees).
+// suspension or expiry was written (which can write content rows of the
+// grantee feed, recordOwnersShares).
 // UpdateUserAccess applies s and the source access changes to the account
 // name in one transaction. notAdmin says the edit was decided without the
 // caller's step-up and so must not land on an administrator: a password set

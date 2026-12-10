@@ -55,10 +55,11 @@ func whoSeesWhomTx(tx *sql.Tx) (WhoSeesWhom, bool, error) {
 }
 
 // SetWhoSeesWhom stores the server's who sees whom (ErrBadRequest for a
-// value that is no mode) and writes a reset row for every account in a group
-// or holding a grant (resetGrantees), so each re-reads its people. Setting
-// the stored value again changes nothing. No grant's reach depends on the
-// mode, so a change opens no share and closes none.
+// value that is no mode) and writes a content row for every share holding a
+// grant someone other than its owner added (recordSharesGrantedByOthers): a
+// Shared with me row names such a granter only when the caller sees them, and
+// an owner always. Setting the stored value again changes nothing. No grant's
+// reach depends on the mode, so a change opens no share and closes none.
 func (db *DB) SetWhoSeesWhom(mode WhoSeesWhom, now time.Time) error {
 	if !validWhoSeesWhom(mode) {
 		return fmt.Errorf("%w: who sees whom %q", ErrBadRequest, mode)
@@ -71,12 +72,12 @@ func (db *DB) SetWhoSeesWhom(mode WhoSeesWhom, now time.Time) error {
 		if err := setMeta(tx, settingPrefix+whoSeesWhomSetting, string(mode)); err != nil {
 			return err
 		}
-		return resetGrantees(tx, now)
+		return recordSharesGrantedByOthers(tx, now)
 	})
 }
 
 // AnswerWhoSeesWhom is the question's Yes: in one transaction it sets who
-// sees whom to WhoEveryone, with SetWhoSeesWhom's reset rows, only while the
+// sees whom to WhoEveryone, with SetWhoSeesWhom's content rows, only while the
 // setting still reads WhoNobody, and reports whether it did. A mode someone
 // chose after the question is left as it is (changed false).
 func (db *DB) AnswerWhoSeesWhom(now time.Time) (changed bool, err error) {
@@ -90,7 +91,7 @@ func (db *DB) AnswerWhoSeesWhom(now time.Time) (changed bool, err error) {
 			return err
 		}
 		changed = true
-		return resetGrantees(tx, now)
+		return recordSharesGrantedByOthers(tx, now)
 	})
 	return changed && err == nil, err
 }
@@ -113,4 +114,15 @@ func askWhoSeesWhomTx(tx *sql.Tx) (bool, error) {
 		return false, nil
 	}
 	return true, setMeta(tx, settingPrefix+whoSeesWhomSetting, string(WhoNobody))
+}
+
+// recordSharesGrantedByOthers writes one content row for every share holding
+// a grant, to a person or a group, that someone other than the share's owner
+// added, in id order. Runs inside tx.
+func recordSharesGrantedByOthers(tx *sql.Tx, now time.Time) error {
+	_, err := recordGrantChanges(tx, now, `SELECT '`+grantAnyone+`', s.id, '`+grantChangeContent+`', 0, NULL
+		FROM shares s WHERE EXISTS (SELECT 1 FROM share_user_grants ug WHERE ug.share_id = s.id AND ug.granted_by <> s.owner)
+			OR EXISTS (SELECT 1 FROM share_group_grants gg WHERE gg.share_id = s.id AND gg.granted_by <> s.owner)
+		ORDER BY s.id`)
+	return err
 }

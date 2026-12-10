@@ -322,10 +322,12 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 // writeSettings writes the pointer fields of s onto the row. A suspended or
 // expired account's grant cookies stop at their next use, since the cookie's
 // session is checked live on each request (api's grantHolderViews), so no
-// share's grant_gen moves. An edit that moves the account in or out of standing (not suspended and
-// not expired, judged now) writes a reset row for everyone its shares are
-// shared with (resetOwnersGrantees), since Shared with me lists an owner's
-// shares only while the owner stands. Runs inside tx.
+// share's grant_gen moves. An edit that moves the account in or out of
+// standing (not suspended and not expired, judged now) writes a content row
+// for each of its shares that is shared (recordOwnersShares), since Shared
+// with me lists an owner's shares only while the owner stands: each viewer's
+// feed reads that share again, Removed while the owner does not stand. Runs
+// inside tx.
 func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	if s.Disabled == nil && s.AccountExpiresAt == nil && !s.ClearAccountExpiry {
 		return writeFields(tx, name, s)
@@ -342,7 +344,7 @@ func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	if err != nil || before == after {
 		return err
 	}
-	return resetOwnersGrantees(tx, name, now)
+	return recordOwnersShares(tx, name, now)
 }
 
 // standsTx reports whether the account is neither suspended nor expired at
@@ -353,15 +355,12 @@ func standsTx(tx *sql.Tx, name string, now time.Time) (ok bool, err error) {
 	return ok, err
 }
 
-// resetOwnersGrantees writes one reset row for every account that views any
-// share the owner owns (grantViews), however many of them it views.
-func resetOwnersGrantees(tx *sql.Tx, owner string, now time.Time) error {
-	_, err := recordGrantChanges(tx, now, `WITH p(o) AS (SELECT ?),
-		c(u, sid) AS (SELECT ug.username, s.id FROM p JOIN shares s ON s.owner = p.o
-				JOIN share_user_grants ug ON ug.share_id = s.id
-			UNION SELECT m.username, s.id FROM p JOIN shares s ON s.owner = p.o
-				JOIN share_group_grants gg ON gg.share_id = s.id JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT DISTINCT c.u, '', '`+grantChangeReset+`', 0, NULL FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner)
+// recordOwnersShares writes one content row for every share the owner owns
+// that holds a grant, in id order: what recordContentChange writes for each.
+func recordOwnersShares(tx *sql.Tx, owner string, now time.Time) error {
+	_, err := recordGrantChanges(tx, now, `SELECT '`+grantAnyone+`', s.id, '`+grantChangeContent+`', 0, NULL
+		FROM shares s WHERE s.owner = ? AND (EXISTS (SELECT 1 FROM share_user_grants ug WHERE ug.share_id = s.id)
+			OR EXISTS (SELECT 1 FROM share_group_grants gg WHERE gg.share_id = s.id)) ORDER BY s.id`, owner)
 	return err
 }
 

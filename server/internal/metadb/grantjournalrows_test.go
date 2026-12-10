@@ -289,17 +289,32 @@ func rowsShareGone(tx *sql.Tx, shareID string, now time.Time) error {
 	return nil
 }
 
-func rowsResetOwnersGrantees(tx *sql.Tx, owner string, now time.Time) error {
-	names, err := queryStrings(tx, `WITH p(o) AS (SELECT ?),
-		c(u, sid) AS (SELECT ug.username, s.id FROM p JOIN shares s ON s.owner = p.o
-				JOIN share_user_grants ug ON ug.share_id = s.id
-			UNION SELECT m.username, s.id FROM p JOIN shares s ON s.owner = p.o
-				JOIN share_group_grants gg ON gg.share_id = s.id JOIN group_members m ON m.group_id = gg.group_id)
-		SELECT DISTINCT c.u FROM c WHERE `+grantViews("c.u", "c.sid")+` ORDER BY c.u`, owner)
+func rowsOwnersShares(tx *sql.Tx, owner string, now time.Time) error {
+	ids, err := queryStrings(tx, `SELECT id FROM shares WHERE owner = ? ORDER BY id`, owner)
 	if err != nil {
 		return err
 	}
-	return rowsResets(tx, names, now)
+	for _, id := range ids {
+		if err := recordContentChange(tx, id, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func rowsSharesGrantedByOthers(tx *sql.Tx, now time.Time) error {
+	ids, err := queryStrings(tx, `SELECT DISTINCT g.share_id FROM (
+			SELECT share_id, granted_by FROM share_user_grants UNION ALL SELECT share_id, granted_by FROM share_group_grants) g
+		JOIN shares s ON s.id = g.share_id WHERE g.granted_by <> s.owner ORDER BY g.share_id`)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := recordGrantChange(tx, grantAnyone, id, grantChangeContent, false, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // grantWorld is a small random server: accounts (some that cannot sign in),
@@ -602,9 +617,12 @@ func (w *grantWorld) step(t *testing.T) {
 			w.inTx(func(tx *sql.Tx) error { return recordShareGone(tx, shareID, now) }))
 	case 13:
 		owner := w.pick(w.users)
-		w.same(t, "resetOwnersGrantees "+owner,
-			func(tx *sql.Tx) error { return rowsResetOwnersGrantees(tx, owner, now) },
-			w.inTx(func(tx *sql.Tx) error { return resetOwnersGrantees(tx, owner, now) }))
+		w.same(t, "recordOwnersShares "+owner,
+			func(tx *sql.Tx) error { return rowsOwnersShares(tx, owner, now) },
+			w.inTx(func(tx *sql.Tx) error { return recordOwnersShares(tx, owner, now) }))
+		w.same(t, "recordSharesGrantedByOthers",
+			func(tx *sql.Tx) error { return rowsSharesGrantedByOthers(tx, now) },
+			w.inTx(func(tx *sql.Tx) error { return recordSharesGrantedByOthers(tx, now) }))
 	case 14:
 		// The world moves with no comparison: a member joins or leaves, the
 		// share is renamed (a content row when it is shared).
@@ -647,7 +665,7 @@ func TestTheJournalWrittenAtOnceIsTheJournalWrittenRowByRow(t *testing.T) {
 		}
 	}
 	for _, op := range []string{"addGrant", "changeGrant", "RemoveGrant", "ChangeOwner", "resetGrantees",
-		"announceGroupShares", "resetMembers", "recordShareGone", "resetOwnersGrantees"} {
+		"announceGroupShares", "resetMembers", "recordShareGone", "recordOwnersShares", "recordSharesGrantedByOthers"} {
 		if compared[op] < 20 {
 			t.Errorf("%s was compared %d times", op, compared[op])
 		}

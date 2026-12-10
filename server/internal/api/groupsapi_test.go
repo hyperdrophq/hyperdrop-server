@@ -265,7 +265,9 @@ func TestMembersAddAndRemove(t *testing.T) {
 	wantCode(t, "an unknown group", p.do(t, "PUT", "/api/groups/abcdef0123456789/members/bob", "admin", ""), http.StatusNotFound, "not-found")
 	wantCode(t, "an unknown group on removal", p.do(t, "DELETE", "/api/groups/abcdef0123456789/members/bob", "admin", ""), http.StatusNotFound, "not-found")
 
-	// Ops holds a grant on alice's share; carol leaves and the generation moves.
+	// Ops holds a grant on alice's share; carol leaves, and the generation
+	// stays: her grant cookie stops through the access rule checked on each
+	// request, and the share's other viewers keep theirs.
 	if _, err := groupsRaw(t, p.f.dir).Exec(`INSERT INTO share_group_grants(share_id, group_id, can_add, can_edit, can_share, granted_by, granted_at)
 		VALUES(?, ?, 0, 0, 0, 'alice', 1)`, p.share, g); err != nil {
 		t.Fatal(err)
@@ -274,14 +276,14 @@ func TestMembersAddAndRemove(t *testing.T) {
 	if rec := p.do(t, "DELETE", path("carol"), "admin", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("remove = %d %s", rec.Code, rec.Body)
 	}
-	if got := grantGenOf(t, p.f.dir, p.share); got != before+1 {
-		t.Fatalf("grant_gen after a member left a group holding a grant = %d, want %d", got, before+1)
+	if got := grantGenOf(t, p.f.dir, p.share); got != before {
+		t.Fatalf("grant_gen after a member left a group holding a grant = %d, want %d", got, before)
 	}
 	if rec := p.do(t, "DELETE", path("carol"), "admin", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("remove a non-member = %d %s", rec.Code, rec.Body)
 	}
-	if got := grantGenOf(t, p.f.dir, p.share); got != before+1 {
-		t.Fatalf("grant_gen after removing a non-member = %d, want %d", got, before+1)
+	if got := grantGenOf(t, p.f.dir, p.share); got != before {
+		t.Fatalf("grant_gen after removing a non-member = %d, want %d", got, before)
 	}
 	if one := readGroup(t, p, g, ""); !slices.Equal(one.names(), []string{"bob", "dave"}) {
 		t.Fatalf("Ops after removing carol = %v", one.names())
