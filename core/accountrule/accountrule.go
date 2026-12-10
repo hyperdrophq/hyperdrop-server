@@ -1,7 +1,7 @@
 // Package accountrule holds the account rules the setup tools and the apps
 // share with the server: what a username and a chosen password may be, and
-// how a server's word and a company login are named in a sentence. It does
-// no I/O.
+// how a server's word and a company login are named in a sentence, and the
+// words of the audit log switch. It does no I/O.
 package accountrule
 
 import (
@@ -96,3 +96,10 @@ func PasswordlessSentence(login string, twoFactor bool) string {
 	}
 	return s
 }
+
+// The audit log switch's label and the sentence every client confirms
+// turning it on with.
+const (
+	AuditTitle   = "Audit log"
+	AuditConfirm = "The audit log records who opens each share, including visitors' IP addresses."
+)

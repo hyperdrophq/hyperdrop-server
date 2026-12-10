@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/core/apibase"
-	"hyperdrop/core/judge"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/jobs"
 	"hyperdrop/servermanagement/servers"
@@ -96,7 +96,7 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 	fs.StringVar(&adminUser, "admin-user", "", "the first administrator's account name")
 	fs.BoolVar(&resetAdmin, "reset-admin", false, "set a new admin password on a box that already has an admin")
 	fs.BoolVar(&autoUpdate, "auto-update", false, "have a new server install each signed HyperDrop release on its own (off without it; a box that already runs HyperDrop keeps its setting)")
-	fs.BoolVar(&auditLog, "audit-log", false, "have a new server keep an audit log (off without it; a box that already runs HyperDrop keeps its setting). "+judge.AuditConfirm)
+	fs.BoolVar(&auditLog, "audit-log", false, "have a new server keep an audit log (off without it; a box that already runs HyperDrop keeps its setting). "+accountrule.AuditConfirm)
 	fs.BoolVar(&reveal, "reveal", false, "print the admin password and join code when stdout is not a terminal, instead of showing them in the Server Management window")
 	if err := parse(env, fs, out, args); err != nil {
 		return fail(env, jsonMode, "usage", err)

@@ -22,6 +22,7 @@ var publicCore = map[string]bool{
 	"hyperdrop/core/domainconn":      true,
 	"hyperdrop/core/ipaddr":          true,
 	"hyperdrop/core/joincode":        true,
+	"hyperdrop/core/loginnotice":     true,
 	"hyperdrop/core/loopbackpeer":    true,
 	"hyperdrop/core/provision":       true,
 	"hyperdrop/core/randpass":        true,

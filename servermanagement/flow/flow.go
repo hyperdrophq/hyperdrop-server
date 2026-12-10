@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/core/agents"
-	"hyperdrop/core/judge"
 	"hyperdrop/servermanagement/servers"
 )
 
@@ -1156,7 +1156,7 @@ func (f *Flow) render() Screen {
 			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
 				Help: "The first account on the server. You sign in with it in the app."},
 			{ID: "autoUpdate", Kind: KindToggle, Label: AutoUpdateLabel, Value: f.autoUpdate, Help: AutoUpdateHelp},
-			{ID: "auditLog", Kind: KindToggle, Label: judge.AuditTitle, Value: f.auditLog, Help: judge.AuditConfirm},
+			{ID: "auditLog", Kind: KindToggle, Label: accountrule.AuditTitle, Value: f.auditLog, Help: accountrule.AuditConfirm},
 		}...)
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "check-name", Label: "Check availability", Enter: true},
 			{ID: "install", Label: "Continue", Primary: true}}
@@ -1164,7 +1164,7 @@ func (f *Flow) render() Screen {
 		s.Title = "Ready to install"
 		s.Fields = []Field{{ID: "summary", Kind: KindNote, Label: "", Value: f.confirmText()},
 			{ID: "updates", Kind: KindNote, Label: "Automatic server updates", Value: f.confirmUpdates()},
-			{ID: "auditLog", Kind: KindNote, Label: judge.AuditTitle, Value: f.confirmAuditLog()}}
+			{ID: "auditLog", Kind: KindNote, Label: accountrule.AuditTitle, Value: f.confirmAuditLog()}}
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "install-now", Label: "Install now", Primary: true}}
 	case "install":
 		s.Title = "Install"
