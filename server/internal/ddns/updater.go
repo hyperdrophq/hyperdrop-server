@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/forward"
 )
 
 const (
@@ -54,9 +56,21 @@ type Updater struct {
 	// The admin role writes recipes and is not the network's operator, so
 	// without it a recipe dials public addresses alone.
 	PrivateRecipes bool
-	store          *Store
-	names          *Client
-	addr           func(context.Context) (string, bool)
+	// Forwards is the old address this server keeps answering for; nil
+	// keeps none.
+	Forwards *forward.Store
+	// ForwardEnded is told each old address that stopped forwarding, so its
+	// certificate leaves management. It can run under the domain manager's
+	// lock and must not call back into the manager or the updater.
+	ForwardEnded func(domain string)
+	// ForwardPublished is told when an old own domain's recipe moved its
+	// records to a new address, so its certificate and state are looked at
+	// again. It runs with the update loop's lock held and must not call
+	// into the updater.
+	ForwardPublished func(domain string)
+	store            *Store
+	names            *Client
+	addr             func(context.Context) (string, bool)
 
 	// Now, Interval and PendingInterval are seams for tests; production
 	// leaves them alone.
@@ -204,20 +218,24 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 }
 
 // Choose starts or retries account approval for this server. Disconnect an
-// existing connection before choosing a different name.
+// existing connection before choosing a different name. A name that is this
+// server's old address comes back with the token it kept and needs no
+// approval.
 func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	u.startApprovalPoll()
+	u.settleLocked()
 	st := u.store.Snapshot()
 	if st.Name != "" && st.Name != name {
 		return ErrNamePermanent
 	}
+	defer u.settleLocked()
 	if st.Pending {
 		return u.finishClaimLocked(ctx, st)
 	}
 	if st.Name == "" || st.Token == "" || st.tokenRefused() {
-		return u.beginClaimLocked(ctx, name, serverID)
+		return u.claimLocked(ctx, name, serverID)
 	}
 	err := u.postLocked(ctx)
 	if errors.Is(err, ErrUnknownToken) || errors.Is(err, ErrReleased) {
@@ -231,6 +249,7 @@ func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 func (u *Updater) Release(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	defer u.settleLocked()
 	return u.releaseLocked(ctx)
 }
 
@@ -239,8 +258,13 @@ func (u *Updater) releaseLocked(ctx context.Context) error {
 	if st.Name == "" || st.Token == "" {
 		return nil
 	}
-	if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
-		return err
+	// A name coming back from the old address shares its token with the
+	// forwards entry, which keeps the connection: giving up the move back
+	// only empties the slot.
+	if !u.forwardsHold(st) {
+		if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
+			return err
+		}
 	}
 	if err := u.store.Disconnect(); err != nil {
 		return err
@@ -253,6 +277,8 @@ func (u *Updater) releaseLocked(ctx context.Context) error {
 // ChangeDomain serializes the user-selected domain with enrollment completion.
 // The durable cancellation intent prevents a crash or failed central disconnect
 // from letting an old approval replace the user's new custom domain later.
+// A free name the change leaves stays connected: it moves from the slot to
+// the forwards file with its token, and nothing is released.
 func (u *Updater) ChangeDomain(ctx context.Context, change func() error) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -269,20 +295,26 @@ func (u *Updater) ChangeDomain(ctx context.Context, change func() error) error {
 		}
 		return err
 	}
+	defer u.settleLocked()
 	if pending {
 		return u.releaseLocked(ctx)
 	}
 	return nil
 }
 
-// Replace disconnects this install only; account ownership remains unchanged.
+// Replace moves this install to another free name; account ownership remains
+// unchanged. The name the server serves stays connected throughout: it is
+// set aside with its token, becomes the old address when the new name is
+// adopted, and returns to the slot when the new name is given up.
 func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	u.startApprovalPoll()
+	u.settleLocked()
 	st := u.store.Snapshot()
+	defer u.settleLocked()
 	if st.Name != "" && st.Name != name {
-		if err := u.releaseLocked(ctx); err != nil {
+		if err := u.setAsideLocked(ctx, st); err != nil {
 			return err
 		}
 	}
@@ -293,7 +325,7 @@ func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
 	if st.Name == name && st.Token != "" && !st.tokenRefused() {
 		return u.managedPostLocked(ctx)
 	}
-	return u.beginClaimLocked(ctx, name, serverID)
+	return u.claimLocked(ctx, name, serverID)
 }
 
 // CancelCandidate is conditional: an old UI task cannot cancel a later name.
@@ -307,6 +339,7 @@ func (u *Updater) CancelCandidate(ctx context.Context, name string) error {
 	if err := u.store.change(func(s *State) { s.Cancelled = true; s.Enrollment = nil }); err != nil {
 		return err
 	}
+	defer u.settleLocked()
 	return u.releaseLocked(ctx)
 }
 
@@ -321,7 +354,9 @@ func (u *Updater) LastClaimError() string {
 // Tick decides whether to post, and posts: the update loop's step. A server
 // holding neither a free name nor a DDNS recipe is not watched, and its tick
 // sends nothing anywhere: no observation of its public IPv4 through the names
-// service and no lookup at a public resolver.
+// service and no lookup at a public resolver. An old free name is the one
+// exception: its heartbeat observes the address to keep the name's records
+// current, and checks nothing else.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -387,6 +422,15 @@ func (u *Updater) settleUnwatchedLocked() error {
 // persist that precede it, so the lock and the body are two separate
 // functions rather than Tick calling itself.
 func (u *Updater) postLocked(ctx context.Context) error {
+	u.settleLocked()
+	err := u.slotPostLocked(ctx)
+	u.forwardPostLocked(ctx)
+	return err
+}
+
+// slotPostLocked is the tick of the current address: the free name in the
+// slot, a claim in progress, or the DDNS recipe.
+func (u *Updater) slotPostLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
 	if st.Cancelled {
 		return u.releaseLocked(ctx)
@@ -584,9 +628,12 @@ func (u *Updater) run(ctx context.Context, stop, done chan struct{}) {
 			if errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken) {
 				// Terminal: the name is not ours. Retrying every tick
 				// would achieve nothing, and GET /api/ddns carries the
-				// reason for the app to show.
-				log.Printf("ddns: %v; the updater is stopping", err)
-				return
+				// reason for the app to show. The loop goes on only for
+				// an old free name, whose heartbeat it also carries.
+				if !u.forwardsWatched() {
+					log.Printf("ddns: %v; the updater is stopping", err)
+					return
+				}
 			}
 			// A claim waiting for its account approval is a wait, not a
 			// failure; GET /api/ddns carries the approval link.

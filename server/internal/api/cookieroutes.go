@@ -214,15 +214,16 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/admin/log":       cookieBytes,
 	"POST /api/speedtest":      cookieJSON,
 
-	"GET /api/domain":              cookieJSON,
-	"PUT /api/domain":              cookieJSON,
-	"GET /api/ddns":                cookieJSON,
-	"GET /api/connectivity":        cookieJSON,
-	"PUT /api/connectivity":        cookieJSON,
-	"POST /api/connectivity/check": cookieJSON,
-	"GET /api/ddns/available":      cookieJSON,
-	"PUT /api/ddns":                cookieJSON,
-	"DELETE /api/ddns":             cookieJSON,
+	"GET /api/domain":                      cookieJSON,
+	"PUT /api/domain":                      cookieJSON,
+	"DELETE /api/domain/forwards/{domain}": cookieJSON,
+	"GET /api/ddns":                        cookieJSON,
+	"GET /api/connectivity":                cookieJSON,
+	"PUT /api/connectivity":                cookieJSON,
+	"POST /api/connectivity/check":         cookieJSON,
+	"GET /api/ddns/available":              cookieJSON,
+	"PUT /api/ddns":                        cookieJSON,
+	"DELETE /api/ddns":                     cookieJSON,
 }
 
 // publishQueryRoutes are the cookieJSON routes that stage into an atomic

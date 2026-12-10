@@ -153,6 +153,31 @@ func (s *Store) ConfirmClaim() error {
 	return s.commit(next)
 }
 
+// Resume stages a free name this server still holds a token for as an
+// approved claim, so the claim's own steps publish it and adopt its domain
+// without asking the names service for a new connection. LastUpdate starts
+// at zero, which makes the first step a heartbeat: a token the service has
+// since refused is found out before the domain moves.
+func (s *Store) Resume(name, token, lastIP, lastProbe string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := State{Name: name, Token: token, Pending: true, Approved: true,
+		LastIP: lastIP, LastProbe: lastProbe, CustomLastProbe: s.st.LastProbe,
+		Custom: s.st.Custom, Connectivity: s.st.Connectivity,
+		VerifiedIP: s.st.VerifiedIP, AddressRefusedAt: s.st.AddressRefusedAt}
+	return s.commit(next)
+}
+
+// Restore puts a connected free name back in the slot with the heartbeat
+// history it was set aside with.
+func (s *Store) Restore(name, token string, lastUpdate int64, lastIP, lastProbe string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := State{Name: name, Token: token, LastUpdate: lastUpdate, LastIP: lastIP, LastProbe: lastProbe,
+		Connectivity: s.st.Connectivity}
+	return s.commit(next)
+}
+
 // Set adopts a name and its token, discarding any earlier name's history:
 // the last update of a name we no longer hold would misreport this one.
 func (s *Store) Set(name, token string) error {

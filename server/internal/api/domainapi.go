@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 
@@ -15,7 +16,7 @@ func (h *handler) domainOut() map[string]any {
 	// Diagnostics, both omitted when empty: per-subject certificate
 	// lifecycle from CertMagic's events, and the NAT verdict of the boot
 	// probe. Admin-only by the route, so the CA's raw error text is fine.
-	if cs := h.dom.CertStatus(); len(cs) != 0 {
+	if cs := h.currentCertStatus(); len(cs) != 0 {
 		out["certStatus"] = cs
 	}
 	if v := h.dom.NAT(); v != "" {
@@ -33,6 +34,94 @@ func (h *handler) domainOut() map[string]any {
 	// What the router's 443 and 80 forwards reach, seen from outside.
 	if p, ok := h.dom.Ports(); ok {
 		out["ports"] = p
+	}
+	if f := h.forwardsOut(); len(f) != 0 {
+		out["forwards"] = f
+	}
+	return out
+}
+
+// forwardOut is one old address in GET /api/domain: a domain whose hosts
+// still answer and redirect to the current one. It never carries a free
+// name's token.
+type forwardOut struct {
+	Domain string `json:"domain"`
+	// Kind is "own" or "free".
+	Kind string `json:"kind"`
+	// Since is when the server left the address, in Unix seconds.
+	Since int64 `json:"since"`
+	// State is "forwarding", "waiting" (an own domain whose records no
+	// longer point here, or whose certificate keeps failing) or "failing" (a
+	// free name whose update the names service refuses for now); Detail says
+	// why for the last two.
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+	// Certificate is the old domain's certificate, absent while nothing was
+	// recorded for it.
+	Certificate *domain.CertState `json:"certificate,omitempty"`
+}
+
+// forwardsOut lists the server's old address. It is a list on the wire; the
+// server keeps one.
+func (h *handler) forwardsOut() []forwardOut {
+	if h.ddns == nil || h.ddns.Forwards == nil {
+		return nil
+	}
+	certs := h.dom.CertStatus()
+	var out []forwardOut
+	for _, e := range h.ddns.Forwards.Forwarding(h.dom.Current()) {
+		f := forwardOut{Domain: e.Domain, Kind: e.Kind, Since: e.Since, State: e.State, Detail: e.Detail}
+		if cs, ok := certs[e.Domain]; ok {
+			f.Certificate = &cs
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// deleteForward stops forwarding from the server's old address. It takes no
+// step-up, as clearing a free name the server no longer serves takes none:
+// it moves nothing the server serves. It runs in order with the address
+// changes and is not one, so a change waiting on DSM stays.
+func (h *handler) deleteForward(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSuffix(strings.ToLower(r.PathValue("domain")), ".")
+	var err error = ddns.ErrNotForwarding
+	if h.ddns != nil && domain.Valid(name) {
+		h.addressChange(func() bool {
+			err = h.ddns.EndForward(context.WithoutCancel(r.Context()), name)
+			return false
+		})
+	}
+	switch {
+	case errors.Is(err, ddns.ErrNotForwarding):
+		writeErrorCode(w, http.StatusNotFound, "not-forwarding", err.Error())
+	case errors.Is(err, ddns.ErrNamesUnreachable):
+		writeErrorCode(w, http.StatusBadGateway, "names-unreachable",
+			"the free name could not be disconnected, so it still forwards: "+err.Error())
+	case err != nil:
+		// The forwards file did not take the write: a failure of this
+		// server's own storage, answered as every such failure is.
+		writeRefusal(w, err)
+	default:
+		writeJSON(w, http.StatusOK, h.domainOut())
+	}
+}
+
+// currentCertStatus is the certificate state of the names this server is
+// reached by now: the current domain, its file origin and the IP. An old
+// address's certificate is reported with the old address, so its failure
+// never reads as the current domain's.
+func (h *handler) currentCertStatus() map[string]domain.CertState {
+	all := h.dom.CertStatus()
+	if len(all) == 0 {
+		return nil
+	}
+	current := h.dom.Current()
+	out := map[string]domain.CertState{}
+	for subject, st := range all {
+		if subject == current || (current != "" && subject == ShareHost(current)) || net.ParseIP(subject) != nil {
+			out[subject] = st
+		}
 	}
 	return out
 }

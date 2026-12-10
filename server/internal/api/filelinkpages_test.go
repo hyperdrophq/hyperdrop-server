@@ -546,3 +546,32 @@ func liveFileLinkReq(t *testing.T, h http.Handler, method, path string) *httptes
 	}
 	return rec
 }
+
+// A file link opened on the server's old address is forwarded to the current
+// file origin, and the forward names the key alone: the Location is the
+// path the request carried, and neither it nor the body holds the share's
+// id, its name, the file's name or its slug.
+func TestAFileLinkOnTheOldAddressNamesOnlyItsKey(t *testing.T) {
+	const name, report = "ZanzibarLedger7731", "secret-folder/report.pdf"
+	r := newOldAddressRig(t, testBackend(t))
+	id := createShareBody(t, r.h, `{"name":"`+name+`","files":[{"path":"`+report+`","size":11}]}`)
+	slug := uploadGetSlug(t, r.h, id, report, "%PDF report")
+	key := mintFileKey(t, r.h, testToken, id, slug)
+	r.move(t, oldApp, guardApp)
+
+	for _, host := range []string{oldApp, oldFile} {
+		for _, path := range []string{"/f/" + key, "/f/" + key + "/download", "/f/" + key + "/status"} {
+			rec := req(t, r.h, "GET", host, path)
+			wantForward(t, "GET "+host+path, rec, "https://"+guardFile+path)
+			answer := rec.Body.String()
+			for k, vs := range rec.Header() {
+				answer += "\n" + k + ": " + strings.Join(vs, ", ")
+			}
+			for _, word := range []string{id, name, "secret-folder", "report.pdf", slug} {
+				if strings.Contains(answer, word) {
+					t.Errorf("GET %s%s carries %q:\n%s", host, path, word, answer)
+				}
+			}
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package domainconn
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,5 +61,29 @@ func TestTheNoticeWordsAMoveAndAFirstAddress(t *testing.T) {
 	first := NoticeOf(Change{To: "b.example", At: at})
 	if first.Body != "This HyperDrop server now uses b.example as its address, and HyperDrop apps follow it there. If no administrator of this server made this change, change your password now: that signs out every other device." {
 		t.Errorf("first body %q", first.Body)
+	}
+}
+
+func TestTheMoveNoticeTellsWhereTheServerIsAndNothingOfPasswords(t *testing.T) {
+	at := time.Unix(1_900_000_000, 5)
+	c := Change{From: "a.example", To: "b.example", At: at}
+	move, alarm := MoveNoticeOf(c), NoticeOf(c)
+	if move.Key != alarm.Key || move.Title != alarm.Title || move.At != alarm.At {
+		t.Fatalf("move %+v, alarm %+v: one change is one notice", move, alarm)
+	}
+	if move.From != "a.example" || move.To != "b.example" || alarm.From != "a.example" || alarm.To != "b.example" {
+		t.Fatalf("the notices do not carry the two addresses: %+v, %+v", move, alarm)
+	}
+	if want := "This HyperDrop server moved from a.example to b.example. HyperDrop on this device follows it."; move.Body != want {
+		t.Fatalf("body %q, want %q", move.Body, want)
+	}
+	first := MoveNoticeOf(Change{To: "b.example", At: at})
+	if want := "This HyperDrop server now uses b.example as its address. HyperDrop on this device follows it."; first.Body != want || first.From != "" {
+		t.Fatalf("first-domain notice %+v", first)
+	}
+	for _, body := range []string{move.Body, first.Body} {
+		if strings.Contains(body, "password") {
+			t.Fatalf("a move notice speaks of passwords: %q", body)
+		}
 	}
 }

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 )
 
 // sourceConf reads the conf the way the package's start script does.
@@ -122,5 +125,54 @@ func TestNoConfIsANoOp(t *testing.T) {
 	(&confAddress{path: path}).Sync("")
 	if b, _ := os.ReadFile(path); string(b) != "HYPERDROP_DOMAIN=share.example.com\n" {
 		t.Fatalf("an empty address rewrote the conf: %q", b)
+	}
+}
+
+// The conf names the current address alone. The address the server left
+// keeps forwarding from the forwards file, and the conf, which seeds the
+// next start, never learns of it.
+func TestTheConfNeverNamesTheOldAddress(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hyperdrop.conf")
+	if err := os.WriteFile(path, []byte("HYPERDROP_DDNS_NAME=bobby\nHYPERDROP_HTTP_ADDR=:5080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(dir, "domain"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom.BehindNAT = true
+	store, err := ddns.Load(filepath.Join(dir, "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := ddns.NewUpdater(store, &ddns.Client{BaseURL: "http://127.0.0.1:1"}, func(context.Context) (string, bool) { return "", false })
+	up.Domain = dom.Current
+	up.Forwards = fwd
+	dom.Leaving = up.Leaving
+	dom.Moved = func(_, to string) { up.Left(to) }
+	dom.Changed = (&confAddress{path: path}).Sync
+
+	if err := store.Set("bobby", "tok-bobby"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dom.Adopt("bobby.hyperdrop.link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := up.ChangeDomain(context.Background(), func() error { return dom.Adopt("share.example.com") }); err != nil {
+		t.Fatal(err)
+	}
+	if old := fwd.Forwarding(dom.Current()); len(old) != 1 || old[0].Domain != "bobby.hyperdrop.link" {
+		t.Fatalf("old address = %+v", old)
+	}
+	if got := sourceConf(t, path); got != "share.example.com|" {
+		t.Fatalf("conf = %q, want the own domain and no free name", got)
+	}
+	if text, _ := os.ReadFile(path); strings.Contains(string(text), "bobby") {
+		t.Fatalf("the conf still names the old address:\n%s", text)
 	}
 }

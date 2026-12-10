@@ -278,7 +278,17 @@ at worst a stray file, never a row pointing at nothing:
 - **Domain change alarm.** Every committed change of the server's address is recorded (the last 8 of
   the last 7 days, listed to administrators in `GET /api/server/settings`) and pushed once to every
   administrator's phones as `domainChanged`: never muted, and sent even while a computer of the
-  account is in use, so a move nobody made does not go unnoticed.
+  account is in use, so a move nobody made does not go unnoticed. From 1.10 every other account's
+  phones are told too, in words that say where the server is now, and the push carries the two
+  addresses so a phone can follow. That hint is not proof (the push seal authenticates no
+  sender): a phone asks the address it already trusts first, and follows the push only to a host
+  that answers as the server it recorded.
+- **Old addresses.** From 1.10 the address a server left keeps redirecting to the new one. No
+  page and no uploaded byte is rendered on an old host: every such request is redirected before
+  any share is looked up, no cookie is set there, and the only thing served in place besides the
+  API is a download for a request carrying an account's valid bearer token. A domain of your own that you let
+  lapse can be registered by someone else, who then receives the requests of people still
+  holding its links; stop forwarding before giving a domain up.
 - **Administrators cannot lock themselves out**, and the server always keeps an active,
   never-expiring administrator.
 
@@ -554,6 +564,10 @@ DDNS's HTTPS check with this server's own certificate, and `addressRefusedAt`, w
 last refused a reported address or moved the records back from one. Custom DDNS publishes an
 address the names service reports only where no other certificate answers, and after a refusal
 only where this server's own certificate does. Neither field is part of the connectivity status.
+
+**`<data>/forwards`** holds the address the server last left: an old free name's bearer token,
+or an old own domain's custom DDNS recipe with its DNS provider credentials, in plaintext (mode
+0600), with the same reach as the `ddns` file's. Stopping the forward deletes them from it.
 
 **`<data>/certmagic`** holds the TLS private keys.
 

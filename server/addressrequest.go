@@ -217,12 +217,10 @@ func (a *addressRequests) applyLoaded(ctx context.Context, l loadedAddressReques
 	return a.applyDomain(ctx, l)
 }
 
-// applyDomain moves to the own domain once it is proven, in the order the
-// app's switch takes: adopt the domain (cancelling a free name still
-// waiting for approval, as PUT /api/domain does), then, once the domain has
-// its certificate, release a free name this server holds (DELETE
-// /api/ddns). A request for the current domain is done once no free name is
-// held beside it.
+// applyDomain moves to the own domain once it is proven, as PUT /api/domain
+// does: adopt the domain, cancelling a free name still waiting for approval.
+// A free name the server served stays connected and becomes its old address
+// (ddns.Updater.ChangeDomain), so nothing is released here.
 func (a *addressRequests) applyDomain(ctx context.Context, l loadedAddressRequest) (bool, error) {
 	d := l.req.name
 	if a.dom.Current() != d {
@@ -242,26 +240,6 @@ func (a *addressRequests) applyDomain(ctx context.Context, l loadedAddressReques
 		if err != nil {
 			return a.wait(l, AddressPending{Address: d, Reason: sentence(d+" could not be set up yet: ", err)}, err)
 		}
-	}
-	held := a.up.Store().Snapshot()
-	if held.Name == "" || held.Token == "" || held.Pending {
-		return a.finish(l)
-	}
-	if a.dom.CertStatus()[d].State != "issued" {
-		return a.wait(l, AddressPending{Address: d, Reason: d + " has no certificate yet."}, nil)
-	}
-	err := a.act(l.gen, func() error {
-		if err := a.up.Release(ctx); err != nil {
-			return err
-		}
-		log.Printf("address request: disconnected %s", ddns.FQDN(held.Name))
-		return nil
-	})
-	if errors.Is(err, errAddressSuperseded) {
-		return false, err
-	}
-	if err != nil {
-		return a.wait(l, AddressPending{Address: d, Reason: sentence(ddns.FQDN(held.Name)+" could not be disconnected yet: ", err)}, err)
 	}
 	return a.finish(l)
 }
@@ -289,8 +267,9 @@ func proveDomain(ctx context.Context, dom *domain.Manager, up *ddns.Updater, d s
 
 // applyFreeName moves to the free name through account approval, the path
 // PUT /api/ddns takes: the current own domain keeps serving until the name
-// is approved and published, when the updater adopts it. A different free
-// name is changed in the app, never here.
+// is approved and published, when the updater adopts it. A name that is the
+// server's old address comes back with the token it kept, with no approval.
+// A different free name is changed in the app, never here.
 func (a *addressRequests) applyFreeName(ctx context.Context, l loadedAddressRequest) (bool, error) {
 	name := l.req.name
 	fqdn := ddns.FQDN(name)
@@ -337,25 +316,6 @@ func (a *addressRequests) applyFreeName(ctx context.Context, l loadedAddressRequ
 		return a.wait(l, AddressPending{Address: fqdn, Reason: reason}, chooseErr)
 	}
 	if a.dom.Current() == fqdn {
-		return a.finish(l)
-	}
-	// A name this server already holds and publishes, beside an own domain,
-	// is adopted as it is at boot, under the updater's lock like any domain
-	// change.
-	if held := a.up.Store().Snapshot(); held.Name == name && !held.Pending && held.LastUpdate != 0 && held.LastError == "" {
-		err := a.act(l.gen, func() error {
-			if err := a.up.ChangeDomain(ctx, func() error { return a.dom.Adopt(fqdn) }); err != nil {
-				return err
-			}
-			log.Printf("address request: switched to %s", fqdn)
-			return nil
-		})
-		if errors.Is(err, errAddressSuperseded) {
-			return false, err
-		}
-		if err != nil {
-			return a.wait(l, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be set up yet: ", err)}, err)
-		}
 		return a.finish(l)
 	}
 	return a.wait(l, AddressPending{Address: fqdn, Reason: fqdn + " is not published yet."}, nil)

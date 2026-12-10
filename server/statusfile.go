@@ -12,6 +12,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 	"hyperdrop/server/internal/fsatomic"
 )
 
@@ -49,7 +50,52 @@ type Status struct {
 	// CertificatePending is the served domain with no certificate in
 	// storage yet, refreshed with the outside port check; "" when it has one.
 	CertificatePending string `json:"certificatePending,omitempty"`
+	// OldAddresses is the address the server last left and still forwards
+	// from; absent when there is none. It is a list for the reader's sake:
+	// the server keeps one.
+	OldAddresses []OldAddress `json:"oldAddresses,omitempty"`
 }
+
+// OldAddress is one old address in the status file: its domain, its state
+// ("forwarding", "waiting" or "failing") and, for the last two, why.
+type OldAddress struct {
+	Address string `json:"address"`
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// oldAddressesOf is the status file's list of what forwards while current
+// is the domain.
+func oldAddressesOf(fwd *forward.Store, current string) []OldAddress {
+	var out []OldAddress
+	for _, e := range fwd.Forwarding(current) {
+		out = append(out, OldAddress{Address: e.Domain, State: e.State, Detail: e.Detail})
+	}
+	return out
+}
+
+// oldAddressStatus keeps the status file's old addresses in step with the
+// forwards file. The forwards store reports a write while a domain commit
+// may hold the manager's lock, so sync reads the current domain on a
+// goroutine of its own; runs are serialized and each reads the state as it
+// is when it runs, so the last one to finish wrote the newest.
+type oldAddressStatus struct {
+	st  *statusWriter
+	fwd *forward.Store
+	dom *domain.Manager
+	mu  sync.Mutex
+}
+
+// write records the old addresses as they are now.
+func (o *oldAddressStatus) write() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	old := oldAddressesOf(o.fwd, o.dom.Current())
+	o.st.Update(func(s *Status) { s.OldAddresses = old })
+}
+
+// sync is write, without waiting for it.
+func (o *oldAddressStatus) sync() { go o.write() }
 
 // statusWriter keeps the status file current. It writes only when the
 // marshalled JSON differs from what it wrote last, so an idle server never

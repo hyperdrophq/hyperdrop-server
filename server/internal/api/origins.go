@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"hyperdrop/server/internal/forward"
 )
 
 // A file somebody uploaded is untrusted content. `/view` serves it INLINE
@@ -186,21 +188,93 @@ func hostOnly(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
+// ForwardedHost reports whether host is the server's old address (app) or
+// the old address's file origin, while current is the domain. A host that is
+// one of the two current origins is never an old address, whatever is
+// listed. The entry's state is not asked: a request that reaches this server
+// under a listed name is forwarded even while the name waits.
+func ForwardedHost(fwd *forward.Store, current, host string) (app, ok bool) {
+	if fwd == nil || current == "" {
+		return false, false
+	}
+	host = strings.TrimSuffix(hostOnly(host), ".")
+	if host == "" || host == current || host == ShareHost(current) {
+		return false, false
+	}
+	if fwd.Forwards(host, current) {
+		return true, true
+	}
+	if old, found := strings.CutPrefix(host, fileLabel); found && fwd.Forwards(old, current) {
+		return false, true
+	}
+	return false, false
+}
+
+// forwardedHost is ForwardedHost for this server's old address.
+func (h *handler) forwardedHost(host string) (app, ok bool) {
+	if h.ddns == nil {
+		return false, false
+	}
+	return ForwardedHost(h.ddns.Forwards, h.dom.Current(), host)
+}
+
+// oldFileOriginDownload reports whether r is the one request the old
+// address's file origin serves in place: /download/ carrying the bearer
+// token of an account of this server (bearerUser, the check the download
+// route itself authenticates a client's fetch with). Any other bearer is no
+// credential, and the request is redirected like a visitor's.
+func (h *handler) oldFileOriginDownload(r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/download/") {
+		return false
+	}
+	if app, ok := h.forwardedHost(r.Host); !ok || app {
+		return false
+	}
+	_, signedIn := h.bearerUser(r)
+	return signedIn
+}
+
 // originRouter enforces the split in front of the mux. Origins are resolved
 // per request, not captured: the domain can be set, changed or removed at
 // runtime through PUT /api/domain, and a router holding a stale pair would
 // keep serving payloads on the app origin after the change.
 //
-// The 308 below is load-bearing, not a recovery path: the client composes
-// every copied link on the APP origin so the pasted URL shows the bare
-// domain, and this redirect is the first hop of every view/download/zip
-// link anyone holds. Its Location never carries a fragment (RequestURI
-// cannot), so a fragment a link was shared with survives the hop.
-func originRouter(origins func() Origins, next http.Handler) http.Handler {
+// Between the two current origins the redirect is a 308, and it is
+// load-bearing, not a recovery path: the client composes every copied link
+// on the APP origin so the pasted URL shows the bare domain, and this
+// redirect is the first hop of every view/download/zip link anyone holds.
+// Its Location never carries a fragment (RequestURI cannot), so a fragment a
+// link was shared with survives the hop.
+//
+// From any other host (the old address, a bare IP, a name the server does
+// not hold) the redirect is a 307 with Cache-Control: no-store. A browser
+// keeps a permanent redirect without limit, and a name that redirects here
+// today can be the current domain tomorrow: a remembered "old to new" would
+// then meet the server's "new to old" and loop. The target is always one of
+// the two current origins, never anything the request names. The redirect
+// is decided in front of the mux, so no share is looked up and no cookie is
+// minted on such a host: an inbox, a share with its links off and a missing
+// share answer alike there.
+//
+// One request is passed to the mux off its origin: the one servedInPlace
+// answers true for, which on a server is /download/ on the old address's
+// file origin with an account's bearer token (oldFileOriginDownload). A
+// client whose registry entry still names the old address fetches its own
+// downloads from files.<old> with its token and refuses a redirect to
+// another origin, so a 307 would break them until the entry follows the
+// move. A navigation carries no Authorization header, so no uploaded byte
+// renders on the old host through this path.
+func originRouter(origins func() Origins, servedInPlace func(*http.Request) bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o := origins()
 		want, misrouted := o.Misrouted(r.URL.Path, r.Host)
 		if !misrouted {
+			next.ServeHTTP(w, r)
+			return
+		}
+		host := hostOnly(r.Host)
+		within := host == o.App || host == o.File
+		if !within && servedInPlace != nil && servedInPlace(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -210,6 +284,11 @@ func originRouter(origins func() Origins, next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		http.Redirect(w, r, "https://"+want+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		if within {
+			http.Redirect(w, r, "https://"+want+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "https://"+want+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 	})
 }

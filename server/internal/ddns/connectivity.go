@@ -411,6 +411,13 @@ type recipeFailure struct {
 // previous_ipv4 = previous, logging each accepted one. It answers the first
 // refusal, or an error writing the activity log.
 func (u *Updater) runRecipe(ctx context.Context, c *HTTPConfig, ip, previous string, failures int, now int64) (*recipeFailure, error) {
+	return u.runRecipeSteps(ctx, c, ip, previous, failures, now, true)
+}
+
+// runRecipeSteps sends c's requests in order with ip as the address. With
+// events it records each accepted step in the slot's activity, which
+// describes the current address; an old address's recipe records none.
+func (u *Updater) runRecipeSteps(ctx context.Context, c *HTTPConfig, ip, previous string, failures int, now int64, events bool) (*recipeFailure, error) {
 	hc := recipeClient(c.AllowPrivate && u.PrivateRecipes)
 	if u.RecipeHTTP != nil {
 		hc = u.RecipeHTTP
@@ -436,6 +443,9 @@ func (u *Updater) runRecipe(ctx context.Context, c *HTTPConfig, ip, previous str
 				}
 			}
 			return f, nil
+		}
+		if !events {
+			continue
 		}
 		if err := u.store.change(func(s *State) {
 			addEvent(&s.Connectivity, now, "request-succeeded", stepAccepted(step.Name, i))

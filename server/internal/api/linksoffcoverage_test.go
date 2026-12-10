@@ -415,3 +415,52 @@ func TestAGrantCookieOpensALinksOffShareOnlyForAViewer(t *testing.T) {
 		t.Fatal("no routes were exercised: the table has drifted from the mux")
 	}
 }
+
+// On the server's old address a share whose links are off answers every
+// pinned public route exactly as it does with its links on: the redirect is
+// decided before the share is looked up. The links-off page is the current
+// origin's to show.
+func TestALinksOffShareAnswersAlikeOnTheOldAddress(t *testing.T) {
+	r := newOldAddressRig(t, testBackendAt(t, t.TempDir()))
+	id, slug := publicProbeShare(t, r.h, false)
+	key := mintFileKey(t, r.h, testToken, id, slug)
+	r.move(t, oldApp, guardApp)
+
+	type answer struct {
+		code     int
+		location string
+		body     string
+	}
+	walk := func() map[string]answer {
+		out := map[string]answer{}
+		for k := range routeExposure {
+			method, pattern, _ := strings.Cut(k, " ")
+			path := inboxPath(pattern, id, slug, key)
+			if method != "GET" || !(isPagePath(path) || isPayloadPath(path) || isAccessPath(path)) {
+				continue
+			}
+			for _, host := range []string{oldApp, oldFile} {
+				rec := req(t, r.h, method, host, path)
+				if len(rec.Header().Values("Set-Cookie")) != 0 {
+					t.Errorf("%s %s%s sets a cookie on the old host", method, host, path)
+				}
+				out[host+" "+path] = answer{rec.Code, rec.Header().Get("Location"), rec.Body.String()}
+			}
+		}
+		return out
+	}
+	on := walk()
+	setLinksOff(t, r.h, id, true)
+	off := walk()
+	if len(on) == 0 {
+		t.Fatal("no routes were exercised: the table has drifted from the mux")
+	}
+	for what, a := range on {
+		if a.code != http.StatusTemporaryRedirect {
+			t.Errorf("%s = %d with links on, want the old address's redirect", what, a.code)
+		}
+		if off[what] != a {
+			t.Errorf("%s answers %+v with links off and %+v with links on", what, off[what], a)
+		}
+	}
+}

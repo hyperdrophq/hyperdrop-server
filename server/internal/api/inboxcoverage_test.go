@@ -492,3 +492,52 @@ func TestAGrantCookieNeverOpensAnInbox(t *testing.T) {
 		t.Fatalf("a protected inbox's page with the owner's grant cookie = %d %.300s, want the password form", rec.Code, rec.Body)
 	}
 }
+
+// On the server's old address the redirect is decided before any share is
+// looked up, so an inbox, an ordinary share and an id that never existed
+// answer every pinned public route alike there: the same temporary redirect,
+// differing only in the id the request itself named. An old host therefore
+// tells nobody whether an id is an inbox, or exists.
+func TestAnInboxAndAnOrdinaryShareAnswerAlikeOnTheOldAddress(t *testing.T) {
+	r := newOldAddressRig(t, testBackendAt(t, t.TempDir()))
+	// Built before the origins split, as publicProbeShare's own requests
+	// name no host.
+	ordinary, ordinarySlug := publicProbeShare(t, r.h, false)
+	ordinaryKey := mintFileKey(t, r.h, testToken, ordinary, ordinarySlug)
+	inbox, inboxSlug := publicProbeShare(t, r.h, true)
+	r.move(t, oldApp, guardApp)
+	const stranger = "Qx7mK2pR9v"
+
+	tested := 0
+	for key := range routeExposure {
+		method, pattern, _ := strings.Cut(key, " ")
+		sample := inboxPath(pattern, stranger, ordinarySlug, ordinaryKey)
+		if method != "GET" || !(isPagePath(sample) || isPayloadPath(sample) || isAccessPath(sample)) {
+			continue
+		}
+		for _, host := range []string{oldApp, oldFile} {
+			want := req(t, r.h, method, host, sample)
+			if want.Code != http.StatusTemporaryRedirect {
+				t.Errorf("%s %s%s = %d, want the old address's redirect", method, host, sample, want.Code)
+				continue
+			}
+			for kind, p := range map[string][2]string{"an ordinary share": {ordinary, ordinarySlug}, "an inbox": {inbox, inboxSlug}} {
+				path := inboxPath(pattern, p[0], p[1], ordinaryKey)
+				rec := req(t, r.h, method, host, path)
+				wantLocation := strings.Replace(strings.Replace(want.Header().Get("Location"), stranger, p[0], 1), ordinarySlug, p[1], 1)
+				if rec.Code != want.Code || rec.Header().Get("Location") != wantLocation ||
+					rec.Body.String() != strings.Replace(strings.Replace(want.Body.String(), stranger, p[0], -1), ordinarySlug, p[1], -1) {
+					t.Errorf("%s %s%s for %s answers %d %q, and %d %q for an id that never existed",
+						method, host, path, kind, rec.Code, rec.Header().Get("Location"), want.Code, want.Header().Get("Location"))
+				}
+				if got := rec.Header().Values("Set-Cookie"); len(got) != 0 {
+					t.Errorf("%s %s%s sets a cookie on the old host: %v", method, host, path, got)
+				}
+			}
+			tested++
+		}
+	}
+	if tested == 0 {
+		t.Fatal("no routes were exercised: the table has drifted from the mux")
+	}
+}

@@ -438,6 +438,54 @@ func TestTheDomainSaveLeavesNoTruncatedFile(t *testing.T) {
 	}
 }
 
+func TestLeavingIsAskedBetweenManageAndTheDomainFile(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	var order []string
+	onDisk := func() string {
+		b, _ := os.ReadFile(m.Path)
+		return strings.TrimSpace(string(b))
+	}
+	m.Manage = func(d string) error { order = append(order, "manage "+d); return nil }
+	m.Leaving = func(from, to string) error {
+		order = append(order, "leaving "+from+" "+to+" file="+onDisk())
+		return nil
+	}
+	m.Changed = func(d string) { order = append(order, "changed "+d+" file="+onDisk()) }
+	m.Moved = func(from, to string) { order = append(order, "moved "+from+" "+to) }
+	for _, d := range []string{"a.example.com", "b.example.com", "b.example.com"} {
+		if err := m.Set(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"manage a.example.com", "changed a.example.com file=a.example.com", "moved  a.example.com",
+		"manage b.example.com", "leaving a.example.com b.example.com file=a.example.com",
+		"changed b.example.com file=b.example.com", "moved a.example.com b.example.com",
+		"manage b.example.com", "changed b.example.com file=b.example.com",
+	}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("order =\n%s\nwant\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestAFailedLeavingLeavesTheDomainUnchanged(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	if err := m.Set(context.Background(), "a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	var r moveRecorder
+	m.Moved = r.moved
+	m.Leaving = func(string, string) error { return errors.New("disk full") }
+	err := m.Set(context.Background(), "b.example.com")
+	if err == nil || !strings.Contains(err.Error(), "a.example.com as an old address") {
+		t.Fatalf("Set = %v", err)
+	}
+	data, _ := os.ReadFile(m.Path)
+	if m.Current() != "a.example.com" || string(data) != "a.example.com\n" || len(r.moves) != 0 {
+		t.Fatalf("current %q, file %q, moves %v", m.Current(), data, r.moves)
+	}
+}
+
 // Certificate management reports a certificate it finds in storage before
 // Manage returns, which is while the commit holds the manager's lock.
 func TestACertificateEventDuringManageDoesNotBlockTheCommit(t *testing.T) {

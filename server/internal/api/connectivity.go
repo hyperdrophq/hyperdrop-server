@@ -11,7 +11,7 @@ import (
 
 func (h *handler) getConnectivity(w http.ResponseWriter, r *http.Request) {
 	s := h.ddns.Store().Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"serverID": h.fs.ServerID(), "status": h.ddns.Connectivity(), "hasCustomConfig": s.Custom != nil, "certStatus": h.dom.CertStatus()})
+	writeJSON(w, http.StatusOK, map[string]any{"serverID": h.fs.ServerID(), "status": h.ddns.Connectivity(), "hasCustomConfig": s.Custom != nil, "certStatus": h.currentCertStatus()})
 }
 
 func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {

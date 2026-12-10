@@ -29,6 +29,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/forward"
 	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
@@ -730,27 +731,43 @@ func TestTheHTTPSListenerAgreesHybridPostQuantumKeyExchange(t *testing.T) {
 
 // Port 80 sends a request to the domain the server holds when it arrives: a domain set at
 // runtime replaces the boot domain as the target, its own two names keep
-// their host in any spelling, and nothing else is ever a target.
+// their host in any spelling with a permanent redirect, the old address goes
+// to the current origin of the same kind, and nothing else is ever a target.
+// Every redirect from a host that is not current is temporary and not
+// stored.
 func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
-	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	dir := t.TempDir()
+	dom, err := domain.Load(filepath.Join(dir, "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := redirectToHTTPS(dom, "boot.example.com")
-	redirect := func(host string) string {
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := redirectToHTTPS(dom, fwd, "boot.example.com")
+	redirect := func(host string, permanent bool) string {
+		t.Helper()
 		r := httptest.NewRequest("GET", "/share/abc?x=1", nil)
 		r.Host = host
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if w.Code != http.StatusPermanentRedirect {
-			t.Fatalf("Host %q: status %d", host, w.Code)
+		wantCode, wantCache := http.StatusTemporaryRedirect, "no-store"
+		if permanent {
+			wantCode, wantCache = http.StatusPermanentRedirect, ""
+		}
+		if w.Code != wantCode || w.Header().Get("Cache-Control") != wantCache {
+			t.Fatalf("Host %q: status %d, Cache-Control %q; want %d, %q", host, w.Code, w.Header().Get("Cache-Control"), wantCode, wantCache)
 		}
 		return w.Header().Get("Location")
 	}
-	if got := redirect("203.0.113.7"); got != "https://boot.example.com/share/abc?x=1" {
+	if got := redirect("203.0.113.7", false); got != "https://boot.example.com/share/abc?x=1" {
 		t.Fatalf("no current domain: %q, want the boot domain", got)
 	}
 	if err := dom.Adopt("new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fwd.Put(forward.Entry{Domain: "old.example.com", Kind: forward.KindOwn}); err != nil {
 		t.Fatal(err)
 	}
 	for host, want := range map[string]string{
@@ -758,13 +775,23 @@ func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
 		"203.0.113.7:80":           "https://new.example.com/share/abc?x=1",
 		"boot.example.com":         "https://new.example.com/share/abc?x=1",
 		"evil.example":             "https://new.example.com/share/abc?x=1",
+		"files.boot.example.com":   "https://new.example.com/share/abc?x=1",
+		"old.example.com":          "https://new.example.com/share/abc?x=1",
+		"OLD.example.com.:80":      "https://new.example.com/share/abc?x=1",
+		"files.old.example.com":    "https://files.new.example.com/share/abc?x=1",
+		"Files.Old.Example.com:80": "https://files.new.example.com/share/abc?x=1",
+	} {
+		if got := redirect(host, false); got != want {
+			t.Errorf("Host %q: %q, want %q", host, got, want)
+		}
+	}
+	for host, want := range map[string]string{
 		"new.example.com":          "https://new.example.com/share/abc?x=1",
 		"New.Example.COM.":         "https://new.example.com/share/abc?x=1",
 		"files.new.example.com":    "https://files.new.example.com/share/abc?x=1",
 		"FILES.new.example.com:80": "https://files.new.example.com/share/abc?x=1",
-		"files.boot.example.com":   "https://new.example.com/share/abc?x=1",
 	} {
-		if got := redirect(host); got != want {
+		if got := redirect(host, true); got != want {
 			t.Errorf("Host %q: %q, want %q", host, got, want)
 		}
 	}

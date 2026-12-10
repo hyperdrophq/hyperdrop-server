@@ -1744,10 +1744,48 @@ reports `"web":true` while `/app` serves the web client.
 | Call | Behaviour |
 |---|---|
 | `GET /api/domain` | Admin. `{"domain","ip"}`: the domain served (`""` for none) and the server's public IPv4 (`""` behind NAT or without a domain), the address a domain's `A` records must point at. Adds `certStatus` once certificate events were recorded: per name, `{"state":"pending"|"issued"|"failed","lastError","lastAttempt"}`, the CA's own error included. Behind NAT, adds `nat` (`direct`: the router holds the public address; `layered`: a second NAT above it; `cgnat`: carrier-grade NAT, where forwarding cannot work; `unknown`) and, once probed, `ports:{"https","http"}`, each `ok` (this server answered from outside), `taken` (something else answered), `closed` or `unknown`. |
-| `PUT /api/domain` `{"domain","adopt","currentPassword","totp"}` | Admin. Moves the server onto a domain of the owner's: lowercase LDH labels, at least two (`400` otherwise). Without `adopt`, the server first resolves the name itself and refuses with `409` (no code) until its `A` records point at the server's public IP, which also spares the CA's failed-order limit, and with `409` when the server has no public IP. `adopt:true` skips that check (behind NAT the record points at the router, not at the server) and needs the step-up, since nothing then shows the name is the server's. Without `adopt`, the `currentPassword` and `totp` are required, and checked after the name is known to be valid and to point here. A `*.hyperdrop.link` name is refused (`400`): free names are connected through `PUT /api/ddns`. On success the domain is stored and certificate issuance starts in the background → `200`, the `GET` document. There is no route that removes the domain: a server always has one. |
+| `PUT /api/domain` `{"domain","adopt","currentPassword","totp"}` | Admin. Moves the server onto a domain of the owner's: lowercase LDH labels, at least two (`400` otherwise). Without `adopt`, the server first resolves the name itself and refuses with `409` (no code) until its `A` records point at the server's public IP, which also spares the CA's failed-order limit, and with `409` when the server has no public IP. `adopt:true` skips that check (behind NAT the record points at the router, not at the server) and needs the step-up, since nothing then shows the name is the server's. Without `adopt`, the `currentPassword` and `totp` are required, and checked after the name is known to be valid and to point here. A `*.hyperdrop.link` name is refused (`400`): free names are connected through `PUT /api/ddns`. On success the domain is stored and certificate issuance starts in the background → `200`, the `GET` document. There is no route that removes the domain: a server always has one. The address the server leaves keeps forwarding to the new one ([§ Old addresses](#old-addresses)). |
+| `DELETE /api/domain/forwards/{domain}` | Admin. *Since 1.10.* Stops forwarding from the server's old address → `200`, the `GET /api/domain` document as it is afterwards. An old domain of the owner's is unlisted and its certificate is no longer renewed; an old free name is first disconnected at the names service, which withdraws its DNS records and leaves the name in its owner's account. No step-up: it moves nothing the server serves. A domain the server does not forward from → `404 not-forwarding`; a free name the names service could not be reached to disconnect → `502 names-unreachable`, and it still forwards; the server's own storage failing answers the uncoded `500` every such failure does. |
 
 Both `<domain>` and `files.<domain>` need an `A` record; the server orders one certificate covering
 both.
+
+### Old addresses
+
+*Since 1.10.* After a domain change the address the server left keeps answering and forwards to
+the new one, so links already sent keep opening and a device that was offline during the change
+still follows. **One old address forwards at a time, the one the server last left**: leaving a
+second address ends the first one's forwarding, and moving back swaps the two.
+
+`GET /api/domain` adds `forwards` while there is one (absent otherwise): a list of one
+`{"domain","kind","since","state","detail","certificate"}`. `kind` is `own` or `free`; `since` is
+the Unix second the server left the address; `state` is `forwarding`, `waiting` or `failing`,
+with `detail` saying why for the last two; `certificate` is the old domain's
+`{"state","lastError","lastAttempt"}` when one was recorded. `certStatus` holds the current
+names only.
+
+- **An old free name** stays connected to this server, with the same machine token, until its
+  owner connects it to another server or releases it in their HyperDrop account. Choosing it
+  again (`PUT /api/ddns`) brings it back without a new approval.
+- **An old domain of the owner's** forwards for as long as both of its `A` records point at the
+  server. The server checks daily; when they do not, the entry is `waiting`, its certificate is
+  no longer renewed, and it resumes by itself when the records return. A custom DDNS recipe
+  that kept the domain's records current keeps running for it: it publishes the address the
+  current domain points at whenever that moves, and every twelve hours. Stopping the forward,
+  or a newer move, ends it; moving back to the old domain makes it the server's recipe
+  again.
+- **On an old host**, a `GET` for a page or a file link is answered `307` with `Cache-Control:
+  no-store` to the same path on the current domain (or its `files.` origin), and sets no
+  cookie; any other method there is `404`. The API answers in place, so `GET /api/health` on
+  the old host reports the new `domain`, which is how a client still on it follows. A
+  `/download/` request carrying an account's valid bearer token is served on the old `files.` host, for a client
+  that has not followed yet. The redirect from any host that is not the current domain is
+  temporary on purpose: a browser keeps a `308` forever, and an address can become current
+  again.
+- **Giving up a domain of your own gives up its links.** Whoever registers it next receives
+  the requests of people still holding links under it, and can read the share ids and file-link
+  keys in their paths. Stop forwarding, and replace the links that matter, before letting a
+  domain lapse.
 
 ### Free names and custom DDNS
 
@@ -1807,7 +1845,7 @@ deleting the account all remove it.
 | `shareAdded` | A share was shared with the account by a grant made with Notify on (the account's first way to view it), or the account was made its owner, and the account still views (or owns) it when the push goes; within a day of it. Each one once. | That account |
 | `domain` | The server's free name broke (unauthorized, silent or failing) or recovered. | Every administrator |
 | `serverUpdate` | A server update reminder came due (a new release, or a failed install). Each reminder once. | Every administrator |
-| `domainChanged` | The server's address changed (a committed change of its domain). Each change once. | Every administrator |
+| `domainChanged` | The server's address changed (a committed change of its domain). Each change once. An administrator is told in the words of an alarm, every other account where the server is now; the message carries the two addresses (`from`, `to`). | Every account (before 1.10, every administrator) |
 | `loginChecksFailing` | A company login's directory has not answered the membership recheck for a day. Each outage once. | Every administrator |
 | `loginNeedsAddress` | A company login owes its provider the server's new redirect address. Each address once. | Every administrator |
 | `deviceSignedIn` | A device approved a new sign-in: a computer or browser a phone signed in, a phone added through a device link, or an app signed in through a company login by a typed code ([§ Signing an app in with a company login](#signing-an-app-in-with-a-company-login); approved by `a browser with a typed code`), at the moment it collects its token. Each one once. | Every registered device of the account except the new one |
@@ -1852,7 +1890,12 @@ with the share's name and says `Anna shared “Q3 report” with you` or `Anna m
 “Q3 report”` (the display name of who acted, else the username), or, to someone who does not
 see that person, `“Q3 report” was shared with you` or `You are now the owner of “Q3 report”`. A `deviceSignedIn` message also carries the
 computer's `tokenId` (the token its Sign Out action revokes), `label`, `platform`, `approvedBy`,
-`username` and `at` (RFC 3339); no other kind carries those keys. Its title is "A device
+`username` and `at` (RFC 3339); no other kind carries those keys. A `domainChanged` message
+(*since 1.10*) also carries `from`, the address the server left (absent when it had none), and
+`to`, the one it serves now; no other kind carries them. They are a hint, since the seal
+authenticates no sender: a phone moves to `to` only after the server's own word, the old
+address when it still answers, else `to` answering `GET /api/health` with the `serverID` the
+phone recorded. Its title is "A device
 signed in" and its body `"<label>" (<system>) signed in to <username>, approved by <approving
 device>. If this wasn't you, sign it out.` The plaintext is at most 2,800 bytes (the body is cut
 first, then the title). It is
@@ -2220,6 +2263,7 @@ same store condition answers with the same status and code on every route that m
 | `manifest-too-big` | 413 | A creation manifest over 10,000 files (100,000 for a live share). |
 | `match-first` | 409 | A company login's auto-create turned on while accounts of the Everyone group are not matched to their people yet: match them, or skip the step with `"matchDone":true`. |
 | `name-permanent` | 409 | `PUT /api/ddns`: another free name is connected; disconnect it first or send `replace`. |
+| `names-unreachable` | 502 | `DELETE /api/domain/forwards/{domain}`: the old free name could not be disconnected at the names service, so it still forwards. Try again. |
 | `no-access` | 403 | A person a company login vouched for has no way in: not picked with auto-create off (`reason` `not-picked`), the account suspended or expired (`suspended`), its sign-in off (`signed-off`), or no longer bound to them (no reason). Saying yes to an [app's sign-in](#signing-an-app-in-with-a-company-login): no longer a member of the company (`not-a-member`), or an administrator approving a typed code (`admin-needs-password`). A `reason` this list does not name is shown by its message. |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
 | `no-user-groups` | 409 | `PATCH /api/groups/{id}` following a user group where the company login has none to offer: `"unavailable":"plan"` (the plan has no user groups) or `"scope"` (the app was installed without `usergroups:read`; install it again). |
@@ -2231,6 +2275,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
 | `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox; for `POST /api/shares/{id}/owner` on a share that shows a server folder the new owner may not use or, for a caller who is no administrator, one taken away from them; and for a change of the members of a group that follows a company login's user group (`PUT` or `DELETE /api/groups/{id}/members/{name}`, or `groups` on `POST /api/users` and `PATCH /api/users/{name}`), or such a group named as a default group; the hand edit's message names the login: "This group follows a user group in <label>; change its members there.". Each 409 names its reason in its message. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
+| `not-forwarding` | 404 | `DELETE /api/domain/forwards/{domain}`: the server does not forward from that domain. |
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. An unknown company login, or an unlink of an account not bound at the login. A grant a change or removal names that does not exist or whose person or group the caller does not see, one answer for both ([§ Sharing with people](#sharing-with-people)). |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
 | `not-text-share` | 409 | `GET /api/shares/{id}/text` on a share that is not a text share. |

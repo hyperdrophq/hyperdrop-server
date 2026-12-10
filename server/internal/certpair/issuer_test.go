@@ -102,6 +102,46 @@ func TestTheAppDomainCSRIsWidenedToCarryBothNames(t *testing.T) {
 	}
 }
 
+// CertMagic keeps retrying a failed order for up to 30 days, and nothing
+// stops a retry that is already waiting, so an order for a domain that is no
+// longer managed has to end at the issuer, with the error CertMagic gives up
+// on.
+func TestAnOrderForADomainThatLeftManagementIsRefusedWithoutARetry(t *testing.T) {
+	rec, key := newTestPair(t)
+	domains, ips := &recordingIssuer{}, &recordingIssuer{}
+	managed := NewSubjects(filesOrigin)
+	iss := NewPairIssuer(domains, ips, rec, filesOrigin).OnlyManaged(managed.Managed)
+
+	managed.Add("old.hyperdrop.link", "203.0.113.7")
+	csr := signedCSR(t, key, []string{"old.hyperdrop.link"}, nil)
+	if _, err := iss.Issue(context.Background(), csr); err != nil {
+		t.Fatalf("a managed domain's order: %v", err)
+	}
+
+	managed.Remove("old.hyperdrop.link")
+	domains.got = nil
+	_, err := iss.Issue(context.Background(), csr)
+	var noRetry certmagic.ErrNoRetry
+	if !errors.As(err, &noRetry) {
+		t.Fatalf("an order for a domain out of management answered %v, want an error CertMagic does not retry", err)
+	}
+	if domains.got != nil {
+		t.Fatal("the order for a domain out of management reached the certificate authority")
+	}
+
+	// The IP certificate is no managed domain and is still ordered.
+	ipCSR := signedCSR(t, key, nil, []net.IP{net.ParseIP("203.0.113.7")})
+	if _, err := iss.Issue(context.Background(), ipCSR); err != nil || ips.got == nil {
+		t.Fatalf("the IP certificate's order: %v (reached the IP issuer: %v)", err, ips.got != nil)
+	}
+
+	// A domain that comes back is ordered again.
+	managed.Add("old.hyperdrop.link")
+	if _, err := iss.Issue(context.Background(), csr); err != nil || domains.got == nil {
+		t.Fatalf("a domain managed again: %v", err)
+	}
+}
+
 // The property this design exists for: one PairIssuer instance, constructed
 // once, widens every app domain it is handed a CSR for, not just the one it
 // saw first.

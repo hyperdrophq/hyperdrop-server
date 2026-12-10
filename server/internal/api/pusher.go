@@ -91,6 +91,9 @@ type pusher struct {
 	unseenOf   func(owner string) (int, error)
 	adminNames func() ([]string, error)
 	tokenLive  func(owner, tokenID string, now time.Time) (kind string, live bool, err error)
+	// pause waits d between two paced sends (pushdomainchange.go) and
+	// answers false when ctx ended first; tests replace it.
+	pause func(ctx context.Context, d time.Duration) bool
 	// dropNotice settles an owed share notice (pushshareadded.go).
 	dropNotice func(shareID, username, kind string) error
 	// secret keys the shareAdded collapse id: the volume secret's subkey for
@@ -141,7 +144,7 @@ type pusher struct {
 
 func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string, secret []byte) *pusher {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &pusher{db: db, relay: relay, relayURL: relayURL, secret: secret, dropNotice: db.DropNotice, now: time.Now,
+	return &pusher{db: db, relay: relay, relayURL: relayURL, secret: secret, dropNotice: db.DropNotice, now: time.Now, pause: pauseFor,
 		incoming: func(string) []inboxannounce.Claim { return nil },
 		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames, tokenLive: db.TokenLive,
 		revoked: db.RevokedSources, sendsCtx: ctx, sendsCancel: cancel}
@@ -435,15 +438,23 @@ func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m
 // relay answered about every device sent to. A device whose message cannot
 // be sealed counts as answered, since no later send could seal it either.
 func (p *pusher) deliverTo(ctx context.Context, username string, skip []string, kind, collapse string, m pushseal.Message) (answered []string, finished bool) {
+	answered, finished, _ = p.deliverEach(ctx, username, skip, kind, collapse, m, nil)
+	return answered, finished
+}
+
+// deliverEach is deliverTo that also answers how many messages it handed
+// the relay and, when before is set, asks it ahead of each one: a false
+// answer stops the delivery there, unfinished.
+func (p *pusher) deliverEach(ctx context.Context, username string, skip []string, kind, collapse string, m pushseal.Message, before func(context.Context) bool) (answered []string, finished bool, sends int) {
 	targets, err := p.db.PushTargets(username)
 	if err != nil {
 		log.Printf("push: devices of %s: %v", username, err)
-		return nil, false
+		return nil, false, 0
 	}
 	finished = true
 	for _, t := range targets {
 		if ctx.Err() != nil {
-			return answered, false // stopping: the rest of this notification is dropped quietly
+			return answered, false, sends // stopping: the rest of this notification is dropped quietly
 		}
 		if t.Relay != p.relayURL || t.Mutes(kind) || slices.Contains(skip, t.TokenID) {
 			continue
@@ -456,9 +467,13 @@ func (p *pusher) deliverTo(ctx context.Context, username string, skip []string, 
 			answered = append(answered, t.TokenID)
 			continue
 		}
+		if before != nil && !before(ctx) {
+			return answered, false, sends
+		}
+		sends++
 		err = p.relay.Send(ctx, pushrelay.Message{Handle: t.Handle, Ciphertext: ct, CollapseID: collapse})
 		if ctx.Err() != nil {
-			return answered, false
+			return answered, false, sends
 		}
 		if errors.Is(err, pushrelay.ErrGone) {
 			if err := p.db.DropPushHandle(t.Handle); err != nil {
@@ -473,7 +488,7 @@ func (p *pusher) deliverTo(ctx context.Context, username string, skip []string, 
 			finished = false
 		}
 	}
-	return answered, finished
+	return answered, finished, sends
 }
 
 // relayAnswered reports whether a send's outcome is the relay's answer
