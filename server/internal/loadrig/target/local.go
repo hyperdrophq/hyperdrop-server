@@ -258,6 +258,16 @@ func (t *local) Memory() (current, peak int64, ok bool) {
 	return t.last, t.peak, true
 }
 
+func (t *local) CPU() (time.Duration, bool) {
+	t.mu.Lock()
+	cmd := t.cmd
+	t.mu.Unlock()
+	if cmd == nil || cmd.Process == nil || !t.Alive() {
+		return 0, false
+	}
+	return cpuOf(cmd.Process.Pid)
+}
+
 func (t *local) Log() ([]string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

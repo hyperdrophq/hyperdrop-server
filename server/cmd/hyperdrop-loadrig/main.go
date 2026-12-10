@@ -95,6 +95,7 @@ func generate(args []string, stdout, stderr io.Writer) error {
 	dir := fs.String("dir", "", "directory to generate the volume into")
 	shares := fs.Int("shares", 0, "number of shares (10000, 100000 or 1000000)")
 	oneAccount := fs.Bool("one-account", false, "give every share to the first account")
+	accounts := fs.Int("accounts", 0, "number of accounts (default: one per 200 shares, 20 to 5000)")
 	seed := fs.Int64("seed", 1, "seed of the plan")
 	workers := fs.Int("workers", runtime.NumCPU(), "goroutines laying files on disk")
 	if err := parse(fs, args); err != nil {
@@ -105,6 +106,12 @@ func generate(args []string, stdout, stderr io.Writer) error {
 	}
 	plan := volume.NewPlan(*shares, *seed)
 	plan.OneAccount = *oneAccount
+	if *accounts < 0 {
+		return errors.New("--accounts must be above zero")
+	}
+	if *accounts > 0 {
+		plan.Accounts = *accounts
+	}
 	files, byKind := plan.Totals()
 	estimate := volume.EstimateDisk(plan)
 	fmt.Fprintf(stdout, "Plan: %d shares, %d files, %d accounts\n", plan.Shares, files, plan.Accounts)
@@ -247,6 +254,7 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 	dir := fs.String("dir", "", "the generated volume")
 	serverBin := fs.String("server", "", "server binary to run on the volume (default: build this module's server)")
 	url := fs.String("url", "", "base URL of a server someone else started on the volume")
+	serverPID := fs.Int("server-pid", 0, "with --url: the server's process id on this machine, whose memory and processor time are read")
 	only := fs.String("only", "", "comma-separated scenario names")
 	scale := fs.Float64("scale", 1, "shrinks repetition counts and hold times, never the volume")
 	out := fs.String("out", "", "directory for the saved result (default: <volume>/loadrig-results)")
@@ -261,6 +269,9 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 	}
 	if *url != "" && *serverBin != "" {
 		return errors.New("--url and --server are exclusive")
+	}
+	if *serverPID != 0 && *url == "" {
+		return errors.New("--server-pid needs --url")
 	}
 	chosen, err := choose(*only)
 	if err != nil {
@@ -283,6 +294,9 @@ func runScenarios(args []string, stdout, stderr io.Writer) error {
 	var tgt target.Target
 	if *url != "" {
 		tgt = target.Remote(*url)
+		if *serverPID > 0 {
+			tgt = target.RemoteWithPID(*url, *serverPID)
+		}
 	} else {
 		binary := *serverBin
 		if binary == "" {

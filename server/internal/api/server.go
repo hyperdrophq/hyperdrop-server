@@ -232,8 +232,8 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		},
 		dl: newDownloads(),
 		watch: watchState{
-			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
-			drain:    make(chan struct{}),
+			owners: newOwnerSlots(watchMaxPerOwner),
+			drain:  make(chan struct{}),
 		},
 		claims:     newInboxClaims(),
 		inboxSlots: newInboxSlots(),

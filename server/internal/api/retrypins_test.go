@@ -100,7 +100,7 @@ func TestInboxUploadRefusalsCarryTheirRetryAfter(t *testing.T) {
 func TestWatchRefusalCarriesItsRetryAfter(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	for i := 0; i < watchMaxPerOwner; i++ {
-		if !hd.watch.watchSem.tryAcquire(metadb.DefaultAdminName) {
+		if !hd.watch.owners.take(metadb.DefaultAdminName) {
 			t.Fatalf("watcher %d refused", i)
 		}
 	}

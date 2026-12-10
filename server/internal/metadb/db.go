@@ -47,8 +47,8 @@ type DB struct {
 	// the volume takes two relpaths of a share for one entry (casefold.go).
 	sameName atomic.Pointer[func(shareID, held, incoming string) bool]
 
-	subMu sync.Mutex
-	subs  map[chan struct{}]struct{}
+	// wake is who a commit wakes (wake.go).
+	wake wakeHub
 
 	// stats is what the open measured, set before the open returns.
 	stats OpenStats
@@ -269,7 +269,7 @@ func openHandles(dataDir string, totpKey *volsecret.Key, recoveryKey []byte, log
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, loginKey: loginKey, subs: map[chan struct{}]struct{}{}, stats: stats, dataDir: dataDir,
+	db := &DB{w: w, r: r, totpKey: totpKey, recoveryKey: recoveryKey, loginKey: loginKey, stats: stats, dataDir: dataDir,
 		scimMaxUsers: SCIMMaxUsers, scimMaxGroups: SCIMMaxGroups}
 	sealed, keyed, err := db.ensureSchema(plan)
 	if err != nil {
@@ -573,30 +573,4 @@ func scanStrings(rows *sql.Rows) ([]string, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// Subscribe returns a channel that receives one value after any commit that
-// changed shares, and a cancel func. Wakes coalesce: a subscriber that has not
-// drained its channel gets one pending wake, and the writer never blocks.
-func (db *DB) Subscribe() (<-chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
-	db.subMu.Lock()
-	db.subs[ch] = struct{}{}
-	db.subMu.Unlock()
-	return ch, func() {
-		db.subMu.Lock()
-		delete(db.subs, ch)
-		db.subMu.Unlock()
-	}
-}
-
-func (db *DB) notify() {
-	db.subMu.Lock()
-	defer db.subMu.Unlock()
-	for ch := range db.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }

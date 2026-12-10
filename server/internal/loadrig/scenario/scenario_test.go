@@ -179,7 +179,7 @@ func TestAllRunsHousekeepingFirstAndOverloadLast(t *testing.T) {
 		}
 		names = append(names, s.Name)
 	}
-	if got := strings.Join(names, ","); got != "housekeeping,startup,startup-killed,reads,visitors,zips,upload,catchup,accounts,overload" {
+	if got := strings.Join(names, ","); got != "housekeeping,startup,startup-killed,reads,visitors,zips,upload,catchup,accounts,watchers,overload" {
 		t.Fatalf("All() = %s", got)
 	}
 }
@@ -1105,5 +1105,38 @@ func TestWaitIntegrityReturnsTheErrorOfAStoppedContext(t *testing.T) {
 	}
 	if v, ok := valueNamed(rec.Scenario("housekeeping", time.Second), valIntegrity); ok {
 		t.Fatalf("recorded %+v", v)
+	}
+}
+
+// TestWatchersHoldAWatcherPerAccountWhileTheTrafficRuns runs on a volume of
+// its own: it uploads into a share it creates.
+func TestWatchersHoldAWatcherPerAccountWhileTheTrafficRuns(t *testing.T) {
+	tg, e := start(t, "watchers")
+	settle(t, tg)
+	sc := run(t, byName(t, "watchers"), e)
+	completed(t, sc)
+	noWrongAnywhere(t, sc)
+	n := len(e.Volume.Accounts) - 1
+	label := watcherLabel(n, modeOneAddress)
+	if v, ok := valueNamed(sc, valWatchersHeld(label)); !ok || int(v.V) != n {
+		t.Fatalf("%s = %+v, want %d", valWatchersHeld(label), v, n)
+	}
+	for _, why := range []string{whyTooMany, whyBusy, whyClosed, whyOther} {
+		if v, ok := valueNamed(sc, valWatchersRefused(label, why)); !ok || v.V != 0 {
+			t.Fatalf("%s = %+v", valWatchersRefused(label, why), v)
+		}
+	}
+	for _, l := range []string{watcherLabel(0, ""), label} {
+		for _, op := range []string{opWatcherUpload(l), opWatcherListing(l), opWatcherPage(l), opWatcherAnswered(l)} {
+			if o := noWrongOp(t, sc, op); o.Count == 0 {
+				t.Fatalf("%s answered nothing", op)
+			}
+		}
+	}
+	if _, ok := valueNamed(sc, valWatcherMemory(label)); !ok {
+		t.Fatalf("no %s", valWatcherMemory(label))
+	}
+	if _, ok := valueNamed(sc, valWatcherCPU(label)); !ok {
+		t.Fatalf("no %s", valWatcherCPU(label))
 	}
 }

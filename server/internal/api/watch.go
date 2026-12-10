@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,12 +31,13 @@ const (
 	// stray CLI), and a device back from sleep holds a new one while its old
 	// connection lingers until the park ends. Past it the server REFUSES
 	// rather than queues: a held connection is the point, so a queued caller
-	// would wait for a disconnect that may never come. Refusing lets the
-	// client fall back to polling instead.
+	// would wait for a disconnect that may never come.
 	watchMaxPerOwner = 16
-	// watchMaxTotal bounds the server. This is the guest-containment model:
-	// an invited account must not be able to exhaust a 1-vCPU box, and a
-	// parked request costs a goroutine and a socket for as long as it holds.
+	// watchMaxTotal is the fewest watches the server holds: the load guard
+	// holds as many as half the connections free memory pays for, never fewer
+	// than this, and this many alone where memory cannot be read
+	// (holdWatch). An invited account holds at most watchMaxPerOwner of them,
+	// so it cannot exhaust a small box.
 	watchMaxTotal = 256
 )
 
@@ -68,12 +71,19 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	// The key is the authenticated account, never request input: it keys a
 	// map, and a caller-controlled key grows it without bound (see fairSem).
 	owner := u.Username
-	if !h.watch.watchSem.tryAcquire(owner) {
+	if !h.watch.owners.take(owner) {
 		writeRetry(w, http.StatusTooManyRequests, "too-many-watchers",
 			"too many open watchers for this account", 5)
 		return
 	}
-	defer h.watch.watchSem.release(owner)
+	defer h.watch.owners.give(owner)
+	release, ok := holdWatch(r, &h.watch.unguarded)
+	if !ok {
+		writeRetry(w, http.StatusTooManyRequests, "too-many-watchers",
+			"too many open watchers on this server", 5)
+		return
+	}
+	defer release()
 
 	q := r.URL.Query()
 	since, progress := q.Get("since"), q.Get("progress")
@@ -168,7 +178,7 @@ func (h *handler) waitForChange(ctx context.Context, since, owner, progress stri
 	}
 	// Subscribe BEFORE the first check: a change landing between a check
 	// and the subscription would otherwise be missed until the timeout.
-	wake, cancel := h.db.Subscribe()
+	wake, cancel := h.db.SubscribeAccount(owner)
 	defer cancel()
 	var moved <-chan struct{}
 	if follow {
@@ -225,12 +235,47 @@ func (h *handler) waitForChange(ctx context.Context, since, owner, progress stri
 // shareschanges.go carry it together rather than as loose fields on a handler
 // that has nothing else to do with them.
 type watchState struct {
-	// watchSem bounds how many connections each account may park at once.
-	watchSem *fairSem
+	// owners bounds how many watches each account holds at once.
+	owners *ownerSlots
+	// unguarded counts the watches held by a server with no load guard in
+	// front of it (holdWatch).
+	unguarded atomic.Int64
 	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
 	// the real 50 s park would take minutes. Zero = the default.
 	watchTimeout time.Duration
 	// drain is closed once at shutdown: a closed channel wins every later
 	// select, so parked watchers release and new ones never park.
 	drain chan struct{}
+}
+
+// ownerSlots counts the watches each account holds, up to max each. An
+// account's entry lives only while it holds one.
+type ownerSlots struct {
+	max  int
+	mu   sync.Mutex
+	held map[string]int
+}
+
+func newOwnerSlots(max int) *ownerSlots {
+	return &ownerSlots{max: max, held: map[string]int{}}
+}
+
+// take takes one of owner's slots, or answers false when owner holds max.
+// owner comes from stored data, never request input: it keys the map.
+func (o *ownerSlots) take(owner string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.held[owner] >= o.max {
+		return false
+	}
+	o.held[owner]++
+	return true
+}
+
+func (o *ownerSlots) give(owner string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.held[owner]--; o.held[owner] <= 0 {
+		delete(o.held, owner)
+	}
 }

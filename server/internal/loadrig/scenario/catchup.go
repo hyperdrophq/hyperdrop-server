@@ -51,9 +51,6 @@ const (
 	watchWriteEvery = 5 * time.Second
 	// watchOver is how many watchers past a cap a step adds.
 	watchOver = 4
-	// watchHeadroom is how many of an address's requests the steps leave to
-	// the writer and the probes beside the held watches.
-	watchHeadroom = 8
 	// watchWriteTries is how many times a write the watchers wait for is
 	// tried while a limit refuses it.
 	watchWriteTries = 5
@@ -74,8 +71,8 @@ var catchupScenario = Scenario{
 		"cursor zero (a volume whose journal is pruned answers reset), walks the whole listing by cursor at the " +
 		"page cap, follows the feed from the cursor the reset gave and starts the watch, answered by a write. Then " +
 		"watchers hold for 60 s while each watched account takes a write every 5 s: 16 of one account (its cap), " +
-		"16 + 4 (the 4 refused too-many-watchers), and across accounts up to 4 past the server-wide cap of 256, " +
-		"or as many as the load guard's 128 requests per address allow. Reported: how long after each write the " +
+		"16 + 4 (the 4 refused too-many-watchers), and across accounts 4 past the 256 the server holds at least " +
+		"(it holds more when its memory pays for them, so at most those 4 are refused). Reported: how long after each write the " +
 		"watchers were answered. The catchup walk's time includes the rig decoding each page; a watch @n op's " +
 		"latency is how long a watch was parked waiting for a change, not what the server spent on it.",
 	Run: catchup,
@@ -195,12 +192,12 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 	rec.Value(valPerAddress, perAddressRequests, "requests")
 	hold := max(e.hold(watchHold), watchWriteEvery)
 	for _, n := range []int{watchMaxPerOwner, watchMaxPerOwner + watchOver} {
-		if err := watchStep(ctx, e, rec, probe, []*watched{largest}, n, watchStepOp(n), watchMaxPerOwner, hold); err != nil {
+		if err := watchStep(ctx, e, rec, probe, []*watched{largest}, n, watchStepOp(n), watchMaxPerOwner, true, hold); err != nil {
 			return err
 		}
 	}
 
-	n := min(watchMaxTotal+watchOver, e.addresses()*(perAddressRequests-watchHeadroom))
+	n := watchMaxTotal + watchOver
 	accts := []*watched{largest}
 	for _, a := range e.Volume.Accounts {
 		if len(accts)*watchMaxPerOwner >= n {
@@ -214,18 +211,14 @@ func catchup(ctx context.Context, e Env, rec *report.Recorder) error {
 			accts = append(accts, w)
 		}
 	}
-	switch {
-	case len(accts)*watchMaxPerOwner < n:
+	if len(accts)*watchMaxPerOwner < n {
 		n = len(accts) * watchMaxPerOwner
 		rec.NotAvailable(valAcrossBound, fmt.Sprintf("the volume has %d accounts with a share a write can pin, %d watchers at %d each",
 			len(accts), n, watchMaxPerOwner))
-	case n <= watchMaxTotal:
-		rec.NotAvailable(valAcrossBound, fmt.Sprintf("the load guard's %d requests per address bound the step at %d watchers from %d address(es), short of the server-wide cap of %d",
-			perAddressRequests, n, e.addresses(), watchMaxTotal))
 	}
 	rec.Value(valAcrossWatchers, float64(n), "watches")
 	rec.Value(valAcrossAccounts, float64(len(accts)), "accounts")
-	return watchStep(ctx, e, rec, probe, accts, n, watchAcrossOp(n), watchMaxTotal, hold)
+	return watchStep(ctx, e, rec, probe, accts, n, watchAcrossOp(n), watchMaxTotal, false, hold)
 }
 
 // feedPage is what the scenarios read of one GET /api/shares/changes answer.
@@ -347,12 +340,13 @@ func watchOnce(ctx context.Context, c *target.Client, op, token, cursor string) 
 //
 // capacity is how many of the step's watchers the caps let the server hold
 // at once, so it refuses n-capacity of them too-many-watchers when every
-// watcher takes a slot. A watcher the load guard refuses, whose request
+// watcher takes a slot; with exact false it is the fewest the server holds,
+// and the server may refuse fewer. A watcher the load guard refuses, whose request
 // fails, or that starts after the first write (when held watchers are
 // briefly between two holds) may take no slot, so the step is wrong only
 // when the server refused more than n-capacity, or fewer than n-capacity
 // less those watchers.
-func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.Client, accts []*watched, n int, op string, capacity int, hold time.Duration) error {
+func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.Client, accts []*watched, n int, op string, capacity int, exact bool, hold time.Duration) error {
 	cursor, err := headCursor(ctx, probe, accts[0].token)
 	if err != nil {
 		return err
@@ -429,7 +423,7 @@ func watchStep(ctx context.Context, e Env, rec *report.Recorder, probe *target.C
 	switch {
 	case got > want:
 		rec.Wrong(op, fmt.Sprintf("%d of %d watchers were refused too-many-watchers, more than the %d past the caps' %d", got, n, want, capacity))
-	case got < want-short:
+	case exact && got < want-short:
 		rec.Wrong(op, fmt.Sprintf("%d of %d watchers were refused too-many-watchers, fewer than the %d past the caps' %d less the %d that took no slot or came late",
 			got, n, want, capacity, short))
 	}

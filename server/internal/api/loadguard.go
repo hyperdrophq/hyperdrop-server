@@ -109,8 +109,12 @@ type LoadGuard struct {
 	keepAlives    func(bool)
 	keepAlivesOff bool
 
-	mu              sync.Mutex
-	running         int
+	mu      sync.Mutex
+	running int
+	// watching is how many watches are held (holdWatch), and watchFloor the fewest
+	// the server holds whatever memory says.
+	watching        int
+	watchFloor      int
 	maxRunning      int // 0: no limit
 	inFlight        map[string]int
 	servers         []*http.Server
@@ -134,8 +138,14 @@ type LoadGuard struct {
 // guardConn says since when a connection's response has been going out to a client
 // that may not be taking it, in Unix nanoseconds, 0 when none is: while a write runs,
 // and from a handler's return until the server has flushed what it wrote, which happens
-// under no deadline and with no request left running for any limit to count.
-type guardConn struct{ writingSince atomic.Int64 }
+// under no deadline and with no request left running for any limit to count. It also
+// names its connection and counts the watches held on it (holdWatch), under the
+// guard's lock.
+type guardConn struct {
+	writingSince atomic.Int64
+	conn         net.Conn
+	watches      int
+}
 
 type guardConnKey struct{}
 
@@ -168,7 +178,7 @@ func (s *guardStream) finish() {
 
 // connContext gives a new connection its guardConn.
 func (g *LoadGuard) connContext(ctx context.Context, c net.Conn) context.Context {
-	gc := &guardConn{}
+	gc := &guardConn{conn: c}
 	g.mu.Lock()
 	g.writes[c] = gc
 	g.mu.Unlock()
@@ -215,7 +225,7 @@ func NewLoadGuard(read func() MemoryReading) *LoadGuard {
 		envLimit: debug.SetMemoryLimit(-1), setLimit: func(n int64) { debug.SetMemoryLimit(n) }, inFlight: map[string]int{},
 		connsPerAddress: guardConnsPerAddress, connAddr: map[net.Conn]string{}, addrConns: map[string]int{}, idleSince: map[net.Conn]time.Time{},
 		silent: list.New(), silentAt: map[net.Conn]*list.Element{}, writes: map[net.Conn]*guardConn{},
-		streams: map[*guardStream]struct{}{}}
+		streams: map[*guardStream]struct{}{}, watchFloor: watchMaxTotal}
 	g.keepAlives = g.setKeepAlives
 	return g
 }
@@ -275,15 +285,23 @@ func (g *LoadGuard) ConnState(c net.Conn, state http.ConnState) {
 		g.idleSince[c] = g.now()
 	case http.StateClosed, http.StateHijacked:
 		g.forgetSilentLocked(c)
+		gc := g.writes[c]
 		delete(g.writes, c)
 		delete(g.idleSince, c)
 		g.openConns--
 		if addr, seen := g.connAddr[c]; seen {
 			delete(g.connAddr, c)
-			if g.addrConns[addr]--; g.addrConns[addr] == 0 {
-				delete(g.addrConns, addr)
+			// A connection holding a watch has already left its address's count.
+			if gc == nil || gc.watches == 0 {
+				g.uncountAddrLocked(addr)
 			}
 		}
+	}
+}
+
+func (g *LoadGuard) uncountAddrLocked(addr string) {
+	if g.addrConns[addr]--; g.addrConns[addr] <= 0 {
+		delete(g.addrConns, addr)
 	}
 }
 
@@ -531,7 +549,8 @@ func (g *LoadGuard) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		defer g.leave(addr)
-		next.ServeHTTP(w, r)
+		gc, _ := r.Context().Value(guardConnKey{}).(*guardConn)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), guardTicketKey{}, &guardTicket{g: g, addr: addr, gc: gc})))
 	})
 }
 
@@ -653,5 +672,86 @@ func writeBusyPage(w http.ResponseWriter, r *http.Request, busy []byte) {
 func busyUnlessGone(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() == nil {
 		writeBusy(w, r)
+	}
+}
+
+// guardTicket is a request the guard let in: its guard, the address it is counted
+// against and its connection's guardConn (nil when the server gives none).
+type guardTicket struct {
+	g    *LoadGuard
+	addr string
+	gc   *guardConn
+}
+
+type guardTicketKey struct{}
+
+// holdWatch takes one of the server's watch slots for r, a share watch about to wait,
+// and answers how to give it back, or false when the server holds as many watches as
+// it can. A held watch is counted apart from what runs: it costs its connection's
+// memory and does no work, and an office behind one address holds one per app. So
+// while it is held its request leaves the running requests, its address's included,
+// and its connection leaves its address's count; the account's own cap bounds what
+// one person holds (watchMaxPerOwner), and the server holds at most half the
+// connections free memory pays for, never fewer than watchMaxTotal, or that many
+// alone on a system that cannot report its memory. Giving it back counts the request
+// as running again until its handler returns, and its connection against its address
+// unless the connection has closed meanwhile.
+//
+// A request the guard did not let in (no guard in front of the server) is held
+// within watchMaxTotal, counted in unguarded.
+func holdWatch(r *http.Request, unguarded *atomic.Int64) (release func(), ok bool) {
+	t, _ := r.Context().Value(guardTicketKey{}).(*guardTicket)
+	if t == nil {
+		if unguarded.Add(1) > watchMaxTotal {
+			unguarded.Add(-1)
+			return nil, false
+		}
+		return func() { unguarded.Add(-1) }, true
+	}
+	if !t.g.holdWatch(t) {
+		return nil, false
+	}
+	var once sync.Once
+	return func() { once.Do(func() { t.g.endWatch(t) }) }, true
+}
+
+// watchLimitLocked is how many watches the server holds.
+func (g *LoadGuard) watchLimitLocked() int {
+	return max(g.watchFloor, g.maxConns/2)
+}
+
+func (g *LoadGuard) holdWatch(t *guardTicket) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.watching >= g.watchLimitLocked() {
+		return false
+	}
+	g.watching++
+	g.running--
+	if g.inFlight[t.addr]--; g.inFlight[t.addr] <= 0 {
+		delete(g.inFlight, t.addr)
+	}
+	if t.gc != nil {
+		if t.gc.watches++; t.gc.watches == 1 {
+			if addr, seen := g.connAddr[t.gc.conn]; seen {
+				g.uncountAddrLocked(addr)
+			}
+		}
+	}
+	return true
+}
+
+func (g *LoadGuard) endWatch(t *guardTicket) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.watching--
+	g.running++
+	g.inFlight[t.addr]++
+	if t.gc != nil {
+		if t.gc.watches--; t.gc.watches == 0 {
+			if addr, seen := g.connAddr[t.gc.conn]; seen {
+				g.addrConns[addr]++
+			}
+		}
 	}
 }

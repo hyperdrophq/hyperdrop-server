@@ -52,13 +52,14 @@ type Scenario struct {
 // booting the swept volume, and startup-killed after it; then the reads on a settled server, the
 // visitors and the zips, which read the volume as generated. Upload, catchup
 // and accounts follow them, since upload leaves the shares it creates in the
-// volume. Overload is last, because it leaves the server's guards and
+// volume. Watchers follow them, uploading into a share of their own.
+// Overload is last, because it leaves the server's guards and
 // limiters hot for whatever runs after it.
 func All() []Scenario {
 	return []Scenario{
 		housekeepingScenario, startupScenario, startupKilledScenario, readsScenario,
 		visitorsScenario, zipsScenario,
-		uploadScenario, catchupScenario, accountsScenario,
+		uploadScenario, catchupScenario, accountsScenario, watchersScenario,
 		overloadScenario,
 	}
 }
@@ -83,8 +84,9 @@ const (
 	// watchMaxPerOwner is api's watchMaxPerOwner: how many watches one
 	// account may hold at once, past which one is refused too-many-watchers.
 	watchMaxPerOwner = 16
-	// watchMaxTotal is api's watchMaxTotal: how many watches the server holds
-	// at once over every account, refused the same way past it.
+	// watchMaxTotal is api's watchMaxTotal: the fewest watches the server
+	// holds at once over every account; it holds more when its memory pays
+	// for them, and refuses the same way past what it holds.
 	watchMaxTotal = 256
 	// createBurst and createPerHour are api's create limit: the shares one
 	// account may create at once, and how many more an hour refills.
