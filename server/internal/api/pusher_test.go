@@ -144,7 +144,7 @@ func TestADeliveryIsPushedOnceAfterTheQuietWindow(t *testing.T) {
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("pushed inside the quiet window")
 	}
-	if !r.hd.push.waiting() {
+	if len(r.hd.push.waiting()) == 0 {
 		t.Fatal("a delivery inside its quiet window is not waiting on the clock")
 	}
 	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
@@ -165,7 +165,7 @@ func TestADeliveryIsPushedOnceAfterTheQuietWindow(t *testing.T) {
 	if again := r.pass(); len(again) != 0 {
 		t.Fatal("the same delivery was pushed twice")
 	}
-	if r.hd.push.waiting() {
+	if len(r.hd.push.waiting()) > 0 {
 		t.Fatal("still waiting on the clock with everything announced")
 	}
 }
@@ -559,7 +559,7 @@ func TestAnUnreadableCountHoldsTheDeliveryRatherThanSendingZero(t *testing.T) {
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatalf("sent %d without a count", len(sent))
 	}
-	if !r.hd.push.waiting() {
+	if len(r.hd.push.waiting()) == 0 {
 		t.Fatal("a delivery held for its count is not retried on the tick")
 	}
 	r.hd.push.unseenOf = count
@@ -627,5 +627,35 @@ func TestAStoppingPusherSendsNothingMore(t *testing.T) {
 	r.hd.push.deliver(ctx, "alice", pushKindInboxReceived, "in-x", pushseal.Message{Title: "t", Body: "b"})
 	if sent := r.relay.take(); len(sent) != 0 {
 		t.Fatalf("a cancelled pusher sent %d", len(sent))
+	}
+}
+
+// TestAPassOverOwnersEvaluatesThoseOwnersAlone pins passOwners: a delivery
+// of alice's past its quiet window is not sent by a pass naming another
+// owner, and is by one naming her; the account stays waiting on the clock
+// meanwhile, so the tick would evaluate it.
+func TestAPassOverOwnersEvaluatesThoseOwnersAlone(t *testing.T) {
+	r := newPushRig(t)
+	id := r.inbox("Band photos")
+	r.pass()
+	r.arrive(id, "a.jpg", "s1")
+	r.hd.push.passOwners(context.Background(), map[string]struct{}{"alice": {}})
+	if _, ok := r.hd.push.waiting()["alice"]; !ok {
+		t.Fatal("alice's delivery inside its quiet window is not waiting")
+	}
+	r.ahead.Store(int64(inboxannounce.QuietWindow + time.Second))
+	r.hd.push.passOwners(context.Background(), map[string]struct{}{"bob": {}})
+	if len(r.relay.take()) != 0 {
+		t.Fatal("a pass naming bob sent alice's delivery")
+	}
+	if _, ok := r.hd.push.waiting()["alice"]; !ok {
+		t.Fatal("a pass naming bob cleared alice's wait")
+	}
+	r.hd.push.passOwners(context.Background(), map[string]struct{}{"alice": {}})
+	if n := len(r.relay.take()); n != 1 {
+		t.Fatalf("a pass naming alice sent %d, want 1", n)
+	}
+	if len(r.hd.push.waiting()) != 0 {
+		t.Fatal("alice still waits after her delivery was sent")
 	}
 }

@@ -33,8 +33,12 @@ import (
 // fails: a wake too many costs one journal read, a wake missed holds a
 // change until the watch's timeout.
 //
-// The position is taken only while an account is subscribed: with none,
-// notify reads nothing, and the first subscription after reads the
+// The pusher subscribes for the OWNERS the share journal rows name
+// (SubscribeOwners): what it announces of an account is read from that
+// account's own shares, and every write to one writes the owner's row.
+//
+// The position is taken only while an account or an owners subscriber is
+// subscribed: with none, notify reads nothing, and the first subscription after reads the
 // journals' heads, so a row written before it is one the subscriber's own
 // first read sees.
 type wakeHub struct {
@@ -44,6 +48,8 @@ type wakeHub struct {
 	// accounts holds each account's subscribers, and subscribed their count.
 	accounts   map[string]map[chan struct{}]struct{}
 	subscribed int
+	// owners holds the owners subscribers (SubscribeOwners).
+	owners map[*ownersSub]struct{}
 	// at is the journals' position notify read through, valid while known.
 	at    wakePosition
 	known bool
@@ -52,6 +58,14 @@ type wakeHub struct {
 // wakePosition is where notify has read the two journals through. Their
 // seqs are never reused, so a coalesced row is always past it.
 type wakePosition struct{ changes, grants int64 }
+
+// ownersSub is one SubscribeOwners subscriber: the owners named since its
+// last take, or all when they could not be named.
+type ownersSub struct {
+	ch    chan struct{}
+	names map[string]struct{}
+	all   bool
+}
 
 // wakeRowsLimit is the most journal rows one notify names accounts for.
 const wakeRowsLimit = 10000
@@ -119,6 +133,39 @@ func (db *DB) SubscribeAccount(username string) (<-chan struct{}, func()) {
 	}
 }
 
+// SubscribeOwners returns a channel that receives one value after any
+// commit, take, which answers the owners the share journal rows written
+// since the last take name (all when notify could not name them, and on the
+// first take), and a cancel func. Wakes coalesce as Subscribe's do; take
+// empties what it answers.
+func (db *DB) SubscribeOwners() (wake <-chan struct{}, take func() (owners map[string]struct{}, all bool), cancel func()) {
+	sub := &ownersSub{ch: make(chan struct{}, 1), names: map[string]struct{}{}, all: true}
+	h := &db.wake
+	h.mu.Lock()
+	if !h.known {
+		if at, err := db.wakeHead(); err == nil {
+			h.at, h.known = at, true
+		}
+	}
+	if h.owners == nil {
+		h.owners = map[*ownersSub]struct{}{}
+	}
+	h.owners[sub] = struct{}{}
+	h.mu.Unlock()
+	take = func() (map[string]struct{}, bool) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		names, all := sub.names, sub.all
+		sub.names, sub.all = map[string]struct{}{}, false
+		return names, all
+	}
+	return sub.ch, take, func() {
+		h.mu.Lock()
+		delete(h.owners, sub)
+		h.mu.Unlock()
+	}
+}
+
 // notify wakes every subscriber of every commit and the subscribers of the
 // accounts the rows written since the last look concern.
 func (db *DB) notify() {
@@ -128,11 +175,18 @@ func (db *DB) notify() {
 	for ch := range h.every {
 		signal(ch)
 	}
-	if h.subscribed == 0 {
+	if h.subscribed == 0 && len(h.owners) == 0 {
 		h.known = false
 		return
 	}
-	names, all := db.concerned(h)
+	names, owners, all := db.concerned(h)
+	for sub := range h.owners {
+		sub.all = sub.all || all
+		for n := range owners {
+			sub.names[n] = struct{}{}
+		}
+		signal(sub.ch)
+	}
 	if all {
 		h.wakeAccountsLocked(nil)
 		return
@@ -159,17 +213,18 @@ func (h *wakeHub) wakeAccountsLocked(names map[string]struct{}) {
 }
 
 // concerned reads the journal rows past h.at, moves h.at to them, and
-// answers the accounts they concern, or all when every account is.
-func (db *DB) concerned(h *wakeHub) (names map[string]struct{}, all bool) {
+// answers the accounts they concern and the owners the share journal rows
+// name, or all when every account is.
+func (db *DB) concerned(h *wakeHub) (names, owners map[string]struct{}, all bool) {
 	if !h.known {
 		at, err := db.wakeHead()
 		if err != nil {
-			return nil, true
+			return nil, nil, true
 		}
 		h.at, h.known = at, true
-		return nil, true
+		return nil, nil, true
 	}
-	names = map[string]struct{}{}
+	names, owners = map[string]struct{}{}, map[string]struct{}{}
 	next := h.at
 	err := db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT seq, owner FROM changes WHERE seq > ? ORDER BY seq LIMIT ?`, h.at.changes, wakeRowsLimit+1)
@@ -183,6 +238,7 @@ func (db *DB) concerned(h *wakeHub) (names map[string]struct{}, all bool) {
 				return err
 			}
 			names[owner] = struct{}{}
+			owners[owner] = struct{}{}
 			n++
 			return nil
 		})
@@ -238,10 +294,10 @@ func (db *DB) concerned(h *wakeHub) (names map[string]struct{}, all bool) {
 		} else {
 			h.known = false
 		}
-		return nil, true
+		return nil, nil, true
 	}
 	h.at = next
-	return names, false
+	return names, owners, false
 }
 
 // wakeHead reads the journals' heads.

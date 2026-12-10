@@ -112,8 +112,10 @@ type pusher struct {
 	// shareAddedKeyInfo.
 	secret []byte
 
-	mu      sync.Mutex
-	pending bool
+	mu sync.Mutex
+	// pending holds the accounts with a delivery waiting out its quiet
+	// window, which the tick evaluates again.
+	pending map[string]struct{}
 
 	// users are the accounts the previous pass evaluated; one missing now
 	// unregistered its last device, and its memory is pruned at once.
@@ -162,21 +164,30 @@ func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string, secret []
 		revoked: db.RevokedSources, sendsCtx: ctx, sendsCancel: cancel}
 }
 
-func (p *pusher) waiting() bool {
+// waiting answers the accounts with a delivery waiting out its quiet
+// window.
+func (p *pusher) waiting() map[string]struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.pending
+	out := make(map[string]struct{}, len(p.pending))
+	for u := range p.pending {
+		out[u] = struct{}{}
+	}
+	return out
 }
 
-// start runs the pusher until stop: a pass on every share commit, on the
-// tick while a delivery waits out its quiet window, and on the sweep. It
-// first sends the phone sign-ins a previous process left owed.
+// start runs the pusher until stop: after a commit a pass over the owners
+// its share journal rows named (what the pusher announces of an account is
+// read from that account's own shares, metadb.SubscribeOwners), on the tick
+// a pass over the accounts with a delivery waiting out its quiet window,
+// and on the sweep a pass over every account. It first sends the phone
+// sign-ins a previous process left owed.
 func (p *pusher) start() {
 	p.resume()
 	p.resumeSignIns()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel, p.done = cancel, make(chan struct{})
-	wake, unsubscribe := p.db.Subscribe()
+	wake, take, unsubscribe := p.db.SubscribeOwners()
 	go func() {
 		defer close(p.done)
 		defer unsubscribe()
@@ -189,10 +200,18 @@ func (p *pusher) start() {
 			case <-ctx.Done():
 				return
 			case <-wake:
-				p.pass(ctx)
-			case <-tick.C:
-				if p.waiting() {
+				owners, all := take()
+				if all {
 					p.pass(ctx)
+					continue
+				}
+				for u := range p.waiting() {
+					owners[u] = struct{}{}
+				}
+				p.passOwners(ctx, owners)
+			case <-tick.C:
+				if w := p.waiting(); len(w) > 0 {
+					p.passOwners(ctx, w)
 				}
 			case <-sweep.C:
 				p.sweep(ctx)
@@ -275,7 +294,21 @@ func (p *pusher) sweep(ctx context.Context) {
 // pass evaluates every account with a registered device. Accounts without
 // one are not evaluated at all, and their memory is pruned, so a device
 // registering later starts from what exists then.
-func (p *pusher) pass(ctx context.Context) {
+func (p *pusher) pass(ctx context.Context) { p.run(ctx, nil) }
+
+// passOwners is pass over the owners named alone, those with a registered
+// device, and the server's own announcements.
+func (p *pusher) passOwners(ctx context.Context, owners map[string]struct{}) {
+	if owners == nil {
+		owners = map[string]struct{}{}
+	}
+	p.run(ctx, owners)
+}
+
+// run evaluates the accounts with a registered device that only names, or
+// every one when only is nil. Only a pass over every account ends an
+// absence (resume), since only it has seen every owner.
+func (p *pusher) run(ctx context.Context, only map[string]struct{}) {
 	users, err := p.db.PushUsers()
 	if err != nil {
 		log.Printf("push: %v", err)
@@ -287,13 +320,19 @@ func (p *pusher) pass(ctx context.Context) {
 		}
 	}
 	p.users = users
-	pending, complete := false, true
+	complete := only == nil
+	waiting := map[string]bool{}
 	for _, u := range users {
 		if ctx.Err() != nil {
 			return
 		}
+		if only != nil {
+			if _, ok := only[u]; !ok {
+				continue
+			}
+		}
 		waits, done := p.inboxPass(ctx, u)
-		pending = pending || waits
+		waiting[u] = waits
 		done = p.revokePass(ctx, u) && done
 		p.settled(u, done, &complete)
 	}
@@ -312,7 +351,16 @@ func (p *pusher) pass(ctx context.Context) {
 		p.amnesia, p.recorded = false, nil
 	}
 	p.mu.Lock()
-	p.pending = pending
+	if only == nil || p.pending == nil {
+		p.pending = map[string]struct{}{}
+	}
+	for u, waits := range waiting {
+		if waits {
+			p.pending[u] = struct{}{}
+		} else {
+			delete(p.pending, u)
+		}
+	}
 	p.mu.Unlock()
 }
 

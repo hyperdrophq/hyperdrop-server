@@ -113,3 +113,40 @@ func TestASubscriberAfterAQuietSpellIsWokenByTheNextCommit(t *testing.T) {
 	commit(t, db, d.ID, "b", 1)
 	wantWoken(t, "a commit after a quiet spell", subs, "alice")
 }
+
+// TestAnOwnersSubscriberTakesTheOwnersTheCommitsNamed pins SubscribeOwners:
+// its first take answers all, then each take answers the owners whose share
+// journal rows were written since the last one, and nobody a grant or a
+// shared share's content change named.
+func TestAnOwnersSubscriberTakesTheOwnersTheCommitsNamed(t *testing.T) {
+	db, d := sharingServer(t)
+	wake, take, cancel := db.SubscribeOwners()
+	defer cancel()
+	if _, all := take(); !all {
+		t.Fatal("the first take did not answer all")
+	}
+	if res := put(t, db, d.ID, by("alice"), person("bob", Rights{})); res[0].Outcome != "added" {
+		t.Fatalf("sharing with bob: %+v", res)
+	}
+	if !tookWake(wake) {
+		t.Fatal("a grant did not wake the owners subscriber")
+	}
+	if owners, all := take(); all || len(owners) != 0 {
+		t.Fatalf("a grant named owners %v (all %v), want none", owners, all)
+	}
+	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "bob"})
+	commit(t, db, d.ID, "a", 1)
+	commit(t, db, b.ID, "b", 1)
+	owners, all := take()
+	if all || len(owners) != 2 {
+		t.Fatalf("two owners' commits named %v (all %v), want alice and bob", owners, all)
+	}
+	for _, n := range []string{"alice", "bob"} {
+		if _, ok := owners[n]; !ok {
+			t.Errorf("%s missing from %v", n, owners)
+		}
+	}
+	if owners, all := take(); all || len(owners) != 0 {
+		t.Fatalf("a second take answered %v (all %v), want nothing", owners, all)
+	}
+}
