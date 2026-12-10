@@ -1,11 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
@@ -77,10 +80,23 @@ func (c CardImage) path(shareID string) string {
 	case CardPoster:
 		return "/card/" + shareID + "/poster.jpg"
 	case CardVideoGeneric:
-		return "/card-video.png"
+		return videoCardPath()
 	default:
-		return "/card.png"
+		return brandCardPath()
 	}
+}
+
+// A static card's address names its bytes in a query: a chat app keeps a card
+// picture by its address, so the address moves when the picture does. The
+// routes ignore the query.
+var (
+	brandCardPath = sync.OnceValue(func() string { return "/card.png?v=" + cardStamp(ogPNG()) })
+	videoCardPath = sync.OnceValue(func() string { return "/card-video.png?v=" + cardStamp(ogVideoPNG()) })
+)
+
+func cardStamp(png []byte) string {
+	sum := sha256.Sum256(png)
+	return hex.EncodeToString(sum[:4])
 }
 
 // shareHasVideo reports whether any committed file in the share is a video,

@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	_ "image/png"
@@ -140,7 +142,7 @@ func TestSingleFileCard(t *testing.T) {
 	if want := "severance-agreement.pdf · PDF · 2.0 KB · Shared via HyperDrop"; desc != want {
 		t.Errorf("og:description = %q, want %q", desc, want)
 	}
-	if got := metaContent(body, "og:image"); got != "https://203.0.113.7/card.png" {
+	if got := metaContent(body, "og:image"); got != "https://203.0.113.7"+brandCardPath() {
 		t.Errorf("og:image = %q", got)
 	}
 	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/view/"+id+"/"+slugs["severance-agreement.pdf"] {
@@ -596,5 +598,24 @@ func TestHumanDuration(t *testing.T) {
 		if got := humanDuration(c.in); got != c.want {
 			t.Errorf("humanDuration(%d) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// A chat app keeps a card picture by its address, so each static card's
+// address names its bytes and moves when the picture does.
+func TestAStaticCardsAddressNamesItsBytes(t *testing.T) {
+	h := newTestAPI(t)
+	for path, addr := range map[string]string{"/card.png": brandCardPath(), "/card-video.png": videoCardPath()} {
+		rec := doReqUA(t, h, addr, telegramUA)
+		if rec.Code != 200 {
+			t.Fatalf("%s: status = %d", addr, rec.Code)
+		}
+		sum := sha256.Sum256(rec.Body.Bytes())
+		if want := path + "?v=" + hex.EncodeToString(sum[:4]); addr != want {
+			t.Errorf("address = %q, want %q", addr, want)
+		}
+	}
+	if got := CardBrand.path("abc"); got != brandCardPath() {
+		t.Errorf("the brand card's path = %q", got)
 	}
 }

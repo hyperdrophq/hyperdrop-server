@@ -148,13 +148,13 @@ func TestFileLinkCards(t *testing.T) {
 	for prop, want := range map[string]string{
 		"og:title":            "clip.mp4",
 		"og:url":              base + "/f/" + clip,
-		"og:image":            base + "/card-video.png",
+		"og:image":            base + videoCardPath(),
 		"og:video":            base + "/f/" + clip + "?ogmedia=1",
 		"og:video:type":       "video/mp4",
 		"og:video:width":      "1920",
 		"og:description":      "MP4 · 0:23 · " + humanSize(int64(len(mp4Fixture(23, 1920, 1200, 4096)))) + " · " + cardFooter,
 		"og:type":             "video.other",
-		"twitter:image":       base + "/card-video.png",
+		"twitter:image":       base + videoCardPath(),
 		"og:video:secure_url": base + "/f/" + clip + "?ogmedia=1",
 	} {
 		if got := metaContent(body, prop); got != want {
@@ -176,7 +176,7 @@ func TestFileLinkCards(t *testing.T) {
 	for prop, want := range map[string]string{
 		"og:title":       "doc.pdf",
 		"og:url":         base + "/f/" + doc,
-		"og:image":       base + "/card.png",
+		"og:image":       base + brandCardPath(),
 		"og:description": "PDF · " + humanSize(3) + " · " + cardFooter,
 		"og:video":       "",
 	} {
@@ -189,8 +189,8 @@ func TestFileLinkCards(t *testing.T) {
 	pclip := uploadGetSlug(t, h, pid, "a/deep/clip.mp4", mp4Fixture(23, 1920, 1200, 4096))
 	pdoc := uploadGetSlug(t, h, pid, "doc.pdf", "pdf")
 	for _, tc := range []struct{ slug, image string }{
-		{pclip, "/card-video.png"},
-		{pdoc, "/card.png"},
+		{pclip, videoCardPath()},
+		{pdoc, brandCardPath()},
 	} {
 		key := mintFileKey(t, h, testToken, pid, tc.slug)
 		for _, ua := range []string{telegramUA, chromeUA} {
@@ -223,7 +223,7 @@ func TestFileLinkCards(t *testing.T) {
 		if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || strings.Contains(body, "og:video") {
 			t.Errorf("a live share's card %s offers its video: %s", p, body)
 		}
-		if got := metaContent(body, "og:image"); got != base+"/card-video.png" {
+		if got := metaContent(body, "og:image"); got != base+videoCardPath() {
 			t.Errorf("a live video's card image = %q", got)
 		}
 		if got := metaContent(body, "og:url"); got != base+"/f/"+live.Files[0].FileKey {
