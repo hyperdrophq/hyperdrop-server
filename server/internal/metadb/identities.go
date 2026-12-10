@@ -345,17 +345,13 @@ func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (groups []SCIM
 // endUnboundSignInsTx signs out what company logins signed in for an account
 // no longer bound to them: every token and web session when it holds the
 // marker, else only the sign-ins a company login made (sign_in_method
-// 'provider'); when any ends, every share the account reaches through a
-// grant has its grant generation bumped. Runs inside tx.
+// 'provider'); a grant cookie dies with its session. Runs inside tx.
 func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 	const ends = `username = ?1 AND (sign_in_method IS ?2
 		OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
 	var held bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, username, SignInMethodProvider,
 		ProviderPasswordMarker).Scan(&held); err != nil || !held {
-		return err
-	}
-	if err := bumpGrantGensOf(tx, username); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
@@ -423,8 +419,8 @@ func (db *DB) RecordCheckEnded(providerID, subject, status string, revoke bool, 
 // session of an ordinary account, and of an administrator only the sign-ins
 // the company login made, the devices and browsers those approved included,
 // since an administrator keeps a password to get in without the login. When
-// there is any such row it deletes them, adds 1 to the grant_gen of every share the
-// account reaches, and answers true; with none there is nothing to end, so
+// there is any such row it deletes them, ending the grant cookies of those
+// sessions, and answers true; with none there is nothing to end, so
 // nothing more is written and it answers false (a grant cookie dies with
 // its session, so no cookie is left to end either). Passwords, roles,
 // shares and grants are left as they are.
@@ -454,9 +450,6 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	}
 	if !held {
 		return false, nil
-	}
-	if err := bumpGrantGensOf(tx, id.Username); err != nil {
-		return false, err
 	}
 	if _, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, args...); err != nil {
 		return false, err

@@ -273,9 +273,6 @@ func rowsResetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) er
 	if !holds {
 		return nil
 	}
-	if err := bumpGrantGenForGroup(tx, g.ID); err != nil {
-		return err
-	}
 	return rowsResets(tx, usernames, now)
 }
 

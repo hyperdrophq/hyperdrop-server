@@ -431,7 +431,7 @@ func TestAnAccountBeingCreatedIsToldNothingAndItsFirstWalkListsEveryShare(t *tes
 	}
 }
 
-func TestLeavingAGroupBumpsItsSharesAndResetsTheMember(t *testing.T) {
+func TestLeavingAGroupResetsTheMemberAndMovesNoGeneration(t *testing.T) {
 	db := teamsServer(t, true)
 	g := mustGroup(t, db, "Design", "alice", "bob")
 	quiet := mustGroup(t, db, "Quiet", "alice", "bob")
@@ -451,8 +451,8 @@ func TestLeavingAGroupBumpsItsSharesAndResetsTheMember(t *testing.T) {
 	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"alice"}) {
 		t.Fatalf("members = %v", got)
 	}
-	if grantGen(t, db, s.ID) != 1 || grantGen(t, db, other.ID) != 0 {
-		t.Fatalf("grant_gen = %d and %d, want 1 and 0", grantGen(t, db, s.ID), grantGen(t, db, other.ID))
+	if grantGen(t, db, s.ID) != 0 || grantGen(t, db, other.ID) != 0 {
+		t.Fatalf("grant_gen = %d and %d, want 0 and 0", grantGen(t, db, s.ID), grantGen(t, db, other.ID))
 	}
 	if got := journal(t, db, head); !slices.Equal(got, []string{"bob  reset"}) {
 		t.Fatalf("journal = %q", got)
@@ -460,12 +460,12 @@ func TestLeavingAGroupBumpsItsSharesAndResetsTheMember(t *testing.T) {
 	if err := db.RemoveGroupMember(g.ID, "bob", at); err != nil {
 		t.Fatalf("removing a non-member: %v", err)
 	}
-	if grantGen(t, db, s.ID) != 1 {
+	if grantGen(t, db, s.ID) != 0 {
 		t.Fatal("removing a non-member bumped")
 	}
 }
 
-func TestDeletingAGroupBumpsItsSharesAndResetsItsMembers(t *testing.T) {
+func TestDeletingAGroupResetsItsMembersAndMovesNoGeneration(t *testing.T) {
 	db := teamsServer(t, true)
 	g := mustGroup(t, db, "Design", "alice", "bob")
 	s := mustShare(t, db, CreateOptions{Name: "plans", Owner: "alice"})
@@ -481,8 +481,8 @@ func TestDeletingAGroupBumpsItsSharesAndResetsItsMembers(t *testing.T) {
 		countRows(t, db, `SELECT count(*) FROM share_group_grants WHERE group_id = ?`, g.ID); n != 0 {
 		t.Fatalf("%d rows of the deleted group remain", n)
 	}
-	if n := grantGen(t, db, s.ID); n != 1 {
-		t.Fatalf("grant_gen = %d, want 1", n)
+	if n := grantGen(t, db, s.ID); n != 0 {
+		t.Fatalf("grant_gen = %d, want 0", n)
 	}
 	if got := journal(t, db, head); !slices.Equal(got, []string{"alice  reset", "bob  reset"}) {
 		t.Fatalf("journal = %q", got)
@@ -511,8 +511,8 @@ func TestSetGroupMembersReplacesTheSet(t *testing.T) {
 	if got := memberNames(t, db, g.ID); !slices.Equal(got, []string{"bob", "carol"}) {
 		t.Fatalf("members = %v", got)
 	}
-	if n := grantGen(t, db, s.ID); n != 1 {
-		t.Fatalf("grant_gen = %d, want 1", n)
+	if n := grantGen(t, db, s.ID); n != 0 {
+		t.Fatalf("grant_gen = %d, want 0", n)
 	}
 	got := journal(t, db, head)
 	slices.Sort(got)
@@ -538,8 +538,8 @@ func TestAnAccountsGroupsAreSetExactly(t *testing.T) {
 	if got, err := db.GroupsOf("bob"); err != nil || !slices.Equal(groupIDs(got), []string{EveryoneID, sales.ID}) {
 		t.Fatalf("bob's groups = %v, %v", groupIDs(got), err)
 	}
-	if grantGen(t, db, s.ID) != 1 {
-		t.Fatal("leaving Design, which holds a grant, did not bump")
+	if grantGen(t, db, s.ID) != 0 {
+		t.Fatal("leaving Design moved the share's generation")
 	}
 	if got := journal(t, db, head); !slices.Equal(got, []string{"bob  reset"}) {
 		t.Fatalf("journal = %q", got)
@@ -574,7 +574,7 @@ func TestGrantChangesCoalesceTheNewestRow(t *testing.T) {
 	}
 }
 
-func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
+func TestDeletingAnAccountRemovesItsGrantsAndMovesNoGeneration(t *testing.T) {
 	db := teamsServer(t, true)
 	g := mustGroup(t, db, "Design", "bob")
 	viaGroup := mustShare(t, db, CreateOptions{Name: "group", Owner: "alice"})
@@ -586,8 +586,8 @@ func TestDeletingAnAccountBumpsTheSharesItReached(t *testing.T) {
 	if err := db.DeleteUser("bob"); err != nil {
 		t.Fatal(err)
 	}
-	if a, b, c := grantGen(t, db, viaGroup.ID), grantGen(t, db, viaUser.ID), grantGen(t, db, other.ID); a != 1 || b != 1 || c != 0 {
-		t.Fatalf("grant_gen = %d %d %d, want 1 1 0", a, b, c)
+	if a, b, c := grantGen(t, db, viaGroup.ID), grantGen(t, db, viaUser.ID), grantGen(t, db, other.ID); a != 0 || b != 0 || c != 0 {
+		t.Fatalf("grant_gen = %d %d %d, want 0 0 0", a, b, c)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM group_members WHERE username = 'bob'`) +
 		countRows(t, db, `SELECT count(*) FROM share_user_grants WHERE username = 'bob'`); n != 0 {

@@ -69,8 +69,8 @@ func (db *DB) SetSignInOff(name string, off bool, now time.Time) error {
 // Off deletes every token and web session of the account, replaces its
 // password hash with ProviderPasswordMarker (so a server rolled back to a
 // release that ignores the column cannot let the person in) and clears any
-// unspent invite, adds 1 to the grant_gen of every share the account
-// reaches (bumpGrantGensOf) and records now; an account already off is left
+// unspent invite (its grant cookies die with its web sessions) and records
+// now; an account already off is left
 // as it is. It is refused with ErrLastAdmin when it would leave no active
 // administrator able to sign in. The account stays active, so its share
 // links keep serving.
@@ -97,9 +97,6 @@ func setSignInOff(tx *sql.Tx, name string, off, withPassword bool, now time.Time
 	}
 	already, err := signInOffAtTx(tx, name)
 	if err != nil || already != nil {
-		return err
-	}
-	if err := bumpGrantGensOf(tx, name); err != nil {
 		return err
 	}
 	return keepsAnAdmin(tx, func() error {

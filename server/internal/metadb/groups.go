@@ -561,9 +561,11 @@ func removeMembers(tx *sql.Tx, g Group, members []string, now time.Time) error {
 }
 
 // resetMembers is what losing the group's access costs, for the accounts
-// named: when the group is enabled and holds grants, the grant_gen of its
-// shares goes up by 1 and each account gets a reset row. A disabled group,
-// or one holding no grant, gave no access, so nothing is written.
+// named: when the group is enabled and holds grants, each account gets a
+// reset row. Their grant cookies stop at their next use, since the access
+// rule is checked live on each request (api's grantHolderViews), so no
+// share's grant_gen moves and the other viewers' cookies hold. A disabled
+// group, or one holding no grant, gave no access, so nothing is written.
 func resetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) error {
 	if !g.Enabled || len(usernames) == 0 {
 		return nil
@@ -574,9 +576,6 @@ func resetMembers(tx *sql.Tx, g Group, usernames []string, now time.Time) error 
 	}
 	if !holds {
 		return nil
-	}
-	if err := bumpGrantGenForGroup(tx, g.ID); err != nil {
-		return err
 	}
 	return recordResets(tx, usernames, now)
 }

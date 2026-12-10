@@ -82,9 +82,9 @@ func TestRecordChecksRevokesOnlyNonMembers(t *testing.T) {
 	if a, err := db.AccessOf(reached.ID, "bob"); err != nil || !a.View {
 		t.Fatalf("the leaver's grant through Everyone: %+v, %v", a, err)
 	}
-	if got := grantGen(t, db, reached.ID); got != before+2 {
-		t.Fatalf("grant_gen = %d, want %d: each revoke ends the cookies of the shares the account reaches, as RecordCheck does",
-			got, before+2)
+	if got := grantGen(t, db, reached.ID); got != before {
+		t.Fatalf("grant_gen = %d, want %d: a revoke ends the leaver's cookies with their sessions and leaves the other viewers'",
+			got, before)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestALeaverIsSignedOutOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if revoked != 1 || grantGen(t, db, s.ID) != 1 || providerTokenCount(t, db, "bob") != 0 {
+	if revoked != 1 || grantGen(t, db, s.ID) != 0 || providerTokenCount(t, db, "bob") != 0 {
 		t.Fatalf("first run: revoked %d, grant_gen %d, bob holds %d; want bob alone signed out, carol (signed in nowhere) not counted",
 			revoked, grantGen(t, db, s.ID), providerTokenCount(t, db, "bob"))
 	}
@@ -318,7 +318,7 @@ func TestALeaverIsSignedOutOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if revoked != 0 || grantGen(t, db, s.ID) != 1 {
+	if revoked != 0 || grantGen(t, db, s.ID) != 0 {
 		t.Fatalf("second run: revoked %d, grant_gen %d; want nothing ended again", revoked, grantGen(t, db, s.ID))
 	}
 	for _, n := range []string{"bob", "carol"} {
@@ -400,8 +400,8 @@ func TestALeaverAdminLosesOnlyWhatTheLoginSignedIn(t *testing.T) {
 	if got, want := methods(t, db, "root"), []string{"/", "web/password"}; !slices.Equal(got, want) {
 		t.Fatalf("root's tokens after the check = %q, want the password ones %q", got, want)
 	}
-	if n := grantGen(t, db, s.ID); n != 1 {
-		t.Fatalf("grant_gen = %d, want 1", n)
+	if n := grantGen(t, db, s.ID); n != 0 {
+		t.Fatalf("grant_gen = %d, want 0", n)
 	}
 	if u, err := db.User("root"); err != nil || u.PasswordHash != root.PasswordHash || !u.IsAdmin() {
 		t.Fatalf("the administrator's password or role changed: %v", err)

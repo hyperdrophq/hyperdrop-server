@@ -142,7 +142,9 @@ func TestAGrantOnOneShareGivesNothingOnAnother(t *testing.T) {
 	}
 }
 
-func TestSuspendingAGroupMemberBumpsTheGroupsShares(t *testing.T) {
+// A suspended member's grant cookies stop through the session check, so
+// the group's shares keep their generation and every other viewer's cookie.
+func TestSuspendingAGroupMemberLeavesTheGroupsSharesGeneration(t *testing.T) {
 	db, s := sharingServer(t)
 	g := mustGroup(t, db, "Design", "alice", "carol")
 	put(t, db, s.ID, by("alice"), toGroup(g.ID, Rights{}))
@@ -154,8 +156,8 @@ func TestSuspendingAGroupMemberBumpsTheGroupsShares(t *testing.T) {
 	if _, err := db.UpdateUser("carol", Settings{Disabled: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	if got := grantGen(t, db, s.ID); got != before+1 {
-		t.Fatalf("grant_gen = %d, want %d", got, before+1)
+	if got := grantGen(t, db, s.ID); got != before {
+		t.Fatalf("grant_gen = %d, want %d", got, before)
 	}
 }
 

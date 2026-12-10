@@ -259,6 +259,11 @@ func TestAnInboxTakesNoGrant(t *testing.T) {
 	}
 }
 
+// TestRemovingAGrantBumpsTheGeneration pins which changes move a share's
+// grant_gen: a change to the share's own grants does; a change to an account
+// or a group does not, since a grant cookie's session and the access rule
+// are checked on each request, and a bump would end every other viewer's
+// cookie of every share the account or group reaches.
 func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 	type setup struct {
 		db *DB
@@ -276,41 +281,43 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 		do   func(t *testing.T, x setup) error
 		// lost is the grantee whose remove row the change writes, "" for none.
 		lost string
+		// bumps says whether the change moves the share's grant_gen.
+		bumps bool
 	}{
 		{"a user grant removed", func(t *testing.T, x setup) error {
 			return x.db.RemoveGrant(x.s.ID, GrantUser, "bob", "alice", at)
-		}, "bob"},
+		}, "bob", true},
 		{"a group grant removed", func(t *testing.T, x setup) error {
 			return x.db.RemoveGrant(x.s.ID, GrantGroup, x.g.ID, "alice", at)
-		}, "carol"},
+		}, "carol", true},
 		{"a grant narrowed", func(t *testing.T, x setup) error {
 			_, err := x.db.UpdateGrant(x.s.ID, GrantUser, "bob", Rights{}, "alice", at)
 			return err
-		}, ""},
+		}, "", true},
 		{"a member leaving the group", func(t *testing.T, x setup) error {
 			return x.db.RemoveGroupMember(x.g.ID, "carol", at)
-		}, ""},
+		}, "", false},
 		{"the group deleted", func(t *testing.T, x setup) error {
 			return x.db.DeleteGroup(x.g.ID, "root", at)
-		}, ""},
+		}, "", false},
 		{"the grantee suspended", func(t *testing.T, x setup) error {
 			yes := true
 			_, err := x.db.UpdateUser("bob", Settings{Disabled: &yes})
 			return err
-		}, ""},
+		}, "", false},
 		{"the grantee expired", func(t *testing.T, x setup) error {
 			past := time.Now().Add(-time.Hour)
 			_, err := x.db.UpdateUser("bob", Settings{AccountExpiresAt: &past})
 			return err
-		}, ""},
+		}, "", false},
 		{"the grantee's sign-in turned off", func(t *testing.T, x setup) error {
 			return x.db.SetSignInOff("bob", true, at)
-		}, ""},
+		}, "", false},
 		{"the grantee's sign-in turned off with an edit", func(t *testing.T, x setup) error {
 			yes := true
 			_, err := x.db.UpdateUser("bob", Settings{SignInOff: &yes})
 			return err
-		}, ""},
+		}, "", false},
 		{"the grantee revoked by the company login", func(t *testing.T, x setup) error {
 			p := newProvider(t, x.db)
 			execRaw(t, x.db, `INSERT INTO user_identities(provider_id, subject, username, bound_at) VALUES(?, 'U-bob', 'bob', 1)`, p.ID)
@@ -319,7 +326,7 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 				return err
 			}
 			return x.db.RecordCheck(p.ID, "U-bob", "deactivated", true, at)
-		}, ""},
+		}, "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -332,11 +339,15 @@ func TestRemovingAGrantBumpsTheGeneration(t *testing.T) {
 			if err := c.do(t, x); err != nil {
 				t.Fatal(err)
 			}
-			if got := grantGen(t, x.db, x.s.ID); got != before+1 {
-				t.Fatalf("grant_gen = %d, want %d", got, before+1)
+			want := before
+			if c.bumps {
+				want++
 			}
-			if d, err := x.db.Share(x.s.ID); err != nil || d.GrantGen != before+1 {
-				t.Fatalf("Share.GrantGen = %d, %v; want %d", d.GrantGen, err, before+1)
+			if got := grantGen(t, x.db, x.s.ID); got != want {
+				t.Fatalf("grant_gen = %d, want %d", got, want)
+			}
+			if d, err := x.db.Share(x.s.ID); err != nil || d.GrantGen != want {
+				t.Fatalf("Share.GrantGen = %d, %v; want %d", d.GrantGen, err, want)
 			}
 			if c.lost != "" {
 				want := c.lost + " " + x.s.ID + " remove"

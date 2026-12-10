@@ -381,8 +381,8 @@ func TestGroupExitStopsTheCookie(t *testing.T) {
 
 // A grant cookie is checked against the present on each request, not only
 // its signature: a pause on sharing with people ends it, and so do a grant
-// that is gone and the person's account expiring, though neither moved the
-// share's grant generation.
+// that is gone and the person's account expiring or being suspended, though
+// none moved the share's grant generation.
 func TestAGrantCookieIsCheckedAgainstThePresent(t *testing.T) {
 	g := newGrantFix(t, "", true)
 	app, file := g.opened(t)
@@ -411,6 +411,17 @@ func TestAGrantCookieIsCheckedAgainstThePresent(t *testing.T) {
 	execRaw(t, g.dir, `UPDATE users SET account_expires_at = ? WHERE username = 'alice'`, time.Now().Add(-time.Second).UnixNano())
 	wantLinksOffPage(t, "the page of an expired account", g.sharePage(t, app))
 	wantLinksOffPage(t, "the file of an expired account", g.download(t, file))
+	execRaw(t, g.dir, `UPDATE users SET account_expires_at = NULL WHERE username = 'alice'`)
+	app, file = g.opened(t)
+	wantOK(t, "the page after the expiry is cleared", g.sharePage(t, app), "a.txt")
+
+	// Suspending the account moves no share's generation either.
+	yes := true
+	if _, err := g.db.UpdateUser("alice", metadb.Settings{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	wantLinksOffPage(t, "the page of a suspended account", g.sharePage(t, app))
+	wantLinksOffPage(t, "the file of a suspended account", g.download(t, file))
 }
 
 // An admitted request is answered without a Set-Cookie for the grant

@@ -80,8 +80,8 @@ func TestSetGroupMembersAnswersTheDifference(t *testing.T) {
 	if a, err := db.AccessOf(s.ID, "carol"); err != nil || !a.View {
 		t.Fatalf("the new member does not reach the group's share: %+v, %v", a, err)
 	}
-	if n := grantGen(t, db, s.ID); n != 1 {
-		t.Fatalf("grant_gen = %d, want 1", n)
+	if n := grantGen(t, db, s.ID); n != 0 {
+		t.Fatalf("grant_gen = %d, want 0", n)
 	}
 	got := journal(t, db, head)
 	slices.Sort(got)
@@ -94,7 +94,7 @@ func TestSetGroupMembersAnswersTheDifference(t *testing.T) {
 	if err != nil || len(added) != 0 || len(removed) != 0 {
 		t.Fatalf("the same members again = %v, %v, %v; want nothing written", added, removed, err)
 	}
-	if grantGen(t, db, s.ID) != 1 || len(journal(t, db, head)) != 0 {
+	if grantGen(t, db, s.ID) != 0 || len(journal(t, db, head)) != 0 {
 		t.Fatal("syncing the same members bumped or journaled")
 	}
 }

@@ -319,10 +319,10 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 	return keepsAnAdmin(tx, func() error { return writeSettings(tx, name, s) })
 }
 
-// writeSettings writes the pointer fields of s onto the row. Suspending the
-// account, or setting an expiry already reached, adds 1 to the grant_gen of
-// every share it reaches (bumpGrantGensOf), as turning its sign-in off does.
-// An edit that moves the account in or out of standing (not suspended and
+// writeSettings writes the pointer fields of s onto the row. A suspended or
+// expired account's grant cookies stop at their next use, since the cookie's
+// session is checked live on each request (api's grantHolderViews), so no
+// share's grant_gen moves. An edit that moves the account in or out of standing (not suspended and
 // not expired, judged now) writes a reset row for everyone its shares are
 // shared with (resetOwnersGrantees), since Shared with me lists an owner's
 // shares only while the owner stands. Runs inside tx.
@@ -405,11 +405,6 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 	}
 	if s.NoEmbed != nil {
 		if err := set("no_embed", *s.NoEmbed); err != nil {
-			return err
-		}
-	}
-	if (s.Disabled != nil && *s.Disabled) || (s.AccountExpiresAt != nil && !secs(*s.AccountExpiresAt).After(time.Now())) {
-		if err := bumpGrantGensOf(tx, name); err != nil {
 			return err
 		}
 	}
@@ -587,7 +582,7 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // memberships and grants. An account that still owns shares answers
 // ErrConflict: the caller deletes the shares first, so an account can never
 // vanish under its content. The last admin answers ErrLastAdmin
-// (keepsAnAdmin). Every share the account reached has its grant_gen bumped.
+// (keepsAnAdmin). Its grant cookies die with its tokens.
 // The account's own grantee journal rows are retagged to the grantee "",
 // which names no account, so an account later made under the same name
 // reads none of them; they stay in the journal, since deleting the newest
@@ -610,9 +605,6 @@ func (db *DB) DeleteUser(name string) error {
 		}
 		if n > 0 {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
-		}
-		if err := bumpGrantGensOf(tx, name); err != nil {
-			return err
 		}
 		if _, err := tx.Exec(`UPDATE grant_changes SET grantee = '' WHERE grantee = ?`, name); err != nil {
 			return err
