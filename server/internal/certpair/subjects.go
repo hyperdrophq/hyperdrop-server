@@ -79,6 +79,14 @@ func (s *Subjects) Remove(names ...string) {
 	}
 }
 
+// Managed reports whether name is a domain under certificate management now.
+func (s *Subjects) Managed(name string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.managed[certmagic.StorageKeys.Safe(name)]
+	return ok
+}
+
 // AppDomain answers the managed domain whose file origin is name, and false
 // when there is none.
 //

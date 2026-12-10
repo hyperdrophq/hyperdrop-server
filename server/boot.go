@@ -986,7 +986,11 @@ func setupCertificates(ctx context.Context, bc bootConfig, addr addressing, stor
 	// the boot domain, a free name claimed at runtime and a domain set through
 	// the API all widen through it, and it sends the IP certificate to the one
 	// issuer ordering the profile Let's Encrypt issues an IP address under.
-	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(domainACME, ipACME, keys, api.ShareHost)}
+	// An order for a domain that left management is refused rather than
+	// retried: an old address's renewal that was failing when the address
+	// stopped forwarding ends at its next attempt.
+	certmagic.Default.Issuers = []certmagic.Issuer{
+		certpair.NewPairIssuer(domainACME, ipACME, keys, api.ShareHost).OnlyManaged(managed.Managed)}
 	magic.Issuers = certmagic.Default.Issuers
 
 	// manage is the one way a domain enters certificate management, so it is

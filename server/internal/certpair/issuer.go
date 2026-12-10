@@ -49,6 +49,7 @@ type PairIssuer struct {
 	ips        certmagic.Issuer
 	keys       *KeyRecorder
 	fileOrigin func(string) string
+	managed    func(string) bool
 }
 
 // NewPairIssuer panics when domains and ips answer different IssuerKeys: an
@@ -58,6 +59,17 @@ func NewPairIssuer(domains, ips certmagic.Issuer, keys *KeyRecorder, fileOrigin 
 		panic(fmt.Sprintf("certpair: the domain issuer %q and the IP issuer %q must share one CA", domains.IssuerKey(), ips.IssuerKey()))
 	}
 	return &PairIssuer{domains: domains, ips: ips, keys: keys, fileOrigin: fileOrigin}
+}
+
+// OnlyManaged makes the issuer refuse an order for a domain managed answers
+// false for, with an error CertMagic does not retry. CertMagic retries a
+// failed order for up to 30 days, and taking a certificate out of its cache
+// does not stop a retry that is already waiting, so without this a domain
+// that left management while its order was failing keeps being ordered. An IP
+// certificate is never asked about. It returns p.
+func (p *PairIssuer) OnlyManaged(managed func(domain string) bool) *PairIssuer {
+	p.managed = managed
+	return p
 }
 
 // normalizeToASCII converts a domain to its punycode ASCII form.
@@ -86,6 +98,9 @@ func (p *PairIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*
 	name, file, ok := p.pair(csr.DNSNames[0])
 	if !ok {
 		return nil, fmt.Errorf("certpair: no file origin for %q, refusing to order a certificate that covers one origin of a server that serves two", csr.DNSNames[0])
+	}
+	if p.managed != nil && !p.managed(name) {
+		return nil, certmagic.ErrNoRetry{Err: fmt.Errorf("certpair: %s is not under certificate management, so no certificate is ordered for it", name)}
 	}
 	key, ok := p.keys.Lookup(csr.PublicKey)
 	if !ok {
