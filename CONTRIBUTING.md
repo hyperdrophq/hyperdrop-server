@@ -22,7 +22,7 @@ platforms/synology/build-spk.sh "$(mktemp -d)"
 shellcheck servermanagement/build-program.sh servermanagement/verify-release.sh
 ```
 
-Go 1.27.4 or newer (the `go` line of `server/go.mod`), shellcheck 0.9.0. Every change carries a
+Go 1.27.5 or newer (the `go` line of `server/go.mod`), shellcheck 0.9.0. Every change carries a
 test that fails without it.
 
 This repository is published from HyperDrop's main repository, and that project's own CI runs

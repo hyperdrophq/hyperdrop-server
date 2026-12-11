@@ -70,8 +70,9 @@ from this source but not compared byte for byte with the download
 
 ## Build
 
-Go 1.27.4 or newer, the `go` line of `server/go.mod`: older 1.27 releases build a server whose
-standard library carries known vulnerabilities (net/http, crypto/tls, crypto/x509, html/template).
+Go 1.27.5 or newer, the `go` line of `server/go.mod`: older 1.27 releases build a server whose
+standard library carries known vulnerabilities (net/http, mime/multipart, encoding/json, crypto/tls,
+crypto/x509, html/template).
 
 ```sh
 git clone https://github.com/hyperdrophq/hyperdrop-server.git
@@ -86,7 +87,7 @@ toolchain and every build setting so the same source always builds the same byte
 `-X main.official=true`, which lets a server install newer releases on its own (see "Release
 check" below); a build without it never replaces itself.
 
-Server Management, with the Go 1.27.4 or newer that `servermanagement/go.mod` names:
+Server Management, with the Go 1.27.5 or newer that `servermanagement/go.mod` names:
 
 ```sh
 cd hyperdrop-server/servermanagement
