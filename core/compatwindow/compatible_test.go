@@ -70,6 +70,49 @@ func TestReachOfOneEightIsOneSixToOneTen(t *testing.T) {
 	}
 }
 
+func TestReachOfOneTenIsOneEightToOneSixteen(t *testing.T) {
+	major, lowest, highest, ok := Reach("1.10.0")
+	if !ok || major != 1 || lowest != 8 || highest != 16 {
+		t.Fatalf("Reach(1.10.0) = %d.%d..%d.%d (%v), want 1.8..1.16", major, lowest, major, highest, ok)
+	}
+}
+
+// A client of OpenAt or newer accepts every newer server of its major,
+// whatever this tree's servers serve, and judges an older one as Compatible
+// does; a client below OpenAt judges every server as Compatible does.
+func TestAcceptsLeavesANewerServerToTheServer(t *testing.T) {
+	for _, c := range []struct {
+		client, server string
+		want           Verdict
+	}{
+		{"1.10.0", "1.17.0", OK}, {"1.10.0", "1.40.2", OK}, {"1.10.0", "1.16.0", OK},
+		{"1.10.0", "1.7.0", ServerOutdated}, {"1.10.0", "2.0.0", ClientOutdated},
+		{"1.9.0", "1.12.0", ClientOutdated}, {"1.6.4", "1.9.0", ClientOutdated},
+		{"2.1.0", "2.30.0", OK}, {"1.10.0", "x", Unknown},
+	} {
+		if got := Accepts(c.client, c.server); got != c.want {
+			t.Errorf("Accepts(%q, %q) = %q, want %q", c.client, c.server, got, c.want)
+		}
+	}
+}
+
+func TestOpensFromOpenAt(t *testing.T) {
+	for v, want := range map[string]bool{
+		"1.9.9": false, "1.10.0": true, "1.10": true, "1.11.3": true, "2.0.0": true,
+		"1.6.4": false, "x": false, "": false,
+	} {
+		if got := Opens(v); got != want {
+			t.Errorf("Opens(%q) = %v, want %v", v, got, want)
+		}
+	}
+	if !Opens(Contract) {
+		t.Fatalf("this client's contract %s does not open", Contract)
+	}
+	if ServeBackMinors < WindowMinors {
+		t.Fatalf("ServeBackMinors %d is narrower than WindowMinors %d", ServeBackMinors, WindowMinors)
+	}
+}
+
 func TestReachOfAnUnreadableContractIsNone(t *testing.T) {
 	if _, _, _, ok := Reach("dev"); ok {
 		t.Fatal("an unreadable contract reaches no server")

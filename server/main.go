@@ -107,6 +107,10 @@ type bootConfig struct {
 	// abandoned-upload window; 0 keeps each package's default.
 	LiveShareGrace  time.Duration
 	AbandonedWindow time.Duration
+	// TwoFactorExempt (HYPERDROP_TWO_FACTOR_EXEMPT) names one account that
+	// never owes a second factor (api.Deployment.TwoFactorExempt); empty names
+	// none. Only the App Review server sets it.
+	TwoFactorExempt string
 	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
 	// and CIDR prefixes) are the peers whose PROXY header the HTTPS listener
 	// requires and believes; empty lists none, so every peer's header is
@@ -238,6 +242,7 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 
 		LiveShareGrace:  positiveDuration(getenv("HYPERDROP_LIVE_SHARE_GRACE")),
 		AbandonedWindow: positiveDuration(getenv("HYPERDROP_ABANDONED_UPLOAD_TTL")),
+		TwoFactorExempt: strings.TrimSpace(getenv("HYPERDROP_TWO_FACTOR_EXEMPT")),
 
 		DataDir:          cmp.Or(getenv("HYPERDROP_DATA"), "/data"),
 		Channel:          getenv("HYPERDROP_CHANNEL"),

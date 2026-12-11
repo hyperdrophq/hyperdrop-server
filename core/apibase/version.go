@@ -14,7 +14,9 @@ const VersionMismatchHelp = "https://gethyperdrop.com/docs/updates/#version-mism
 
 // Window answers the range of server MAJOR.MINOR this client works with, as
 // major and the lowest and highest minor: every server
-// compatwindow.Compatible accepts for this client's contract.
+// compatwindow.Compatible accepts for this client's contract. This client
+// also accepts every newer server of its major when its contract opens
+// (WindowOpen): highest is then what the servers this tree knows serve.
 func Window() (major, lowest, highest int) {
 	return windowOf(compatwindow.Contract, compatwindow.OldestServer)
 }
@@ -26,9 +28,17 @@ func windowOf(expected, oldest string) (major, lowest, highest int) {
 	return w.Major, w.Lowest, w.Highest
 }
 
-// WindowText is the window as a reader sees it: "v1.2 to v1.3".
+// WindowOpen says whether this client accepts every newer server of its
+// major (compatwindow.Opens).
+func WindowOpen() bool { return compatwindow.Opens(compatwindow.Contract) }
+
+// WindowText is the window as a reader sees it: "v1.2 to v1.3", or for an
+// open window "v1.8 or newer v1".
 func WindowText() string {
 	major, lowest, highest := Window()
+	if WindowOpen() {
+		return fmt.Sprintf("v%d.%d or newer v%d", major, lowest, major)
+	}
 	return fmt.Sprintf("v%d.%d to v%d.%d", major, lowest, major, highest)
 }
 

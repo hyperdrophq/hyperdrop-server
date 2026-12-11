@@ -159,7 +159,7 @@ func cancelsAPendingName(h *handler, r *http.Request) bool {
 // the switch stays unrestricted. A zero tok (no row of the account's) has
 // no sign-in time and counts as signed in after the switch.
 func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
-	if u.TwoFactorEnabled() {
+	if u.TwoFactorEnabled() || h.twoFactorExempt(u) {
 		return false
 	}
 	if u.Role == metadb.RoleAdmin {
@@ -170,6 +170,12 @@ func (h *handler) twoFactorRestricted(u metadb.User, tok metadb.Token) bool {
 		return false
 	}
 	return !h.vouchedByCompanyLogin(u)
+}
+
+// twoFactorExempt reports whether u is the account Deployment.TwoFactorExempt
+// names.
+func (h *handler) twoFactorExempt(u metadb.User) bool {
+	return h.dep.TwoFactorExempt != "" && u.Username == h.dep.TwoFactorExempt
 }
 
 // vouchedByCompanyLogin reports whether a company login vouches for u in

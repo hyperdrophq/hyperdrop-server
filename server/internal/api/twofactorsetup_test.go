@@ -439,3 +439,36 @@ func TestAReleasedFreeNameStaysClosedOnceAnAdminEnrolled(t *testing.T) {
 	rec := doReq(t, h, "PUT", "/api/ddns", ops, body)
 	wantSetupRequired(t, "PUT /api/ddns by a restricted admin after the served name was released", rec)
 }
+
+// exemptAdminAPI is a handler whose seeded admin has no second factor and
+// whose deployment exempts the account named exempt.
+func exemptAdminAPI(t *testing.T, exempt string) http.Handler {
+	t.Helper()
+	b := testBackend(t)
+	clearSeededAdminTOTP(t, b.DB)
+	return newHandler(b, "2.0.0", testDomain(t), nil, Deployment{TwoFactorExempt: exempt}).routes()
+}
+
+func TestTheExemptAdminOwesNoSecondFactor(t *testing.T) {
+	h := exemptAdminAPI(t, metadb.DefaultAdminName)
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/api/users", ""},
+		{"POST", "/api/shares", `{"name":"x"}`},
+	} {
+		if rec := doReq(t, h, c.method, c.path, testToken, c.body); setupRequired(rec) {
+			t.Errorf("%s %s = %d %s, the exempt admin owes no second factor", c.method, c.path, rec.Code, rec.Body)
+		}
+	}
+	var me struct {
+		TwoFactorRequired bool `json:"twoFactorRequired"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/me", testToken, ""), &me)
+	if me.TwoFactorRequired {
+		t.Error("GET /api/me says the exempt admin owes a second factor")
+	}
+}
+
+func TestAnExemptionOfAnotherAccountLeavesTheAdminRestricted(t *testing.T) {
+	h := exemptAdminAPI(t, "appreview")
+	wantSetupRequired(t, "GET /api/users", doReq(t, h, "GET", "/api/users", testToken, ""))
+}

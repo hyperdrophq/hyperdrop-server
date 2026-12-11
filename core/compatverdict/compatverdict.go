@@ -26,9 +26,13 @@ func MajorMinor(v string) (major, minor int, ok bool) {
 }
 
 // Window is the range of server MAJOR.MINOR a client of one contract works
-// with: its major, and the lowest and highest minor.
+// with: its major, and the lowest and highest minor. An Open window
+// (compatwindow.Opens) has no highest of the client's own: Highest is what
+// the servers this tree knows serve, and every newer server of the major
+// decides for itself.
 type Window struct {
 	Major, Lowest, Highest int
+	Open                   bool
 }
 
 // WindowOf is the window of a client speaking contract: compatwindow.Reach,
@@ -39,7 +43,7 @@ func WindowOf(contract, oldest string) (Window, bool) {
 	if !ok {
 		return Window{}, false
 	}
-	w := Window{Major: major, Lowest: lowest, Highest: highest}
+	w := Window{Major: major, Lowest: lowest, Highest: highest, Open: compatwindow.Opens(contract)}
 	if oMaj, oMin, ok := MajorMinor(oldest); ok && oMaj == major {
 		w.Lowest = max(w.Lowest, oMin)
 	}
@@ -54,18 +58,19 @@ func (w Window) Below(version string) bool {
 	return ok && (major < w.Major || (major == w.Major && minor < w.Lowest))
 }
 
-// Contains says whether a server of version falls inside the window.
+// Contains says whether a server of version falls inside the window; an
+// Open window contains every server of its major from Lowest up.
 func (w Window) Contains(version string) bool {
 	major, minor, ok := MajorMinor(version)
-	return ok && major == w.Major && minor >= w.Lowest && minor <= w.Highest
+	return ok && major == w.Major && minor >= w.Lowest && (w.Open || minor <= w.Highest)
 }
 
-// CompatVerdict is the version verdict on a server of version for a client
-// of contract: compatwindow.Compatible's "ok", "server-outdated",
+// CompatVerdict is a client's version verdict on a server of version, for a
+// client of contract: compatwindow.Accepts's "ok", "server-outdated",
 // "client-outdated" or "unknown" (either version does not read, which
 // pauses nothing), with a server below oldest server-outdated as well.
 func CompatVerdict(version, contract, oldest string) string {
-	v := compatwindow.Compatible(contract, version)
+	v := compatwindow.Accepts(contract, version)
 	if v == compatwindow.OK {
 		if w, ok := WindowOf(contract, oldest); !ok || w.Below(version) {
 			return string(compatwindow.ServerOutdated)

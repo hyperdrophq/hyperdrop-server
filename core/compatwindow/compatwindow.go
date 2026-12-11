@@ -31,3 +31,17 @@ const LegacyWindowMinors = 1
 
 // WidenedAt is the first contract whose builds have width WindowMinors.
 const WidenedAt = "1.6"
+
+// OpenAt is the first contract whose builds split the window by side. A
+// client of OpenAt or newer accepts every newer server of its major and
+// leaves the decision to that server, so an installed app never stops a
+// server release; a server of OpenAt or newer serves clients up to
+// ServeBackMinors older than itself. Toward an older server, and toward a
+// newer client, the width stays WidthOf.
+const OpenAt = "1.10"
+
+// ServeBackMinors is how many minors older than itself a client may be for a
+// server of OpenAt or newer to serve it. It is the server's own rule, so a
+// server release may raise it; a client never reads it to judge a newer
+// server (Accepts).
+const ServeBackMinors = 6

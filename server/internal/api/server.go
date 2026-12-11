@@ -17,6 +17,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 	"hyperdrop/server/internal/volsecret"
 	"hyperdrop/server/internal/webapp"
+	"log"
 	"net/http"
 	"runtime"
 	"sync"
@@ -133,6 +134,12 @@ type Deployment struct {
 	// LiveShareGrace is how long a live share outlives its sharer's
 	// connection; 0 means defaultLiveShareGrace.
 	LiveShareGrace time.Duration
+	// TwoFactorExempt names one account that never owes a second factor:
+	// an administrator among them reaches every route without enrolling,
+	// and signs in with its password alone while it has none. A factor it
+	// does enrol is still asked for. "" names none. It exists for the App
+	// Review server, whose reviewer cannot answer a second factor.
+	TwoFactorExempt string
 	// PushRelay is the relay notifications go through (ParsePushRelay's
 	// answer for HYPERDROP_PUSH_RELAY); "" turns push off.
 	PushRelay string
@@ -222,6 +229,9 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	grace := dep.LiveShareGrace
 	if grace <= 0 {
 		grace = defaultLiveShareGrace
+	}
+	if dep.TwoFactorExempt != "" {
+		log.Printf("two-factor: the account %q owes no second factor (HYPERDROP_TWO_FACTOR_EXEMPT); only an App Review server sets this", dep.TwoFactorExempt)
 	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
 		version: version, dom: dom, ddns: upd, dep: dep, pushRelay: dep.PushRelay,
