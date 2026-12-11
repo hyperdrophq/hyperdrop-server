@@ -17,11 +17,13 @@ import (
 // is never announced, so a device set up later does not replay old ones.
 const Window = 7 * 24 * time.Hour
 
-// Title and Action are the notification's title and its one action, which
-// signs the device out.
+// Title is the notification's title. It carries two actions: Action signs the
+// device out, and Dismiss only closes the notice, so the person who did sign in
+// answers it without coming near Sign Out.
 const (
-	Title  = "A device signed in"
-	Action = "Sign Out"
+	Title   = "A device signed in"
+	Action  = "Sign Out"
+	Dismiss = "It Was Me"
 )
 
 // SignIn is one device another device approved. TokenID is its token, which Sign
