@@ -28,7 +28,7 @@ func TestARefreshRecordsItsTrustChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := db.LoginTrustChanges(now)
-	if err != nil || len(got) != 1 || got[0] != *change {
+	if err != nil || len(got) != 1 || !sameTrustChange(got[0], *change) {
 		t.Fatalf("recorded %+v, %v; want %+v", got, err, *change)
 	}
 	if err := db.RefreshSAMLMetadata(p.ID, *p.VerifiedAt, samlEntity, read, nil); err != nil {
@@ -40,6 +40,13 @@ func TestARefreshRecordsItsTrustChange(t *testing.T) {
 	if later, err := db.LoginTrustChanges(now.Add(loginnotice.TrustChangeShownFor)); err != nil || len(later) != 0 {
 		t.Fatalf("after a week: %+v, %v", later, err)
 	}
+}
+
+// sameTrustChange compares two trust changes by their instant, since a
+// recorded time reads back in another location than the one it was written
+// with.
+func sameTrustChange(a, b loginnotice.TrustChange) bool {
+	return a.Login == b.Login && a.Certificates == b.Certificates && a.Digest == b.Digest && a.At.Equal(b.At)
 }
 
 func TestAnUnreadableTrustChangesValueReadsAsNone(t *testing.T) {
