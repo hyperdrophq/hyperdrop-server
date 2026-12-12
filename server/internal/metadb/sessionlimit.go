@@ -13,8 +13,9 @@ import (
 // sign-in is limited is decided when it is minted, or when its account is
 // bound to such a login, and written on its row:
 //
-//   - a device token ends LimitedDeviceFor after its mint (expires_at; a
-//     device token with none never ends);
+//   - a device token, and an AI app's connection (agentconnections.go),
+//     ends LimitedDeviceFor after its mint (expires_at; one with none
+//     never ends);
 //   - a web session is marked limited (tokens.limited = 1) and its
 //     expires_at is a fixed end no use moves: LimitedWebFor after its
 //     sign-in for a kept one, which ends LimitedWebIdle after its last use
@@ -125,8 +126,9 @@ func limitSignInsTx(tx *sql.Tx, name string, now time.Time) error {
 }
 
 // limitTokensTx gives every sign-in the condition who selects an end counted
-// from now, never later than the end it has: a device token (kind NULL, the
-// only kind besides 'web') ends no later than now + LimitedDeviceFor; a web
+// from now, never later than the end it has: a device token (kind NULL) and
+// an agent connection (kind 'agent') end no later than now +
+// LimitedDeviceFor; a web
 // session (kind 'web') is marked limited and ends no later than now +
 // LimitedWebFor, and a kept one, idle from then on by the limited rule, no
 // later than now + LimitedWebIdle unless used. A public session keeps its
@@ -136,8 +138,8 @@ func limitSignInsTx(tx *sql.Tx, name string, now time.Time) error {
 func limitTokensTx(tx *sql.Tx, with, who string, args []any, now time.Time) error {
 	at := func(i int) string { return "?" + strconv.Itoa(len(args)+i) }
 	if _, err := tx.Exec(with+` UPDATE tokens SET expires_at = CASE WHEN expires_at IS NULL OR expires_at > `+at(1)+
-		` THEN `+at(1)+` ELSE expires_at END WHERE kind IS NULL AND (`+who+`)`,
-		append(slices.Clone(args), toNS(now.Add(LimitedDeviceFor)))...); err != nil {
+		` THEN `+at(1)+` ELSE expires_at END WHERE (kind IS NULL OR kind = `+at(2)+`) AND (`+who+`)`,
+		append(slices.Clone(args), toNS(now.Add(LimitedDeviceFor)), TokenKindAgent)...); err != nil {
 		return err
 	}
 	_, err := tx.Exec(with+` UPDATE tokens SET limited = 1,
@@ -157,7 +159,8 @@ func WebSessionIdle(keep, limited bool) time.Duration {
 }
 
 // tokenRenewAt is the end a token row's list entry names: a device token's
-// expires_at, a limited web session's; nil otherwise.
+// or an agent connection's expires_at, a limited web session's; nil
+// otherwise.
 func tokenRenewAt(tok Token) *time.Time {
 	if tok.ExpiresAt.IsZero() || (tok.Kind == TokenKindWeb && !tok.Limited) {
 		return nil
@@ -169,10 +172,18 @@ func tokenRenewAt(tok Token) *time.Time {
 // Ended reports that the sign-in has ended at now, its row not yet pruned,
 // by the rule the lookups apply: a device token past its end (ExpiresAt; a
 // zero end is none), a web session past its idle limit or its end, or
-// missing either, as UserByWebSession and TokenHolder refuse one.
+// missing either, as UserByWebSession and TokenHolder refuse one, and an
+// agent connection past its end or, uncollected, past its time to be
+// collected (IdleUntil), or one a device allowed whose device is gone
+// (agentOrphaned).
 func (t Token) Ended(now time.Time) bool {
-	if t.Kind == TokenKindWeb {
+	switch t.Kind {
+	case TokenKindWeb:
 		return t.IdleUntil.IsZero() || t.ExpiresAt.IsZero() || !now.Before(t.IdleUntil) || !now.Before(t.ExpiresAt)
+	case TokenKindAgent:
+		if (!t.IdleUntil.IsZero() && !now.Before(t.IdleUntil)) || agentOrphaned(t.SignInMethod, t.ViaToken != "") {
+			return true
+		}
 	}
 	return !t.ExpiresAt.IsZero() && !now.Before(t.ExpiresAt)
 }

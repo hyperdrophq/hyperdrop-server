@@ -62,6 +62,23 @@ var byteRoutes = map[string]string{
 	"GET /login/{id}/callback": "none",
 	"POST /login/{id}/acs":     "none",
 	"GET /login/{id}/metadata": "none",
+	// An AI app's endpoint, its discovery and its sign-in. A tool that reads
+	// a file reaches it through the /api route it calls in process, which
+	// writes the entry (apiByteRoutes, the AI app's rows).
+	"POST /mcp":         "none",
+	"POST /mcp/{key}":   "none",
+	"GET /mcp":          "none",
+	"GET /mcp/{key}":    "none",
+	"DELETE /mcp":       "none",
+	"DELETE /mcp/{key}": "none",
+	"GET /.well-known/oauth-protected-resource":           "none",
+	"GET /.well-known/oauth-protected-resource/mcp":       "none",
+	"GET /.well-known/oauth-protected-resource/mcp/{key}": "none",
+	"GET /.well-known/oauth-authorization-server":         "none",
+	"POST /oauth/register":                                "none",
+	"GET /oauth/authorize":                                "none",
+	"POST /oauth/approve":                                 "none",
+	"POST /oauth/token":                                   "none",
 	// The SCIM endpoint: a directory's pushes, recorded by auditSCIMEffect.
 	"GET /scim/v2/ServiceProviderConfig": "none",
 	"GET /scim/v2/ResourceTypes":         "none",
@@ -130,8 +147,9 @@ type accessRow struct {
 
 // The readers a row drives a route as: the share's owner (by any
 // credential), alice (a person the share is shared with) by her device
-// token, a download ticket, a grant cookie, a named site grant or her web
-// session, a visitor by the link, and a link unfurler.
+// token, a download ticket, a grant cookie, a named site grant, her web
+// session or her AI app's connection (a tool of the MCP endpoint, which
+// calls the route in process), a visitor by the link, and a link unfurler.
 const (
 	asOwner     = "owner"
 	asBearer    = "bearer"
@@ -139,6 +157,7 @@ const (
 	asGrant     = "grant cookie"
 	asSiteGrant = "named site grant"
 	asSession   = "web session"
+	asAIApp     = "AI app"
 	asVisitor   = "visitor"
 	asUnfurler  = "unfurler"
 )
@@ -150,6 +169,9 @@ const (
 // are off, so no grant cookie reaches it. Every /api bytes route names the
 // web session: its row reads through it where cookieRoutes classes the
 // route cookieJSON, and shows the refusal, with no entry, where it does not.
+// Every /api bytes route a tool of the MCP endpoint calls (agentRoutes)
+// names the AI app, driven through /mcp, so the in-process call is shown to
+// write the entry the route writes.
 var byteRouteReaders = map[string][]string{
 	routeView:     {asOwner, asBearer, asGrant, asVisitor},
 	routeDownload: {asOwner, asBearer, asTicket, asGrant, asVisitor},
@@ -161,7 +183,7 @@ var byteRouteReaders = map[string][]string{
 	routeUnlock:   {asVisitor},
 	routeShare:    {asOwner, asBearer, asGrant, asVisitor},
 	routeReceive:  {asVisitor},
-	routeText:     {asOwner, asBearer, asSession},
+	routeText:     {asOwner, asBearer, asSession, asAIApp},
 	routeSource:   {asBearer, asSession},
 }
 
@@ -406,6 +428,48 @@ func (x *accessFix) do(t *testing.T, q accessReq) *httptest.ResponseRecorder {
 		t.Fatalf("%s %s did not answer", q.method, q.target)
 	}
 	return rec
+}
+
+// agentConnection mints a collected AI app's connection for the account
+// name, allowed by one of its devices straight in the database, so its
+// sign-in writes no entry.
+func (x *accessFix) agentConnection(t *testing.T, name string) string {
+	t.Helper()
+	u, err := x.db.User(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var approver string
+	for _, tok := range u.Tokens {
+		if tok.Kind == "" && tok.SignInMethod != metadb.SignInMethodPhone {
+			approver = tok.ID
+			break
+		}
+	}
+	if approver == "" {
+		t.Fatalf("%s holds no device to allow an AI app", name)
+	}
+	_, raw, _, _, err := x.db.MintAgentConnectionApprovedBy(name, approver, "AI app · Claude (claude.ai)", now, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.db.ConfirmAgentConnection(raw, now); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// readTextByAIApp calls the read_text tool of the MCP endpoint on share id
+// with the AI app's connection raw and fails unless the note comes back.
+func (x *accessFix) readTextByAIApp(t *testing.T, raw, id string) {
+	t.Helper()
+	rec := x.do(t, accessReq{method: "POST", host: hopApp, target: "/mcp", token: raw, agent: "Claude-User",
+		body:   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_text","arguments":{"id":"` + id + `"}}}`,
+		header: map[string]string{"Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "the note") || strings.Contains(rec.Body.String(), `"isError":true`) {
+		t.Fatalf("read_text = %d %s", rec.Code, rec.Body)
+	}
 }
 
 // get is a GET of target on the file origin, carrying token.
@@ -801,6 +865,18 @@ var accessRows = []accessRow{
 	{"the owner reads a text share", routeText, asOwner,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "text", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["text"] + "/text", token: testToken}), 200)
+		},
+		nil},
+	{"alice's AI app reads a text share", routeText, asAIApp,
+		func(t *testing.T, x *accessFix) {
+			x.readTextByAIApp(t, x.agentConnection(t, "alice"), x.ids["text"])
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, x.ids["text"], "note.txt")}
+		}},
+	{"the owner's AI app reads a text share", routeText, asOwner,
+		func(t *testing.T, x *accessFix) {
+			x.readTextByAIApp(t, x.agentConnection(t, metadb.DefaultAdminName), x.ids["text"])
 		},
 		nil},
 	{"alice reads a file in a server folder", routeSource, asBearer,
@@ -1269,7 +1345,7 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 	driven := map[string]bool{}
 	drivenAs := map[[2]string]bool{}
 	known := map[string]bool{asOwner: true, asBearer: true, asTicket: true, asGrant: true,
-		asSiteGrant: true, asSession: true, asVisitor: true, asUnfurler: true}
+		asSiteGrant: true, asSession: true, asAIApp: true, asVisitor: true, asUnfurler: true}
 	for _, row := range accessRows {
 		driven[row.Route] = true
 		drivenAs[[2]string{row.Route, row.Reader}] = true
@@ -1280,6 +1356,9 @@ func TestEveryPublicRouteIsClassifiedForTheAuditLog(t *testing.T) {
 	for key, class := range apiByteRoutes {
 		if class == "bytes" && !slices.Contains(byteRouteReaders[key], asSession) {
 			t.Errorf("%s answers file content, but byteRouteReaders does not name the web session for it", key)
+		}
+		if class == "bytes" && agentRoutes[key] && !slices.Contains(byteRouteReaders[key], asAIApp) {
+			t.Errorf("%s answers file content to a tool of the MCP endpoint, but byteRouteReaders does not name the AI app for it", key)
 		}
 	}
 	for route, readers := range byteRouteReaders {

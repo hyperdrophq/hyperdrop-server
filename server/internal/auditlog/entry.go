@@ -43,6 +43,7 @@ const (
 const (
 	ViaToken      = "token"       // a device's bearer token
 	ViaWebSession = "web-session" // the web client's session cookie
+	ViaAIApp      = "ai-app"      // an AI app's connection at the MCP endpoint
 	ViaTicket     = "ticket"      // a web-issued download ticket
 	ViaGrant      = "grant"       // a named person's access cookie
 	ViaLink       = "link"        // a public link

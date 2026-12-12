@@ -100,11 +100,15 @@ func (h *handler) auditEntry(r *http.Request, action string, w auditWhat) auditl
 	return e
 }
 
-// signedInVia is how the request's signed-in account came: its web session
-// or a device token.
+// signedInVia is how the request's signed-in account came: its web session,
+// an AI app's connection (a tool of the MCP endpoint calling the route in
+// process) or a device token.
 func (h *handler) signedInVia(r *http.Request) string {
-	if h.callerToken(r).Kind == metadb.TokenKindWeb {
+	switch h.callerToken(r).Kind {
+	case metadb.TokenKindWeb:
 		return auditlog.ViaWebSession
+	case metadb.TokenKindAgent:
+		return auditlog.ViaAIApp
 	}
 	return auditlog.ViaToken
 }

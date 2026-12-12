@@ -149,6 +149,24 @@ func must(t *testing.T, what string, rec *httptest.ResponseRecorder, code int) {
 // gets.
 const rowBrowser = webSignInLabelPrefix + "Chrome on Windows"
 
+// rowAIApp is the label an AI app's connection of the rows gets.
+const rowAIApp = agentLabelPrefix + "Claude (claude.ai)"
+
+// agentRowApprove registers an AI app and posts its sign-in page's answer
+// for resource ("" for the plain MCP address).
+func agentRowApprove(t *testing.T, x *rowFix, resource, answer string) {
+	t.Helper()
+	rec := x.app(t, "POST", "/oauth/register", "", `{"client_name":"Claude","redirect_uris":["`+agentTestRedirect+`"]}`, "")
+	must(t, "register", rec, 201)
+	var client struct {
+		ClientID string `json:"client_id"`
+	}
+	unmarshal(t, rec, &client)
+	_, challenge := pkce()
+	must(t, "approve", x.app(t, "POST", "/oauth/approve", "", `{"client_id":"`+client.ClientID+`","redirect_uri":"`+
+		agentTestRedirect+`","code_challenge":"`+challenge+`","resource":"`+resource+`",`+answer+`}`, ""), 200)
+}
+
 // The passwords and codes the rows use.
 const (
 	rowNewPassword = "Correct-Horse-Battery-9"
@@ -273,6 +291,29 @@ var securityRows = []auditRow{
 			must(t, "sign-in", x.web(t, "POST", "/api/web/session", "", `{"username":"alice","password":"alice-pw"}`), 200)
 		},
 		Want: []entryWant{signedInAs("alice", "password", rowBrowser)},
+	},
+	{
+		Name: "an AI app's password sign-in",
+		Do: func(t *testing.T, x *rowFix) {
+			agentRowApprove(t, x, "", `"username":"alice","password":"alice-pw"`)
+		},
+		Want: []entryWant{signedInAs("alice", "password", rowAIApp)},
+	},
+	{
+		Name: "an AI app a device allowed",
+		Setup: func(t *testing.T, x *rowFix) {
+			rec := x.app(t, "POST", "/api/me/agent-links", x.f.aliceDevice, "", "")
+			must(t, "connect address", rec, 201)
+			var link struct {
+				URL string `json:"url"`
+			}
+			unmarshal(t, rec, &link)
+			x.vals["link"] = link.URL
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			agentRowApprove(t, x, x.vals["link"], `"allow":true`)
+		},
+		Want: []entryWant{signedInAs("alice", "approved", rowAIApp)},
 	},
 	{
 		Name: "a wrong password for an account",

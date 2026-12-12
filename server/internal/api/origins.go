@@ -143,10 +143,16 @@ func isPagePath(path string) bool {
 	// login's ACS and metadata, whose addresses the provider is given on
 	// the app origin. /scim/ is the company login's SCIM endpoint, whose
 	// address the administrator gives the provider on the app origin.
+	// /oauth/ is an AI app's sign-in page, which takes a password, and the
+	// calls behind it; /mcp and its discovery documents are that app's
+	// endpoint, which answers an account's shares and so never lives beside
+	// uploaded pages.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
 		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, reaccessPrefix) ||
 		strings.HasPrefix(path, "/receive/") || strings.HasPrefix(path, "/login/") ||
 		strings.HasPrefix(path, "/scim/") ||
+		strings.HasPrefix(path, "/oauth/") || path == "/mcp" || strings.HasPrefix(path, "/mcp/") ||
+		strings.HasPrefix(path, "/.well-known/oauth-") ||
 		path == "/" || path == "/join" || path == "/app" || strings.HasPrefix(path, "/app/")
 }
 

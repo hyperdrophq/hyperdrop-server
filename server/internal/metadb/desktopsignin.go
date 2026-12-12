@@ -72,8 +72,8 @@ func (db *DB) MintDesktopSignIn(name, approverID, label, platform, addrMark stri
 	err = db.write(func(tx *sql.Tx) error {
 		var approverLabel string
 		var method sql.NullString
-		err := tx.QueryRow(`SELECT label, sign_in_method FROM tokens WHERE id = ? AND username = ? AND kind IS NOT ?`,
-			approverID, name, TokenKindWeb).Scan(&approverLabel, &method)
+		err := tx.QueryRow(`SELECT label, sign_in_method FROM tokens WHERE id = ? AND username = ? AND kind IS NULL`,
+			approverID, name).Scan(&approverLabel, &method)
 		if errors.Is(err, sql.ErrNoRows) || method.String == SignInMethodPhone {
 			return ErrNoSuchToken
 		}

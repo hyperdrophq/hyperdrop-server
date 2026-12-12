@@ -85,13 +85,13 @@ func insertTokenRow(tx *sql.Tx, name, label string, createdAt time.Time) (raw, i
 
 // trimTokens brings the account back to MaxTokensPerAccount sign-ins.
 // Past it, it first deletes every sign-in of the account that has ended at
-// now (Token.Ended's rule, the rows PruneEndedTokens and PruneWebSessions
-// delete), so no live device goes while an ended row remains. It then signs
-// out the least recently used tokens still past the cap, never one keep
-// names and never one that signed in a computer by phone or a web session
-// still listed (via_token): deleting it would detach those from the cascade
-// that revokes them with it (RevokeTokenCascade), so the next least
-// recently used token goes instead.
+// now (Token.Ended's rule, the rows PruneEndedTokens, PruneWebSessions and
+// PruneAgentConnections delete), so no live device goes while an ended row
+// remains. It then signs out the least recently used tokens still past the
+// cap, never one keep names and never one that signed in a computer by
+// phone, a web session or an agent connection still listed (via_token):
+// deleting it would detach those from the cascade that revokes them with it
+// (RevokeTokenCascade), so the next least recently used token goes instead.
 func trimTokens(tx *sql.Tx, name string, now time.Time, keep []string) error {
 	var n int
 	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
@@ -102,8 +102,9 @@ func trimTokens(tx *sql.Tx, name string, now time.Time, keep []string) error {
 	}
 	ended, err := queryStrings(tx, `SELECT id FROM tokens WHERE username = ?1 AND (
 		(kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?2)
-		OR (kind = ?3 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2)))`,
-		name, toNS(now), TokenKindWeb)
+		OR (kind = ?3 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2))
+		OR (kind = ?4 AND (idle_until <= ?2 OR expires_at <= ?2 OR (sign_in_method = ?5 AND via_token IS NULL))))`,
+		name, toNS(now), TokenKindWeb, TokenKindAgent, SignInMethodApproved)
 	if err != nil {
 		return err
 	}
@@ -121,8 +122,8 @@ func trimTokens(tx *sql.Tx, name string, now time.Time, keep []string) error {
 	}
 	ids, err := queryStrings(tx, `SELECT id FROM tokens AS t WHERE username = ?
 		AND NOT EXISTS (SELECT 1 FROM tokens AS d WHERE d.username = t.username AND d.via_token = t.id
-			AND (d.sign_in_method = ? OR d.kind = ?))
-		ORDER BY coalesce(last_used_at, created_at), id`, name, SignInMethodPhone, TokenKindWeb)
+			AND (d.sign_in_method = ? OR d.kind IN (?, ?)))
+		ORDER BY coalesce(last_used_at, created_at), id`, name, SignInMethodPhone, TokenKindWeb, TokenKindAgent)
 	if err != nil {
 		return err
 	}
@@ -336,8 +337,8 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 // RevokeTokenCascade deletes one of the account's tokens together with the
 // tokens it approved (via_token), followed transitively, in one transaction,
 // and answers every id it deleted, tokenID first. A dependent signed in by
-// phone (sign_in_method 'phone') or a web session always goes, and the walk
-// continues through it. Any other dependent, a phone linked through Sign In
+// phone (sign_in_method 'phone'), a web session or an agent connection
+// always goes, and the walk continues through it. Any other dependent, a phone linked through Sign In
 // a Phone, goes only when its id is in alsoLinked, and the walk continues
 // through it only then; an id in alsoLinked that the walk does not reach is
 // ignored. Every id is collected before any row is deleted, because a delete
@@ -378,7 +379,7 @@ func (db *DB) RevokeTokenCascade(name, tokenID string, alsoLinked []string) (rev
 					return nil
 				}
 				seen[id] = true
-				if method == SignInMethodPhone || kind == TokenKindWeb || listed[id] {
+				if method == SignInMethodPhone || kind == TokenKindWeb || kind == TokenKindAgent || listed[id] {
 					ids = append(ids, id)
 				}
 				return nil

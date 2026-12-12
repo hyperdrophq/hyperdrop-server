@@ -28,6 +28,7 @@ machine-readable error code in [§ Error codes](#error-codes).
 - [Linked shares](#linked-shares)
 - [Live shares](#live-shares)
 - [Server administration](#server-administration)
+- [AI apps (MCP)](#ai-apps-mcp)
 - [Push notifications](#push-notifications)
 - [Public routes](#public-routes)
 - [The load guard](#the-load-guard)
@@ -1009,7 +1010,7 @@ bucket. Uploads are not rate-limited: an account's quota bounds the bytes.
 | Call | Behaviour |
 |---|---|
 | `GET /api/me` | *Compressed.* The calling account (below). Never judged against the version window. |
-| `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken","method","approvedBy","kind","renewAt"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link; `method` is `phone` for a computer a phone [signed in](#signing-a-computer-in-with-a-phone) and `provider` for an app a [company login signed in](#signing-an-app-in-with-a-company-login) or a web session a company login signed in, and `approvedBy` the approving device's label at the approval, kept after that device goes, or for an app a company login signed in by a typed code `a browser with a typed code`; `kind` is `web` for a browser's [web session](#web-sessions), a device token carrying none. `renewAt` is when the sign-in ends whatever its use, RFC 3339 in UTC: a sign-in a company login with no directory signed in ends on a schedule (an app's token 30 days after it was minted, a browser kept signed in 7 days after it signed in), and a computer, browser or phone such a sign-in approved ends no later than its approver; past it the token answers `401` like a signed-out one. Each is omitted when empty. |
+| `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken","method","approvedBy","kind","renewAt"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link; `method` is `phone` for a computer a phone [signed in](#signing-a-computer-in-with-a-phone) and `provider` for an app a [company login signed in](#signing-an-app-in-with-a-company-login) or a web session a company login signed in, and `approvedBy` the approving device's label at the approval, kept after that device goes, or for an app a company login signed in by a typed code `a browser with a typed code`; `kind` is `web` for a browser's [web session](#web-sessions) and `agent` for an AI app's [connection](#an-agent-connection), a device token carrying none. `renewAt` is when the sign-in ends whatever its use, RFC 3339 in UTC: a sign-in a company login with no directory signed in ends on a schedule (an app's token 30 days after it was minted, a browser kept signed in 7 days after it signed in), and a computer, browser or phone such a sign-in approved ends no later than its approver; past it the token answers `401` like a signed-out one. Each is omitted when empty. |
 | `DELETE /api/me/tokens/{id}` `?alsoLinked=<id>,<id>` | Signs one device of the account out → `204`, together with what it signed in, in one transaction. Following `viaToken` from the revoked token, transitively, every computer [signed in by phone](#signing-a-computer-in-with-a-phone) (`method:"phone"`) and every web session goes with it, even when a device signs itself out. A phone it [signed in](#signing-in-a-phone-from-a-signed-in-device) through a device link goes only when its id is listed in the optional `alsoLinked` (comma-separated ids, empty items ignored, read up to the account's device limit of items), and what that phone signed in is followed only then; a listed id the cascade does not reach is ignored, and `alsoLinked` is ignored when the caller revokes itself. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
 | `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. From a [web session](#web-sessions) the answer is `{"signedOutOthers":true}` with no token, and the browser gets a new session of the same kind, label and sign-in time in a new cookie. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Either way the change ends every device link not yet collected (shown, claimed or approved), and the phone's poll answers `404 device-link-invalid`. Any password change clears a pending invite. |
 | `GET /api/local-addresses` | `{"addresses":["192.168.1.20:443",…]}`: the server's private, non-loopback IPv4 interface addresses joined with its HTTPS port, so a client on the same network can upload over the LAN. A client should treat each as a hint and use it only after a TLS handshake for the server's public name succeeds against it. Any signed-in account; `null` on a server with no domain or no such address. Not on the unauthenticated health route, so the LAN layout is not disclosed to strangers. |
@@ -2034,6 +2035,7 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
 | `channel` | The install manager that owns the binary (`synology`: update it in Package Center). |
 | `platform` | `dsm7` or `dsm6` on a Synology package. |
 | `sources` | `true` when the server has at least one linked-share root. |
+| `aiApps` | Contract 1.10: `true` while AI apps may connect at `/mcp` ([§ AI apps (MCP)](#ai-apps-mcp)). |
 | `web` | `true` when `/app` serves the [web client](#the-web-client): its switch is on and a bundle this server serves is installed. |
 | `loginProviders` | Contract 1.9: the company logins an app can [sign in with](#signing-an-app-in-with-a-company-login) now, `[{"id","kind","name","label"}]`, the list `GET /api/web/login-options` answers. `kind` is an open string (`slack` today; an app shows a kind it does not know as `Continue with <name>`), `name` the kind's own name and `label` the workspace's. Omitted when there is none. |
 
@@ -2066,8 +2068,8 @@ shares.
 
 | Call | Behaviour |
 |---|---|
-| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable","desktopSignIn","defaultGroups","codeSignIn"}` (plus `"requireTwoFactor":true` while that switch is on; contract 1.9 adds `"whoSeesWhom"`, `nobody`, `group` or `everyone` as [Sharing with people](#sharing-with-people) describes, `nobody` while it was never written, omitted only when it cannot be read, and `"sharingPaused":true` while sharing with people is paused; and the [audit log](#the-audit-log-switch)'s `"auditLog":true` and `"auditState"` while it is on, `"auditRetentionDays"` (the retention chosen, a lowered one while it waits), `"auditEntries"` and `"auditBytes"` while it is on or has a file, and `"auditRetentionEraseFrom"` (RFC 3339), `"auditRetentionChangedBy"` (a username) and `"auditRetentionInEffectDays"` (the retention that keeps entries until then) only while a lowered retention waits to take effect, each absent otherwise), plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). `desktopSignIn` is whether a computer may [sign in with a phone](#signing-a-computer-in-with-a-phone): `true` unless an administrator turned it off. `domainChanges` (omitted when empty) lists the moves of the server's address in the last 7 days, at most 8, oldest first, each `{"key","title","body","at"}`. `loginTrustNotices` (contract 1.9, omitted when empty) lists the SAML logins' trust changes of the last 7 days, at most 8, oldest first, each a daily metadata read taking up other certificates or another sign-in address, `{"key","title","body","at"}`; a change of a login since deleted is left out. |
-| `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool,"desktopSignIn":bool,"requireTwoFactor":bool,"defaultGroups":["<group id>",…],"codeSignIn":bool,"whoSeesWhom":"nobody"\|"group"\|"everyone","auditLog":bool,"auditRetentionDays":n}` | Admin. `requireTwoFactor` turns on the rule that any account without a confirmed second factor that signs in after the switch is turned on must enrol first (devices signed in earlier keep working; off lifts it at once). An account that is not an administrator, is bound to a company login and has no password of its own is not held by it: the company login stands in for the factor, and the account is held from its next request once it is unlinked. The body carries the caller's own `currentPassword` and `totp` (headers `X-HyperDrop-Password` and `X-HyperDrop-TOTP` on the web route), required; a refusal the request would get anyway comes first and spends no code. Any field may be left out, not all of them. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. Turning `desktopSignIn` off drops every computer's sign-in request waiting. A body that names none or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then no switch moves. `webApp` and `desktopSignIn` switch on every server. `defaultGroups` is the group ids an account an administrator creates joins when its form names none, besides Everyone, which every account is in; with none stored it reads as none, as `[]` does, and a group deleted leaves the list. An id that is no group is `404 not-found`, before the step-up is read, so it spends no code. `GET` answers it as `"defaultGroups":[ids]`. `codeSignIn` (contract 1.9) allows an app with no browser to [sign in with the company login](#signing-an-app-in-with-a-company-login) by a typed code; off until turned on. `whoSeesWhom` (contract 1.9) sets who sees whom; a value that is none of the three is `400 invalid`, before the step-up is read. A change opens no share and closes none. `auditLog` and `auditRetentionDays` (contract 1.9) are the [audit log](#the-audit-log-switch)'s switch and retention. |
+| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable","desktopSignIn","defaultGroups","codeSignIn"}` (plus `"requireTwoFactor":true` while that switch is on; `"aiApps":true` while [AI apps](#ai-apps-mcp) may connect; contract 1.9 adds `"whoSeesWhom"`, `nobody`, `group` or `everyone` as [Sharing with people](#sharing-with-people) describes, `nobody` while it was never written, omitted only when it cannot be read, and `"sharingPaused":true` while sharing with people is paused; and the [audit log](#the-audit-log-switch)'s `"auditLog":true` and `"auditState"` while it is on, `"auditRetentionDays"` (the retention chosen, a lowered one while it waits), `"auditEntries"` and `"auditBytes"` while it is on or has a file, and `"auditRetentionEraseFrom"` (RFC 3339), `"auditRetentionChangedBy"` (a username) and `"auditRetentionInEffectDays"` (the retention that keeps entries until then) only while a lowered retention waits to take effect, each absent otherwise), plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). `desktopSignIn` is whether a computer may [sign in with a phone](#signing-a-computer-in-with-a-phone): `true` unless an administrator turned it off. `domainChanges` (omitted when empty) lists the moves of the server's address in the last 7 days, at most 8, oldest first, each `{"key","title","body","at"}`. `loginTrustNotices` (contract 1.9, omitted when empty) lists the SAML logins' trust changes of the last 7 days, at most 8, oldest first, each a daily metadata read taking up other certificates or another sign-in address, `{"key","title","body","at"}`; a change of a login since deleted is left out. |
+| `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool,"desktopSignIn":bool,"requireTwoFactor":bool,"defaultGroups":["<group id>",…],"codeSignIn":bool,"whoSeesWhom":"nobody"\|"group"\|"everyone","auditLog":bool,"auditRetentionDays":n,"aiApps":bool}` | Admin. `requireTwoFactor` turns on the rule that any account without a confirmed second factor that signs in after the switch is turned on must enrol first (devices signed in earlier keep working; off lifts it at once). An account that is not an administrator, is bound to a company login and has no password of its own is not held by it: the company login stands in for the factor, and the account is held from its next request once it is unlinked. The body carries the caller's own `currentPassword` and `totp` (headers `X-HyperDrop-Password` and `X-HyperDrop-TOTP` on the web route), required; a refusal the request would get anyway comes first and spends no code. Any field may be left out, not all of them. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. Turning `desktopSignIn` off drops every computer's sign-in request waiting. A body that names none or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then no switch moves. `webApp` and `desktopSignIn` switch on every server. `defaultGroups` is the group ids an account an administrator creates joins when its form names none, besides Everyone, which every account is in; with none stored it reads as none, as `[]` does, and a group deleted leaves the list. An id that is no group is `404 not-found`, before the step-up is read, so it spends no code. `GET` answers it as `"defaultGroups":[ids]`. `codeSignIn` (contract 1.9) allows an app with no browser to [sign in with the company login](#signing-an-app-in-with-a-company-login) by a typed code; off until turned on. `whoSeesWhom` (contract 1.9) sets who sees whom; a value that is none of the three is `400 invalid`, before the step-up is read. A change opens no share and closes none. `auditLog` and `auditRetentionDays` (contract 1.9) are the [audit log](#the-audit-log-switch)'s switch and retention. |
 | `POST /api/server/sharing-pause` `{"paused":bool,"currentPassword","totp"}` | Admin, contract 1.9, with the [step-up](#step-up). `paused:true` pauses [sharing with people](#sharing-with-people): every grant cookie ends, and Shared with me answers its feed `reset:true` once; `paused:false` resumes, with one more reset. Pausing a paused server or resuming a running one changes nothing. → the `GET /api/server/settings` document. A body without `paused`, or otherwise malformed → `400 invalid`, before the step-up is read. |
 | `POST /api/server/who-sees-whom/answer` `{"answer","everyone":true}` | Admin, contract 1.9, no step-up: the Yes to the question the second account's create asks (`POST /api/users`). `answer` is that create's `whoSeesWhomAnswer`, a one-time capability held in memory: 32 random bytes, 10 minutes, bound to the account and the token that made the create, gone after its first presentation whoever presents it; at most 4 live per account and 64 per server. A live answer of this caller's token sets who sees whom to `everyone` → the `GET /api/server/settings` document. An answer spent, expired, forgotten by a restart or presented by any other token → `404 not-found` (the client then offers the setting with its step-up). The answer applies only while who sees whom still reads `nobody`: a mode chosen after the create stands, and the answer is refused `409 who-sees-whom-changed` ("Who sees whom was changed after this person was added. Change it in Team settings."); a refused or failed write spends the answer too. `everyone` other than `true`, or a malformed body → `400 invalid`. |
 | `POST /api/server/update` | Admin, never judged against the version window (it is how a server that is too old is fixed). The body is the new server binary, uncompressed, at most 256 MiB. Headers: `X-HyperDrop-Password` and `X-HyperDrop-TOTP` (the step-up, carried in headers because the body is the binary), `X-HyperDrop-Signature` (the release signature file, standard base64), and optionally `X-HyperDrop-Arch`. → `202 {"staged":true,"bytes","startedAt"}`; the swap, the restart and the health check happen after the response, so watch `GET /api/health` for the new `version`. |
@@ -2150,7 +2152,7 @@ sign-in; by address, the `User-Agent` cut to 200 bytes and the first 16 hex char
 hash, HMAC under the server's own secret, of the visitor cookie or, without one, of the address
 and browser string, which groups one browser's entries and cannot be turned back into the cookie),
 `operator` (a command on the box), `system` (the server itself) or `directory` (a company login's
-directory, by the login's name and, for an entry a SCIM request writes, that request's address: the provider's, or the administrator's for an activation). `via` says how the actor was known: `token`, `web-session`, `ticket`, `grant`, `link`,
+directory, by the login's name and, for an entry a SCIM request writes, that request's address: the provider's, or the administrator's for an activation). `via` says how the actor was known: `token`, `web-session`, `ai-app` (an [AI app's connection](#an-agent-connection)), `ticket`, `grant`, `link`,
 `file-link`, `inbox`, `setup-link`, `scim` or `cli`. The `kind` filter names five groups of actions:
 `security` (sign-ins, sign-outs, password and second-factor changes, elevation, and `audit-gap`),
 `admin` (accounts, groups, company logins and their SCIM token minted or revoked, never the token itself, server settings, the audit log's own switch,
@@ -2306,6 +2308,107 @@ leave the server except in the requests they exist for.
 `GET /api/local-addresses`, `GET /api/downloads` and `POST /api/speedtest` are described in
 [§ Your account](#your-account), [§ Editing a share](#editing-a-share) and
 [§ Upload speed probe](#upload-speed-probe).
+
+## AI apps (MCP)
+
+Contract 1.10. The server is a remote [Model Context Protocol](https://modelcontextprotocol.io)
+server at `https://<domain>/mcp`, for an AI app that runs in its vendor's cloud and so cannot run
+the `hyperdrop mcp` program: Claude on a phone or on the web, and any other client of remote MCP.
+The person adds that address to the AI app as a connector; the app signs in through OAuth 2.1 on
+this server, which is its own authorization server, and then calls tools. The AI app's service
+reaches the server from the internet, so the server needs a name with a certificate, reachable on
+port 443.
+
+`GET /api/health` answers `"aiApps":true` while the endpoint is on. An administrator turns it off
+and on with `aiApps` in `PATCH /api/server/settings` (`GET` answers it while on); a server that
+stores no choice has it on. Turning it off signs out every AI app on the server at once, and while
+it is off every route of this section answers `403 agents-off` (`POST /oauth/token` in OAuth's
+shape, `403 {"error":"access_denied"}`).
+
+### An agent connection
+
+An AI app's sign-in is an **agent connection**: a credential that starts `hd_a_`, which only
+`/mcp` accepts. Every `/api` route answers it `401`, and `/mcp` answers a device's token or a web
+session `401`. It is listed in [`GET /api/me/tokens`](#your-account) with `"kind":"agent"` and the
+label `AI app · <name> (<host>)`, the name being the one the app registered and the host the one
+it returns to; `DELETE /api/me/tokens/{id}` signs it out, and so does a password change, like any
+device. It ends as a device token ends: never for one signed in with the password, no later than
+the device that allowed it, and within 30 days while the account's company login limits its
+sign-ins. There is no refresh token.
+
+An agent connection acts as its account with two limits: it calls only the routes the tools below
+are built on, and never an administrator's route, whatever the account's role (`403
+agent-refused`). An account that owes a second factor is refused at the sign-in page (`403
+two-factor-setup-required`), and a connection made before it owed one is refused as on every
+route.
+
+### Signing in an AI app
+
+| Route | |
+|---|---|
+| `POST /mcp`, `POST /mcp/{key}` | The endpoint. Without a valid agent connection → `401 agent-sign-in-required` with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp[/<key>]", scope="hyperdrop"`, which is where an AI app starts. |
+| `GET /mcp`, `GET /mcp/{key}`, `DELETE /mcp`, `DELETE /mcp/{key}` | `405`: the endpoint keeps no stream and no session. |
+| `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource/mcp/{key}` | RFC 9728. `{"resource","authorization_servers":["<base>"],"scopes_supported":["hyperdrop"],"bearer_methods_supported":["header"],"resource_name":"HyperDrop"}`; `resource` is the address exactly as the app was given it, key included. |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414: the endpoints below, `code` and `authorization_code` only, PKCE `S256` only, public clients only (`none`), and `authorization_response_iss_parameter_supported`. |
+| `POST /oauth/register` `{"client_name","redirect_uris":[…]}` | RFC 7591, open. → `201 {"client_id","client_id_issued_at","client_name","redirect_uris","token_endpoint_auth_method":"none","grant_types":["authorization_code"],"response_types":["code"]}`. The server stores nothing: the client id is the registration itself, signed by this server. One to five redirect URIs, each `https`, `http` on the loopback (any port matches), or an app's own scheme, without a fragment; anything else → `400` with OAuth's `invalid_redirect_uri` or `invalid_client_metadata`. Other registration fields are ignored. |
+| `GET /oauth/authorize?response_type=code&client_id=&redirect_uri=&code_challenge=&code_challenge_method=S256&state=&resource=` | The sign-in page, on the app origin, never framed. An unknown client or a redirect URI it did not register is answered on the page (`400`), never redirected; every other fault goes back to the redirect URI as an OAuth `error`. `resource`, when sent, is the endpoint's address on this server. |
+| `POST /oauth/approve` `{"client_id","redirect_uri","code_challenge","state","resource","allow":true}` or `{…,"username","password","totp"}` | The page's own call, refused from any other origin (`403 agent-sign-in-refused`). → `200 {"redirect"}`, the redirect URI with `code`, `state` and `iss`. With a password it is a sign-in like [login](#signing-in): the same refusals (`bad-credentials`, `totp-required`, `totp-invalid`, `account-disabled`, `sign-in-off`) and the same [lockouts](#lockouts-and-rate-limits). With `allow` the `resource` must carry a live connect key (below), else `410 agent-link-expired`. A request the page could not have made → `400 agent-sign-in-invalid`. |
+| `POST /oauth/token` | Form-encoded `grant_type=authorization_code`, `code`, `client_id`, `redirect_uri`, `code_verifier`. → `200 {"access_token","token_type":"Bearer","scope":"hyperdrop"}`, `Cache-Control: no-store`. A code lasts 2 minutes and is spent by its first presentation, right or wrong; a failure is OAuth's `400 {"error":"invalid_grant"}` and leaves no connection behind. |
+
+OAuth's own errors on `/oauth/register` and `/oauth/token` are `{"error","error_description"}`, as
+its RFCs spell them, not this API's envelope.
+
+### The connect address
+
+A person who is already signed in to a HyperDrop app need not type a password into the AI app's
+browser:
+
+| Route | |
+|---|---|
+| `POST /api/me/agent-links` | Token, an app's device token only (a web session or an agent connection → `403 device-only`; a token that could not mint a [device link](#signing-in-a-phone-from-a-signed-in-device) is refused as there, and one signed in less than a day ago on an account without a second factor `403 device-too-new`, with no password step-up: it connects with the plain address). → `201 {"url","address","expiresAt"}`: `address` is `https://<domain>/mcp` and `url` is `https://<domain>/mcp/<key>`, the **connect address**, good for 15 minutes and one sign-in. At most 8 wait per account; a ninth ends the oldest. |
+
+The person pastes `url` into the AI app as the connector's address. The sign-in page then names
+the account and asks **Allow** alone. `/mcp/<key>` without an agent connection answers `401`
+like `/mcp`, so the key opens no route; it is still a secret for its 15 minutes, because whoever
+starts a sign-in with it and chooses Allow gets the connection. A connection made this way records the device that
+made the address: it is listed with `method:"approved"` and `approvedBy`, signing that device out
+signs the connection out, and the account's other devices are told
+(`deviceSignedIn`, [§ Push notifications](#push-notifications)). After the key is spent or lapsed
+the same address keeps working for the connection it made, and a new sign-in at it asks the
+password.
+
+### The protocol
+
+Streamable HTTP, answered as one JSON body: no stream, no session id, no server-initiated message.
+The server speaks MCP `2026-07-28` (stateless: `server/discover`, and the `MCP-Protocol-Version`,
+`Mcp-Method` and `Mcp-Name` headers must repeat the body), and `2025-11-25`, `2025-06-18` and
+`2025-03-26` (`initialize`, `ping`, and on the first of them JSON-RPC batches of up to 32). A
+request names its revision in `MCP-Protocol-Version`; without the header it is `2025-03-26`, and a
+revision the server does not speak → `400` with JSON-RPC `-32022` and the list it does. The
+methods are `tools/list` and `tools/call`; there are no resources, prompts or sampling. A request
+body is at most 6 MiB.
+
+A tool's refusal is a result with `isError: true` whose text is the route's own message and code;
+a tool's arguments are read strictly, so an argument a tool does not have is refused. No tool
+takes or answers a password or a code: a share's password is set in a HyperDrop app (a tool may
+remove one). No tool takes a path on the person's device, since the AI app's cloud holds none of
+their files.
+
+| Tool | Does |
+|---|---|
+| `server_status` | The account, its role, what it stores and its quota. |
+| `share_text` | Publishes text as a note (1 MB at most), or with `html` an HTML document as a page (4 MB at most). |
+| `read_text` | A note's text. |
+| `list_shares` | The account's shares, by part of a name or by a link; with `shared_with_me`, the shares other people shared with it. |
+| `show_share` | One share or inbox with its files. |
+| `find_file` | The shares that hold a file, by part of its name (reads at most 2,000 shares). |
+| `edit_share` | Name, expiry, pin, links on or off, what the View link opens; removes a password. |
+| `delete_share`, `delete_file` | Delete for good. Marked destructive. |
+| `duplicate_share` | A copy with its own links. |
+| `file_link` | Makes or stops [links to one file](#direct-links-to-one-file). |
+| `move_file` | Moves or renames inside a share. |
+| `create_inbox`, `list_inboxes`, `edit_inbox` | [Receive Inboxes](#receive-inboxes). |
+| `list_server_folders`, `share_server_folder` | [Linked shares](#linked-shares). |
 
 ## Push notifications
 
@@ -2720,6 +2823,12 @@ same store condition answers with the same status and code on every route that m
 | Code | Status | Meaning |
 |---|---|---|
 | `account-disabled` | 403 | The account is suspended or past its expiry. The one `403` a client should treat as permanent for that account. |
+| `agent-link-expired` | 410 | `POST /oauth/approve` with `allow`: the connect key is spent or ran out. The page reloads and asks the password. |
+| `agent-refused` | 403 | An AI app's connection reached an administrator's route. |
+| `agent-sign-in-invalid` | 400 | `POST /oauth/approve`: a client, redirect URI, challenge or resource the sign-in page could not have sent. |
+| `agent-sign-in-refused` | 403 | `POST /oauth/approve` from another origin than the sign-in page's. |
+| `agent-sign-in-required` | 401 | `/mcp` without a valid agent connection; the `WWW-Authenticate` header names where to sign in. |
+| `agents-off` | 403 | AI apps are turned off on this server (`aiApps`). |
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
 | `audit-export-running` | 429 | `GET /api/audit/export` while another export of the audit log runs; `Retry-After: 10`. |
 | `audit-log-off` | 409 | `PATCH /api/server/settings`: `auditRetentionDays` while the audit log is off and has no file, so there is nothing for it to keep. |
@@ -2752,8 +2861,10 @@ same store condition answers with the same status and code on every route that m
 | `desktop-sign-in-refused` | 403 | A computer's sign-in request from a browser or the web client, or an approval (of a computer, a browser or a device link) by a device a phone signed in. |
 | `device-link-invalid` | 404 | A device link that is unknown, expired, burned, spent, another device's, or in the wrong state. |
 | `device-link-wrong-number` | 409 | The approving number does not match the phone's; the link is burned. |
-| `device-too-new` | 403 | A token younger than 24 hours tried to sign another device out or mint a device link. |
+| `device-only` | 403 | `POST /api/me/agent-links` by a web session or an agent connection. |
+| `device-too-new` | 403 | A token younger than 24 hours tried to sign another device out, mint a device link or make an AI app's connect address. |
 | `duplicate-unsupported` | 409 | `POST /api/shares/{id}/duplicate` on a Receive Inbox or a live share. |
+| `file-pending` | 409 | A download ticket, or a text share's text, asked for a file that is still uploading. |
 | `group-exists` | 409 | `POST /api/groups` or `PATCH /api/groups/{id}` with a name another group holds, ignoring case (`Everyone` is always held). |
 | `identity-taken` | 409 | The company login's person is already bound to another account, or the account to another person at that login: "That <login> account is already connected to another HyperDrop account." Arrives on the account page as `?login=identity-taken`. |
 | `into-itself` | 400 | A move into the moved folder itself. |
@@ -2773,10 +2884,10 @@ same store condition answers with the same status and code on every route that m
 | `names-unreachable` | 502 | `DELETE /api/domain/forwards/{domain}`: the old free name could not be disconnected at the names service, so it still forwards. Try again. |
 | `no-access` | 403 | A person a company login vouched for has no way in: not picked with auto-create off (`reason` `not-picked`), the account suspended or expired (`suspended`), its sign-in off (`signed-off`), or no longer bound to them (no reason). Saying yes to an [app's sign-in](#signing-an-app-in-with-a-company-login): no longer a member of the company (`not-a-member`), or an administrator approving a typed code (`admin-needs-password`). A `reason` this list does not name is shown by its message. |
 | `no-expected-sign-in` | 404 | A computer arriving to sign in phone first (contract 1.6) that this server cannot match: no live request expects its key, or its proof does not verify. One answer for every reason, counted on the sign-in lockout. |
-| `no-user-groups` | 409 | `PATCH /api/groups/{id}` following a user group where the company login has none to offer: `"unavailable":"plan"` (the plan has no user groups) or `"scope"` (the app was installed without `usergroups:read`; install it again). |
 | `no-pictures` | 400 | `media:true` on a share with nothing a gallery shows. |
-| `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox; or the caller neither opened it nor owns the share. |
 | `no-space` | 507 | The write would dip into the server's free-disk reserve, the disk is full, or only 5% of the filesystem's inodes are left. |
+| `no-such-publish` | 404 | The publish a route names is not open on that share: committed, aborted, swept, never opened, or the share is an inbox; or the caller neither opened it nor owns the share. |
+| `no-user-groups` | 409 | `PATCH /api/groups/{id}` following a user group where the company login has none to offer: `"unavailable":"plan"` (the plan has no user groups) or `"scope"` (the app was installed without `usergroups:read`; install it again). |
 | `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
@@ -2818,15 +2929,14 @@ same store condition answers with the same status and code on every route that m
 | `sign-in-off` | 409 | A password, a reset or an invite for an account whose sign-in an administrator turned off: turn it back on first (`PATCH /api/users/{name}` `"signInOff":false`). |
 | `source-exclusive` | 400 | A linked source on a Receive Inbox. |
 | `source-forbidden` | 403 | A linked-share path outside what the caller may share; `?all=1` from a non-administrator. |
-| `file-pending` | 409 | A download ticket, or a text share's text, asked for a file that is still uploading. |
 | `source-missing` | 404 | A linked-share path that resolves to nothing, or the owner's download of a share whose source cannot be read. |
 | `source-revoked` | 409 | Fixing a source the owner's access no longer covers, or duplicating a share that links one. |
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
 | `tenant-mismatch` | 409 | A company login's credentials for another workspace than the one the accounts bound to it belong to; refused before the step-up. |
-| `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
+| `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
 | `thumb-too-large` | 413 | A gallery tile over max(its file's size, 64 KiB), or over 512 KiB. |
 | `too-many-devices` | 409 | A computer's sign-in by phone, or an app's company sign-in, for an account signed in on as many devices as it may be; no device is signed out to make room. |
@@ -2840,8 +2950,8 @@ same store condition answers with the same status and code on every route that m
 | `totp-off` | 409 | New recovery codes for an account with no second factor. |
 | `totp-required` | 401 | The password was right and the account has a second factor: ask for a code and call again. An app's [company sign-in](#signing-an-app-in-with-a-company-login) poll for an account whose second factor was not passed in the browser (one enrolled after the yes): the request is spent, start again. |
 | `totp-self-reset` | 403 | An administrator aimed the second-factor reset at their own account. |
-| `two-factor-required` | 409 | The account must keep its second factor (it is an admin, or `requireTwoFactor` is on), so `DELETE /api/me/totp` is refused. |
 | `totp-setup-required` | 403 | `POST /api/server/update` needs the caller to have a second factor. |
+| `two-factor-required` | 409 | The account must keep its second factor (it is an admin, or `requireTwoFactor` is on), so `DELETE /api/me/totp` is refused. |
 | `two-factor-setup-required` | 403 | An account that owes a second factor (an administrator with none confirmed, or any account without one that signed in after an administrator turned `requireTwoFactor` on, except one that is not an administrator and signs in with a company login alone) called a route outside sign-in, enrolment, its own sign-ins and devices, the reads an app draws itself from, and the first free-name claim: enrol first. `GET /api/me` answers `"twoFactorRequired":true` for such an account. |
 | `unsigned-binary` | 400 | `POST /api/server/update` without a signature. |
 | `update-failed` | 502 | `POST /api/server/update/latest`: the release manifest or the newest release could not be fetched or did not verify; the server log has the cause. |
@@ -3099,3 +3209,18 @@ administrator.
 | `GET /app` | none | [The web client](#the-web-client) |
 | `GET /app/{path...}` | none | [The web client](#the-web-client) |
 | `GET /` | none | [Public routes](#the-routes) |
+| `POST /api/me/agent-links` | token | [The connect address](#the-connect-address) |
+| `POST /mcp` | agent connection | [The protocol](#the-protocol) |
+| `POST /mcp/{key}` | agent connection | [The protocol](#the-protocol) |
+| `GET /mcp` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /mcp/{key}` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `DELETE /mcp` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `DELETE /mcp/{key}` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /.well-known/oauth-protected-resource` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /.well-known/oauth-protected-resource/mcp` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /.well-known/oauth-protected-resource/mcp/{key}` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /.well-known/oauth-authorization-server` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `POST /oauth/register` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `GET /oauth/authorize` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `POST /oauth/approve` | none | [Signing in an AI app](#signing-in-an-ai-app) |
+| `POST /oauth/token` | none | [Signing in an AI app](#signing-in-an-ai-app) |

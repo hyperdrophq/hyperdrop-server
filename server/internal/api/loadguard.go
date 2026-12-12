@@ -683,7 +683,7 @@ func writeBusyPage(w http.ResponseWriter, r *http.Request, busy []byte) {
 	w.Header().Set("Retry-After", busyRetryAfter)
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Cache-Control", "no-store")
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || isAgentPath(r.URL.Path) {
 		writeErrorCode(w, http.StatusServiceUnavailable, "busy", "The server is busy, try again in a minute.")
 		return
 	}

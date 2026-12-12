@@ -140,8 +140,8 @@ func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string,
 func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.Time) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NOT ?
-			AND sign_in_method IS NOT ?`, approverID, name, TokenKindWeb, SignInMethodPhone).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL
+			AND sign_in_method IS NOT ?`, approverID, name, SignInMethodPhone).Scan(&n); err != nil {
 			return err
 		}
 		end, ended, err := approverEnd(tx, approverID, now)

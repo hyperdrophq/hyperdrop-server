@@ -51,7 +51,9 @@ func reqUser(r *http.Request) metadb.User {
 // that move slides a kept session (at most once a minute), the answer sets
 // the cookie again with a fresh 30-day Max-Age. A caller that owes a second
 // factor (twoFactorRestricted) is refused 403 two-factor-setup-required on
-// every route but the setup routes (twoFactorSetupRoutes).
+// every route but the setup routes (twoFactorSetupRoutes). A request the
+// MCP endpoint serves in process (agentCall) is judged as the agent
+// connection that endpoint resolved; no request from the network is.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
@@ -62,7 +64,12 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 		var tok metadb.Token
 		var err error
 		cookie, cookieErr := r.Cookie(webCookie)
+		agent, inProcess := r.Context().Value(agentCallKey{}).(agentCaller)
 		switch {
+		case inProcess:
+			// A tool of the MCP endpoint calling this route in process: the
+			// endpoint resolved the agent connection already.
+			u, tok = agent.user, agent.tok
 		case r.Header.Get("Authorization") != "":
 			raw := bearerToken(r)
 			if u, err = h.db.UserByToken(raw, client); err == nil {
@@ -146,9 +153,15 @@ func (h *handler) admin(next http.HandlerFunc) http.Handler {
 // adminElevated reports whether the request, made by an administrator, may
 // make an admin change: a GET or HEAD, a device token, or a web session
 // elevated now. Otherwise it writes 403 web-elevation-required and reports
-// false. h.admin asks it of every admin route; a route open to others that
-// lets an administrator act on someone else's behalf asks it on that path.
+// false. An AI app's connection never may, whatever the method: 403
+// agent-refused. h.admin asks it of every admin route; a route open to
+// others that lets an administrator act on someone else's behalf asks it on
+// that path.
 func (h *handler) adminElevated(w http.ResponseWriter, r *http.Request) bool {
+	if h.callerToken(r).Kind == metadb.TokenKindAgent {
+		writeErrorCode(w, http.StatusForbidden, "agent-refused", "an AI app makes no admin change: use the HyperDrop app")
+		return false
+	}
 	if tok := h.callerToken(r); r.Method != http.MethodGet && r.Method != http.MethodHead &&
 		tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) {
 		writeErrorCode(w, http.StatusForbidden, "web-elevation-required",

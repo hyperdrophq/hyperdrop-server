@@ -590,7 +590,7 @@ var scimSignOutSQL = `SELECT i.username, coalesce(i.display_name, ''), i.subject
 		AND NOT EXISTS (SELECT 1 FROM scim_users s INDEXED BY scim_users_subject
 			WHERE s.provider_id = ?1 AND s.subject = i.subject AND s.active = 1 AND s.state IS NULL)
 		AND EXISTS (SELECT 1 FROM tokens WHERE tokens.username = i.username
-			AND (expires_at IS NULL OR expires_at > ?2) AND (kind IS NULL OR idle_until > ?2)
+			AND (expires_at IS NULL OR expires_at > ?2) AND (kind IS NULL OR idle_until > ?2 OR (kind = 'agent' AND idle_until IS NULL))
 			AND ` + endedByAnswer("i.username", "?3", "?4", "?5") + `)
 	ORDER BY i.username`
 

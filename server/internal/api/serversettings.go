@@ -75,6 +75,9 @@ type serverSettingsOut struct {
 	// AuditState is paused or failing once the log, on, has not been
 	// recording for auditlog.FailingAfter; absent otherwise.
 	AuditState string `json:"auditState,omitempty"`
+	// AIApps is whether an AI app may connect at the MCP endpoint
+	// (agentauth.go); absent while it is off.
+	AIApps bool `json:"aiApps,omitempty"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -118,6 +121,7 @@ func (h *handler) settings() (serverSettingsOut, error) {
 		out.WhoSeesWhom = string(mode)
 	}
 	out.SharingPaused = h.sharingPausedNow()
+	out.AIApps = h.agentsOn()
 	if changes, err := h.db.DomainChanges(time.Now()); err == nil {
 		for _, c := range changes {
 			out.DomainChanges = append(out.DomainChanges, domainconn.NoticeOf(c))
@@ -151,20 +155,21 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 // computers in by phone and requiring a second factor of every account on
 // or off, chooses the default groups of new accounts, turns sign-in by
 // typed code on or off, sets who sees whom, turns the audit log on or off
-// and sets its retention; at least one is named. Every request takes the
-// caller's step-up (currentPassword, and totp when the account has a second
-// factor), which must verify as the caller's own before any switch moves:
-// without it the answer is 403 step-up-required. Automatic updates are
-// refused where the box cannot install on its own (Unsupported), default
-// groups naming a group that does not exist (404 not-found), a who sees whom
-// that is no mode and a retention outside 30 to 3,650 days (400 invalid),
-// and a retention while the audit log is off and has no file (409
-// audit-log-off), before the step-up is checked, so the refusal spends no
-// code; the other switches move on every box. The audit log turns on before
-// anything else moves, so audit-on comes before the request's other
-// entries, and off after everything else, so audit-off is its last; its
-// retention moves between the two. A log whose file does not move it in time
-// or refuses it answers 503 audit-log-unavailable.
+// and sets its retention, and turns AI apps on or off; at least one is
+// named. Every request takes the caller's step-up (currentPassword, and totp
+// when the account has a second factor), which must verify as the caller's
+// own before any switch moves: without it the answer is 403
+// step-up-required. Automatic updates are refused where the box cannot
+// install on its own (Unsupported), default groups naming a group that does
+// not exist (404 not-found), a who sees whom that is no mode and a retention
+// outside 30 to 3,650 days (400 invalid), and a retention while the audit
+// log is off and has no file (409 audit-log-off), before the step-up is
+// checked, so the refusal spends no code; the other switches move on every
+// box. The audit log turns on before anything else moves, so audit-on comes
+// before the request's other entries, and off after everything else, so
+// audit-off is its last; its retention moves between the two. A log whose
+// file does not move it in time or refuses it answers 503
+// audit-log-unavailable.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate       *bool `json:"autoUpdate"`
@@ -181,19 +186,23 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		// AuditLog turns the audit log on or off.
 		AuditLog *bool `json:"auditLog"`
 		// AuditRetentionDays is how many days the audit log keeps an entry.
-		AuditRetentionDays *int   `json:"auditRetentionDays"`
-		CurrentPassword    string `json:"currentPassword"`
-		TOTP               string `json:"totp"`
+		AuditRetentionDays *int `json:"auditRetentionDays"`
+		// AIApps lets AI apps connect at the MCP endpoint; off also
+		// revokes every connection.
+		AIApps          *bool  `json:"aiApps"`
+		CurrentPassword string `json:"currentPassword"`
+		TOTP            string `json:"totp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
 	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
-		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil && in.AuditLog == nil && in.AuditRetentionDays == nil) ||
+		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil && in.AuditLog == nil && in.AuditRetentionDays == nil &&
+		in.AIApps == nil) ||
 		(in.WhoSeesWhom != nil && !validWhoSeesWhom(*in.WhoSeesWhom)) ||
 		(in.AuditRetentionDays != nil && !validAuditRetention(*in.AuditRetentionDays)) {
-		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone", "auditLog": true or false, "auditRetentionDays": 30 to 3650}, at least one of them`)
+		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone", "auditLog": true or false, "auditRetentionDays": 30 to 3650, "aiApps": true or false}, at least one of them`)
 		return
 	}
 	auditOn := in.AuditLog != nil && *in.AuditLog
@@ -233,7 +242,7 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	named := settingFields{in.AutoUpdate != nil, in.WebApp != nil, in.DesktopSignIn != nil, in.RequireTwoFactor != nil,
-		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil}
+		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil, in.AIApps != nil}
 	before := h.auditSettingValues(named)
 	if in.AutoUpdate != nil {
 		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
@@ -270,6 +279,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.CodeSignIn != nil {
 		if err := h.db.SetCodeSignIn(*in.CodeSignIn); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.AIApps != nil {
+		if err := h.setAgentSwitch(*in.AIApps); err != nil {
 			writeRefusal(w, err)
 			return
 		}

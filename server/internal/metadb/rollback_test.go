@@ -28,6 +28,8 @@ type rollbackVolume struct {
 	rawPhone, rawDesktop, rawDesktop2 string
 	webID, approvedWebID              string // alice's web session ids
 	rawWeb                            string
+	rawAgent, agentID                 string // an AI app's connection the phone allowed
+	tablet, rawTabletAgent            string // a device and the AI app's connection it allowed, which the previous release signs out
 	bobPhone                          string
 	linkID, linkSecret                string // a device link the studio minted
 	shareID, slugA, slugC             string
@@ -92,6 +94,20 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 		t.Fatal(err)
 	}
 	v.approvedWebID = tokenOf(t, db, "alice", WebSessionHash(rawApproved)).ID
+	_, v.rawAgent, v.agentID, _, err = db.MintAgentConnectionApprovedBy("alice", v.phone, "AI app · Claude (claude.ai)", now, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConfirmAgentConnection(v.rawAgent, now); err != nil {
+		t.Fatal(err)
+	}
+	v.tablet = mintedID(t, db, "alice", "iPad")
+	if _, v.rawTabletAgent, _, _, err = db.MintAgentConnectionApprovedBy("alice", v.tablet, "AI app · ChatGPT (chatgpt.com)", now, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConfirmAgentConnection(v.rawTabletAgent, now); err != nil {
+		t.Fatal(err)
+	}
 	link, secret, err := db.MintDeviceLink("alice", v.studio, "203.0.113.7", false, now)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +273,14 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("server %s reads the approved web session as %+v", prevrelease.Version, tok)
 	}
 
+	// An AI app's connection is a row the previous release lists with the
+	// devices and never accepts as a bearer.
+	if tok := prevToken(t, u, v.agentID); tok.Kind != TokenKindAgent || tok.ViaToken != v.phone {
+		t.Fatalf("server %s reads the AI app's connection as %+v", prevrelease.Version, tok)
+	}
+	if _, err := prev.UserByToken(v.rawAgent, client); !errors.Is(err, prevrelease.ErrBadCredentials) {
+		t.Fatalf("server %s accepts an AI app's connection as a token: %v", prevrelease.Version, err)
+	}
 	for _, raw := range []string{v.rawDesktop, v.rawPhone} {
 		if got, err := prev.UserByToken(raw, client); err != nil || got.Username != "alice" {
 			t.Fatalf("server %s authenticates a token as %q: %v", prevrelease.Version, got.Username, err)
@@ -268,6 +292,9 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 
 	if err := prev.RevokeToken("alice", v.desktop2); err != nil {
 		t.Fatalf("server %s signs out a computer the phone signed in: %v", prevrelease.Version, err)
+	}
+	if err := prev.RevokeToken("alice", v.tablet); err != nil {
+		t.Fatalf("server %s signs out the device that allowed an AI app: %v", prevrelease.Version, err)
 	}
 	if _, err := prev.UserByToken(v.rawDesktop2, client); !errors.Is(err, prevrelease.ErrBadCredentials) {
 		t.Fatalf("server %s still accepts the signed-out computer: %v", prevrelease.Version, err)
@@ -432,8 +459,20 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("the phone the device link signed in reads back as %+v", pixel)
 	}
 	ids := tokenIDs(t, db, "alice")
-	if slices.Contains(ids, v.desktop2) || len(ids) != v.tokenCount+1 {
-		t.Fatalf("alice's tokens read back as %v (%d before, one revoked, two minted)", ids, v.tokenCount)
+	if slices.Contains(ids, v.desktop2) || slices.Contains(ids, v.tablet) || len(ids) != v.tokenCount {
+		t.Fatalf("alice's tokens read back as %v (%d before, two revoked, two minted)", ids, v.tokenCount)
+	}
+	// The AI app the phone allowed still calls; the one the tablet allowed,
+	// whose device the previous release signed out alone, is ended and
+	// pruned.
+	if u, _, err := db.UserByAgentToken(v.rawAgent, time.Now()); err != nil || u.Username != "alice" {
+		t.Fatalf("this tree authenticates the AI app's connection as %q: %v", u.Username, err)
+	}
+	if _, _, err := db.UserByAgentToken(v.rawTabletAgent, time.Now()); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("this tree accepts the AI app the signed-out tablet allowed: %v", err)
+	}
+	if n, err := db.PruneAgentConnections(time.Now()); err != nil || n != 1 {
+		t.Fatalf("prune after the rollback = %d %v, want the tablet's AI app", n, err)
 	}
 	if web := tokenOf(t, db, "alice", WebSessionHash(v.rawWeb)); web.Kind != TokenKindWeb || web.ID != v.webID {
 		t.Fatalf("the web session reads back as %+v", web)

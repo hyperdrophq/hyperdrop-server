@@ -51,6 +51,17 @@ func (c originClass) String() string {
 // waiting page for a pending payload link renders on the FILE origin and
 // polls it with a relative fetch(), which cannot follow a 308 cross-origin.
 var routeOrigins = map[string]originClass{
+	// An AI app's endpoint, its discovery and its sign-in.
+	"/mcp":                                  onApp,
+	"/mcp/{key}":                            onApp,
+	"/.well-known/oauth-protected-resource": onApp,
+	"/.well-known/oauth-protected-resource/mcp":       onApp,
+	"/.well-known/oauth-protected-resource/mcp/{key}": onApp,
+	"/.well-known/oauth-authorization-server":         onApp,
+	"/oauth/register":                onApp,
+	"/oauth/authorize":               onApp,
+	"/oauth/approve":                 onApp,
+	"/oauth/token":                   onApp,
 	"/.well-known/hyperdrop-names":   anyHost,
 	"/":                              anyHost,
 	"/{$}":                           onApp,
@@ -125,6 +136,7 @@ func samplePath(pattern string) string {
 		"{job}", "job-1",
 		"{provider}", "p1",
 		"{domain}", "old.example.com",
+		"{key}", "k3yk3yk3yk3yk3yk3yk3yk3yk3yk3yk3",
 	)
 	return r.Replace(pattern)
 }

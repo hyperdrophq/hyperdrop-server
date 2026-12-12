@@ -268,10 +268,20 @@ type handler struct {
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.
 	changesHook func()
+	// agentLinks holds the live connect keys and agentCodes the live
+	// authorization codes of AI apps' sign-ins (agentauth.go), in memory
+	// only. agentSwitchUnread records that the AI apps switch could not be
+	// read. agentMux is the route table itself, which a tool's in-process
+	// call is served by (mcp.go).
+	agentLinks        agentLinkBook
+	agentCodes        agentCodeBook
+	agentSwitchUnread atomic.Bool
+	agentMux          *http.ServeMux
 }
 
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
+	h.agentMux = mux
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("GET /.well-known/hyperdrop-names", h.namesEnrollmentChallenge)
 	mux.HandleFunc("POST /api/auth/login", h.login)
@@ -382,6 +392,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/me/device-links/{id}/renew", h.auth(h.renewDeviceLink))
 	mux.Handle("POST /api/me/device-links/{id}/approve", h.auth(h.approveDeviceLink))
 	mux.Handle("POST /api/me/device-links/{id}/deny", h.auth(h.denyDeviceLink))
+	// A connect address for an AI app, minted by a signed-in device
+	// (agentauth.go).
+	mux.Handle("POST /api/me/agent-links", h.auth(h.mintAgentLink))
 	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	// A device's push registration and a computer's console activity sit on
 	// the calling token's row; the presence read answers from the account's
@@ -570,6 +583,24 @@ func (h *handler) routes() http.Handler {
 	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
+	// AI apps (agentauth.go, mcp.go): the MCP endpoint an AI app's cloud
+	// calls, the OAuth sign-in it starts with, and the discovery documents
+	// that lead it there. /mcp/{key} is a connect address, whose key lets
+	// the sign-in page ask Allow alone.
+	mux.HandleFunc("POST /mcp", h.mcpEndpoint)
+	mux.HandleFunc("POST /mcp/{key}", h.mcpEndpoint)
+	mux.HandleFunc("GET /mcp", h.mcpNotPost)
+	mux.HandleFunc("GET /mcp/{key}", h.mcpNotPost)
+	mux.HandleFunc("DELETE /mcp", h.mcpNotPost)
+	mux.HandleFunc("DELETE /mcp/{key}", h.mcpNotPost)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource", h.agentResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", h.agentResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{key}", h.agentResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", h.agentServerMetadata)
+	mux.HandleFunc("POST /oauth/register", h.agentRegister)
+	mux.HandleFunc("GET /oauth/authorize", compressText(h.agentAuthorize))
+	mux.HandleFunc("POST /oauth/approve", h.agentApprove)
+	mux.HandleFunc("POST /oauth/token", h.agentToken)
 	// A company login's pages (loginflow.go): the start sends the browser
 	// to the provider, which sends it back to the callback. A provider that
 	// answers by HTTP-POST posts its answer to the ACS, which keeps it for

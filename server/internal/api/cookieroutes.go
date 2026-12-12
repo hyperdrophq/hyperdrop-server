@@ -110,6 +110,7 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/me/tokens":         cookieJSON,
 	"DELETE /api/me/tokens/{id}": cookieJSON,
 
+	"POST /api/me/agent-links":               cookieNever,
 	"POST /api/me/device-links":              cookieNever,
 	"GET /api/me/device-links/{id}":          cookieNever,
 	"POST /api/me/device-links/{id}/renew":   cookieNever,

@@ -298,6 +298,11 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
 	}
+	// Whether an AI app can connect at /mcp, so an app offers the connect
+	// address.
+	if h.agentsOn() {
+		out["aiApps"] = true
+	}
 	// Whether /app serves the web client, so an app can offer to open it.
 	if h.webState() == webapp.StateOn {
 		out["web"] = true

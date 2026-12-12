@@ -27,9 +27,11 @@ type Token struct {
 	ClientVersion  string
 	ClientPlatform string
 	ViaToken       string // the id of the token that approved this one; "" when none or gone
-	// Kind is TokenKindWeb for a web session and "" for a device token.
+	// Kind is TokenKindWeb for a web session, TokenKindAgent for an AI
+	// app's connection (agentconnections.go) and "" for a device token.
 	// IdleUntil, ElevatedUntil, Keep and Limited are a web session's and
-	// zero on a device token.
+	// zero on a device token; an agent connection's IdleUntil is the instant
+	// it ends unless collected, zero once it is.
 	Kind          string
 	IdleUntil     time.Time // the session ends at this instant unless used
 	ExpiresAt     time.Time // the sign-in ends at this instant whatever its use; zero on a device token that never ends

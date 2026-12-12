@@ -142,6 +142,10 @@ type Result struct {
 	// (metadb.PruneEndedTokens).
 	EndedTokens    int
 	EndedTokensErr error
+	// AgentConnections counts the AI apps' sign-ins swept because the app
+	// never collected them.
+	AgentConnections    int
+	AgentConnectionsErr error
 	// SignInEvents counts the audit rows of computers signed in by phone
 	// swept metadb.SignInEventsFor after they were written.
 	SignInEvents    int
@@ -237,6 +241,7 @@ func (r Result) Lines() []string {
 	add(r.FileLinks, r.FileLinksErr, "removed keys of deleted files:", "file links")
 	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	add(r.EndedTokens, r.EndedTokensErr, "removed device tokens past their end:", "ended sign-ins")
+	add(r.AgentConnections, r.AgentConnectionsErr, "removed uncollected AI app sign-ins:", "AI app sign-ins")
 	add(r.SignInEvents, r.SignInEventsErr, "removed old records:", "sign-in records")
 	add(r.ShareEvents, r.ShareEventsErr, "removed old events:", "share history")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
@@ -330,6 +335,7 @@ func (p *Pass) Run(ctx context.Context) Result {
 		r.FileLinks, r.FileLinksErr = p.DB.PruneOrphanFileLinks()
 		r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 		r.EndedTokens, r.EndedTokensErr = p.DB.PruneEndedTokens(now)
+		r.AgentConnections, r.AgentConnectionsErr = p.DB.PruneAgentConnections(now)
 		r.SignInEvents, r.SignInEventsErr = p.DB.PruneSignInEvents(now.Add(-metadb.SignInEventsFor))
 		r.ShareEvents, r.ShareEventsErr = p.DB.PruneShareEvents(now.Add(-metadb.ShareEventsRetention))
 		r.ActivitySpans, r.ActivitySpansErr = p.DB.PruneActivitySpans(now.Add(-metadb.ActivitySpansFor))

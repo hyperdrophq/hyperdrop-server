@@ -172,12 +172,12 @@ func (h *handler) auditInGroup(name, id string) bool {
 
 // settingFields says which of PATCH /api/server/settings's switches a
 // request names, in settingNames' order.
-type settingFields [7]bool
+type settingFields [8]bool
 
 // settingNames is the field each switch of PATCH /api/server/settings is
 // recorded under, in the order its entries are written.
-var settingNames = [7]string{"autoUpdate", "webApp", "desktopSignIn", "requireTwoFactor",
-	"defaultGroups", "codeSignIn", "whoSeesWhom"}
+var settingNames = [8]string{"autoUpdate", "webApp", "desktopSignIn", "requireTwoFactor",
+	"defaultGroups", "codeSignIn", "whoSeesWhom", "aiApps"}
 
 // auditSettingValues is the value of each switch named, as an entry
 // records it, read only when the log is on (nil otherwise). The default
@@ -209,6 +209,8 @@ func (h *handler) auditSettingValues(named settingFields) []string {
 			if mode, _, err := h.db.WhoSeesWhomSetting(); err == nil {
 				out[i] = string(mode)
 			}
+		case "aiApps":
+			out[i] = strconv.FormatBool(h.agentsOn())
 		}
 	}
 	return out

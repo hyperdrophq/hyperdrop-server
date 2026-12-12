@@ -101,15 +101,16 @@ func limitLoginSignInsTx(tx *sql.Tx, providerID string, now time.Time) error {
 
 // unlimitLoginSignInsTx takes the scheduled ends off the sign-ins the login
 // providerID made (madeByLogin) that have not ended at now, and leaves an
-// ended one as it is: a device token whose end is still ahead loses it; a
+// ended one as it is: a device token or an agent connection whose end is
+// still ahead loses it; a
 // limited web session still inside both of its limits loses the limited
 // mark, and a kept one is held to the limits of an unlimited kept session
 // counted from its last use (or its sign-in, when it has none), never ending
 // sooner than it did. A public session keeps its own limits. Runs inside tx.
 func unlimitLoginSignInsTx(tx *sql.Tx, providerID string, now time.Time) error {
 	if _, err := tx.Exec(madeByLogin+` UPDATE tokens SET expires_at = NULL
-		WHERE kind IS NULL AND expires_at > ?4 AND id IN (SELECT id FROM made)`,
-		append(madeArgs(providerID), toNS(now))...); err != nil {
+		WHERE (kind IS NULL OR kind = ?5) AND expires_at > ?4 AND id IN (SELECT id FROM made)`,
+		append(madeArgs(providerID), toNS(now), TokenKindAgent)...); err != nil {
 		return err
 	}
 	idle, _, _ := webLimits(true, false)

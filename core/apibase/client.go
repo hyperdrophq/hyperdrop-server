@@ -75,6 +75,10 @@ type HealthInfo struct {
 	// Web reports whether the server serves the web client at /app/ (the
 	// administrator's switch is on and a bundle is installed).
 	Web bool
+	// AIApps reports whether an AI app may connect to the server's MCP
+	// endpoint: false on a server that has none and while an administrator
+	// has it off.
+	AIApps bool
 	// LoginProviders are the company logins an app can sign in with now
 	// (contract 1.9); nil when the server lists none.
 	LoginProviders []LoginProvider
@@ -416,6 +420,7 @@ type healthAnswer struct {
 	Platform       string          `json:"platform"`
 	Sources        bool            `json:"sources"`
 	Web            bool            `json:"web"`
+	AIApps         bool            `json:"aiApps"`
 	LoginProviders []LoginProvider `json:"loginProviders"`
 }
 
@@ -431,6 +436,6 @@ func (c *Client) Health(ctx context.Context) (HealthInfo, error) {
 	}
 	return HealthInfo{Version: out.Version, ServerID: out.ServerID,
 		Arch: out.Arch, UpdateOverAPI: out.UpdateOverAPI, Domain: out.Domain,
-		Channel: out.Channel, Platform: out.Platform, Sources: out.Sources, Web: out.Web,
+		Channel: out.Channel, Platform: out.Platform, Sources: out.Sources, Web: out.Web, AIApps: out.AIApps,
 		LoginProviders: out.LoginProviders}, nil
 }
