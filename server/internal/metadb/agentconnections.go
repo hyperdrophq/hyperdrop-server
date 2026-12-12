@@ -36,6 +36,16 @@ func agentOrphaned(method string, hasVia bool) bool {
 	return method == SignInMethodApproved && !hasVia
 }
 
+// AgentSwitchSetting is the server setting that holds "off" while the
+// administrator has AI apps turned off; absent, they are on.
+const AgentSwitchSetting = "agents.enabled"
+
+// agentsOffTx reports whether AI apps are turned off, read inside tx.
+func agentsOffTx(tx *sql.Tx) (bool, error) {
+	v, ok, err := settingTx(tx, AgentSwitchSetting)
+	return ok && v == "off", err
+}
+
 // AgentTokenPrefix starts every agent connection's raw value.
 const AgentTokenPrefix = "hd_a_"
 
@@ -51,8 +61,16 @@ func AgentTokenHash(raw string) string {
 // mintAgentConnectionTx stores a pending agent connection for name that
 // ends at collectBy unless confirmed, and at end (nil for none) whatever
 // happens, and answers its raw value, the only moment it exists. Runs inside
-// tx; the account's trim (trimTokens) counts it like any device.
+// tx; the account's trim (trimTokens) counts it like any device. It mints
+// nothing while AI apps are turned off (ErrAgentsOff), read in tx, so a mint
+// and TurnAgentsOff are ordered by the database: a mint after the switch went
+// off is refused, and one before it is deleted with every other connection.
 func mintAgentConnectionTx(tx *sql.Tx, name, label, method string, end *time.Time, now, collectBy time.Time) (raw, id string, err error) {
+	if off, err := agentsOffTx(tx); err != nil {
+		return "", "", err
+	} else if off {
+		return "", "", ErrAgentsOff
+	}
 	if err := refuseSignInOff(tx, name); err != nil {
 		return "", "", err
 	}
@@ -128,13 +146,18 @@ func (db *DB) MintAgentConnectionApprovedBy(name, approverID, label string, now,
 // ConfirmAgentConnection makes the pending connection whose value is raw a
 // lasting one, at now: ErrBadCredentials when raw names none, or one whose
 // time to be collected or whose end ran out, which PruneAgentConnections
-// removes.
+// removes, and ErrAgentsOff while AI apps are turned off.
 func (db *DB) ConfirmAgentConnection(raw string, now time.Time) error {
 	if !strings.HasPrefix(raw, AgentTokenPrefix) {
 		return ErrBadCredentials
 	}
 	h := AgentTokenHash(raw)
 	return db.write(func(tx *sql.Tx) error {
+		if off, err := agentsOffTx(tx); err != nil {
+			return err
+		} else if off {
+			return ErrAgentsOff
+		}
 		res, err := tx.Exec(`UPDATE tokens SET idle_until = NULL WHERE sha256 = ?1 AND kind = ?2 AND idle_until > ?3
 			AND (expires_at IS NULL OR expires_at > ?3)`, h, TokenKindAgent, toNS(now))
 		if err != nil {
@@ -200,6 +223,24 @@ func (db *DB) UserByAgentToken(raw string, now time.Time) (User, Token, error) {
 // answers how many, leaving every device token and web session.
 func (db *DB) RevokeAgentConnections() (int, error) {
 	return db.execCount(`DELETE FROM tokens WHERE kind = ?`, TokenKindAgent)
+}
+
+// TurnAgentsOff stores the AI apps switch off and deletes every account's
+// agent connections in one transaction, answering how many it deleted.
+func (db *DB) TurnAgentsOff() (n int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if err := setMeta(tx, settingPrefix+AgentSwitchSetting, "off"); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM tokens WHERE kind = ?`, TokenKindAgent)
+		if err != nil {
+			return err
+		}
+		c, _ := res.RowsAffected()
+		n = int(c)
+		return nil
+	})
+	return n, err
 }
 
 // PruneAgentConnections deletes the agent connections that have ended at

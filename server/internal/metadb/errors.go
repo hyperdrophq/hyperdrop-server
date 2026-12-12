@@ -39,6 +39,10 @@ var (
 	ErrStepUpRequired     = errors.New("the account is an administrator: the edit needs the caller's own password and code")
 )
 
+// ErrAgentsOff is an AI app's connection minted or confirmed while the
+// administrator's AI apps switch is off.
+var ErrAgentsOff = errors.New("AI apps are turned off on this server")
+
 // ErrSignInOff is a sign-in, token or session mint refused because an
 // administrator turned this account's sign-in off.
 var ErrSignInOff = errors.New("sign-in is off for this account")

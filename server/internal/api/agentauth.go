@@ -47,7 +47,7 @@ import (
 // fetching an address a stranger names.
 
 // agentSwitchKey is the administrator's switch: "off" is off, absent is on.
-const agentSwitchKey = "agents.enabled"
+const agentSwitchKey = metadb.AgentSwitchSetting
 
 const (
 	// agentLinkFor is how long a connect address's key lets the page ask
@@ -61,8 +61,10 @@ const (
 	// agentCodeFor is how long an authorization code waits for the AI app
 	// to trade it, and so how long an allowed connection stays pending.
 	agentCodeFor = 2 * time.Minute
-	// agentCodesMax bounds the live authorization codes.
-	agentCodesMax = 1024
+	// agentCodesMax bounds the live authorization codes, and
+	// agentCodesPerAccount one account's share of them.
+	agentCodesMax        = 1024
+	agentCodesPerAccount = 8
 	// agentClientRedirects and agentClientBytes bound a registration: how
 	// many return addresses it names and how long they are together.
 	agentClientRedirects = 5
@@ -87,22 +89,25 @@ func (h *handler) agentsOn() bool {
 	return !ok || v != "off"
 }
 
-// setAgentSwitch turns AI apps on or off. Off is stored first, then every
-// live key and code is dropped and every agent connection revoked.
+// setAgentSwitch turns AI apps on or off. Off is stored with every agent
+// connection deleted in one transaction (metadb.TurnAgentsOff), then every
+// live key and code is dropped; a code left over from a sign-in that raced
+// the switch names a connection that no longer exists, and a mint after the
+// switch went off is refused inside its own transaction.
 func (h *handler) setAgentSwitch(on bool) error {
 	if on {
 		return h.db.DeleteSetting(agentSwitchKey)
 	}
-	if err := h.db.SetSetting(agentSwitchKey, "off"); err != nil {
+	n, err := h.db.TurnAgentsOff()
+	if err != nil {
 		return err
 	}
 	h.agentLinks.clear()
 	h.agentCodes.clear()
-	n, err := h.db.RevokeAgentConnections()
 	if n > 0 {
 		log.Printf("AI apps: turned off, %d connections revoked", n)
 	}
-	return err
+	return nil
 }
 
 // refuseAgentsOff answers 403 agents-off while the switch is off and
@@ -212,8 +217,9 @@ func (b *agentLinkBook) clear() {
 // pending connection the AI app collects with it.
 type agentCode struct {
 	clientID, redirectURI, challenge, resource string
-	raw                                        string
-	until                                      time.Time
+	// user is the account the code signs in, raw its pending connection.
+	user, raw string
+	until     time.Time
 }
 
 // agentCodeBook holds the live authorization codes by hash, in memory only.
@@ -224,7 +230,8 @@ type agentCodeBook struct {
 
 // put stores c under a new code and answers the code, and the pending
 // connections of the codes that ran out, which the caller ends; ok is false
-// when agentCodesMax codes are live.
+// when agentCodesMax codes are live, or agentCodesPerAccount of c.user's, so
+// one account cannot hold the book against every other.
 func (b *agentCodeBook) put(c agentCode, now time.Time) (code string, lapsed []string, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -234,7 +241,13 @@ func (b *agentCodeBook) put(c agentCode, now time.Time) (code string, lapsed []s
 			delete(b.m, k)
 		}
 	}
-	if len(b.m) >= agentCodesMax {
+	mine := 0
+	for _, old := range b.m {
+		if old.user == c.user {
+			mine++
+		}
+	}
+	if len(b.m) >= agentCodesMax || mine >= agentCodesPerAccount {
 		return "", lapsed, false
 	}
 	if b.m == nil {
@@ -317,8 +330,55 @@ func validAgentRedirect(raw string) bool {
 	case "", "javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss", "hyperdrop":
 		return false
 	}
+	if browserScheme[strings.ToLower(u.Scheme)] {
+		return false
+	}
 	// A private scheme names its app (RFC 8252 asks for a reverse domain).
 	return strings.Contains(u.Scheme, ".") || len(u.Scheme) >= 3
+}
+
+// browserScheme holds the schemes that hand their address on to a web
+// browser (iOS's Safari, Chrome, Edge, Firefox and Opera, Windows' Edge,
+// Android's intents): as a return address each would carry the code to a
+// web host the sign-in page cannot show.
+var browserScheme = map[string]bool{
+	"x-safari": true, "x-safari-http": true, "x-safari-https": true,
+	"googlechrome": true, "googlechromes": true, "googlechrome-x-callback": true,
+	"microsoft-edge": true, "microsoft-edge-http": true, "microsoft-edge-https": true,
+	"firefox": true, "firefox-focus": true, "focus": true,
+	"opera-http": true, "opera-https": true, "touch-http": true, "touch-https": true,
+	"brave": true, "intent": true, "android-app": true, "x-web-search": true,
+}
+
+// ownRedirect reports whether a return address leads to this server: an
+// https address on its domain, its files origin or any other name under the
+// domain, an old address it forwards, or, with no domain, the host the
+// request reached. A page there can be a document someone uploaded, which
+// would read the code the sign-in hands it.
+func (h *handler) ownRedirect(r *http.Request, redirect string) bool {
+	u, err := url.Parse(redirect)
+	if err != nil {
+		return true
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if cur := strings.TrimSuffix(strings.ToLower(h.dom.Current()), "."); cur != "" &&
+		(host == cur || strings.HasSuffix(host, "."+cur)) {
+		return true
+	}
+	if _, ok := h.forwardedHost(host); ok {
+		return true
+	}
+	return host == strings.TrimSuffix(strings.ToLower(hostOnly(r.Host)), ".")
+}
+
+// agentReturnAllowed reports whether a sign-in may return to redirect for
+// client: a return address the client registered, still one a client may
+// name, and not this server's own.
+func (h *handler) agentReturnAllowed(r *http.Request, client agentClient, redirect string) bool {
+	return client.allows(redirect) && validAgentRedirect(redirect) && !h.ownRedirect(r, redirect)
 }
 
 func isLoopbackHost(host string) bool {
@@ -370,6 +430,8 @@ func agentReturnHost(redirect string) string {
 		return "this computer"
 	case u.Scheme == "https":
 		return u.Hostname()
+	case u.Host != "":
+		return u.Scheme + "://" + u.Host
 	}
 	return u.Scheme + ":"
 }
@@ -486,6 +548,10 @@ func (h *handler) agentRegister(w http.ResponseWriter, r *http.Request) {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "a redirect URI is https, http on this computer's loopback, or an app's own scheme, with no fragment")
 			return
 		}
+		if h.ownRedirect(r, u) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "a redirect URI cannot be an address of this server")
+			return
+		}
 	}
 	if len(req.Redirects) == 0 || len(req.Redirects) > agentClientRedirects || total > agentClientBytes {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "name one to five redirect URIs")
@@ -526,8 +592,10 @@ type connectPageData struct {
 	// Request is the sign-in request the page's script posts back with the
 	// person's answer, as JSON.
 	Request template.JS
-	// Cancel returns to the AI app saying the person refused.
-	Cancel string
+	// Cancel returns to the AI app saying the person refused: a return
+	// address agentReturnAllowed passed, so a private scheme is not
+	// replaced by html/template's #ZgotmplZ.
+	Cancel template.URL
 }
 
 // agentRedirect is redirect with params added to its query.
@@ -544,10 +612,12 @@ func agentRedirect(redirect string, params url.Values) string {
 	return u.String()
 }
 
-// agentAuthorize renders GET /oauth/authorize. A request naming no client
-// of this server, or a return address the client did not register, is
-// answered on the page and never redirected: the address is not trusted.
-// Any other fault goes back to the client as OAuth's error.
+// agentAuthorize renders GET /oauth/authorize. Every fault is answered on
+// the page and never redirected: a client registers itself, with no
+// account, so a redirect before the person has done anything would make
+// this server send a browser wherever a stranger asked. A return address
+// the client did not register, or one that leads back to this server
+// (ownRedirect), is refused the same way.
 func (h *handler) agentAuthorize(w http.ResponseWriter, r *http.Request) {
 	problem := func(status int, text string) {
 		h.renderPage(w, unframed, status, true, connectTmpl, &connectPageData{Problem: text})
@@ -559,30 +629,22 @@ func (h *handler) agentAuthorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	client, ok := h.agentClientOf(q.Get("client_id"))
 	redirect := q.Get("redirect_uri")
-	if !ok || !client.allows(redirect) {
+	if !ok || !h.agentReturnAllowed(r, client, redirect) {
 		problem(http.StatusBadRequest, "This sign-in request is not valid. Start again from the AI app.")
 		return
 	}
 	iss := h.agentIssuer(r)
-	fail := func(code, desc string) {
-		p := url.Values{"error": {code}, "error_description": {desc}, "iss": {iss}}
-		if s := q.Get("state"); s != "" {
-			p.Set("state", s)
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, agentRedirect(redirect, p), http.StatusFound)
-	}
 	if q.Get("response_type") != "code" {
-		fail("unsupported_response_type", "only the code response type is supported")
+		problem(http.StatusBadRequest, "This AI app asked for a kind of sign-in this server does not offer.")
 		return
 	}
 	if q.Get("code_challenge_method") != "S256" || !validChallenge(q.Get("code_challenge")) {
-		fail("invalid_request", "a PKCE code_challenge with the S256 method is required")
+		problem(http.StatusBadRequest, "This AI app's sign-in request is missing its PKCE check. Start again from the AI app.")
 		return
 	}
 	key, ok := h.agentResource(r, q.Get("resource"))
 	if !ok {
-		fail("invalid_target", "the resource is not this server's MCP address")
+		problem(http.StatusBadRequest, "This sign-in request names another address than this server's MCP address.")
 		return
 	}
 	req, _ := json.Marshal(map[string]string{
@@ -596,8 +658,8 @@ func (h *handler) agentAuthorize(w http.ResponseWriter, r *http.Request) {
 	data := &connectPageData{
 		Client:  client.display(redirect),
 		Server:  strings.TrimPrefix(strings.TrimPrefix(iss, "https://"), "http://"),
-		Request: template.JS(req), // #nosec G203 -- json.Marshal of strings, which escapes <, > and &
-		Cancel:  agentRedirect(redirect, deny),
+		Request: template.JS(req),                            // #nosec G203 -- json.Marshal of strings, which escapes <, > and &
+		Cancel:  template.URL(agentRedirect(redirect, deny)), // #nosec G203 -- agentReturnAllowed refused every scheme a browser runs
 	}
 	if l, ok := h.agentLinks.find(key, time.Now(), false); ok {
 		data.Account = l.user
@@ -673,14 +735,14 @@ func (h *handler) agentApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	client, ok := h.agentClientOf(req.ClientID)
 	key, resourceOK := h.agentResource(r, req.Resource)
-	if !ok || !client.allows(req.RedirectURI) || !validChallenge(req.CodeChallenge) || !resourceOK {
+	if !ok || !h.agentReturnAllowed(r, client, req.RedirectURI) || !validChallenge(req.CodeChallenge) || !resourceOK {
 		writeErrorCode(w, http.StatusBadRequest, "agent-sign-in-invalid", "this sign-in request is not valid: start again from the AI app")
 		return
 	}
 	now := time.Now()
 	collectBy := now.Add(agentCodeFor)
 	label := agentLabelPrefix + client.display(req.RedirectURI)
-	var raw string
+	var raw, owner string
 	announce := func() {}
 	if req.Allow {
 		expired := func() {
@@ -710,7 +772,7 @@ func (h *handler) agentApprove(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
-		raw = minted
+		raw, owner = minted, u.Username
 		// A connection a device allowed is announced to the account's other
 		// devices, as every approved sign-in is.
 		announce = func() {
@@ -733,12 +795,12 @@ func (h *handler) agentApprove(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		raw = minted
+		raw, owner = minted, u.Username
 		announce = func() { h.auditSignIn(r, u.Username, metadb.SignInMethodPassword, label) }
 	}
 	code, lapsed, ok := h.agentCodes.put(agentCode{
 		clientID: req.ClientID, redirectURI: req.RedirectURI, challenge: req.CodeChallenge,
-		resource: strings.TrimSuffix(req.Resource, "/"), raw: raw, until: collectBy,
+		resource: strings.TrimSuffix(req.Resource, "/"), user: owner, raw: raw, until: collectBy,
 	}, now)
 	for _, old := range lapsed {
 		_ = h.db.EndAgentConnection(old)
@@ -794,7 +856,10 @@ func (h *handler) agentToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the code does not belong to this request")
 		return
 	}
-	if err := h.db.ConfirmAgentConnection(c.raw, now); err != nil {
+	if err := h.db.ConfirmAgentConnection(c.raw, now); errors.Is(err, metadb.ErrAgentsOff) {
+		writeOAuthError(w, http.StatusForbidden, "access_denied", "AI apps are turned off on this server")
+		return
+	} else if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the sign-in ran out: start again")
 		return
 	}

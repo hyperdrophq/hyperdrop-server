@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -413,14 +415,22 @@ func TestTheSignInRefusesWhatItDidNotIssue(t *testing.T) {
 			t.Errorf("%s: %d location %q", name, rec.Code, rec.Header().Get("Location"))
 		}
 	}
-	// No PKCE goes back to the client as an error.
-	q := url.Values{}
-	for k, v := range good {
-		q[k] = v
-	}
-	q.Del("code_challenge")
-	if rec := authorize(q); rec.Code != 302 || !strings.Contains(rec.Header().Get("Location"), "error=invalid_request") {
-		t.Fatalf("no PKCE: %d %q", rec.Code, rec.Header().Get("Location"))
+	// A request the client made wrongly is answered on the page too: a
+	// client registers with no account, so a redirect before the person has
+	// done anything would send a browser wherever a stranger asked.
+	for name, change := range map[string]func(url.Values){
+		"no PKCE":          func(q url.Values) { q.Del("code_challenge") },
+		"no response type": func(q url.Values) { q.Del("response_type") },
+		"another resource": func(q url.Values) { q.Set("resource", "https://evil.example/mcp") },
+	} {
+		q := url.Values{}
+		for k, v := range good {
+			q[k] = v
+		}
+		change(q)
+		if rec := authorize(q); rec.Code != 400 || rec.Header().Get("Location") != "" {
+			t.Errorf("%s: %d location %q", name, rec.Code, rec.Header().Get("Location"))
+		}
 	}
 	// Another site's page cannot post the approval.
 	body := `{"client_id":"` + clientID + `","redirect_uri":"` + agentTestRedirect + `","code_challenge":"` + challenge +
@@ -544,4 +554,134 @@ func TestAFreshDeviceMakesNoConnectAddress(t *testing.T) {
 		t.Fatalf("a fresh device's connect address: %d %s, want 403 device-too-new", rec.Code, rec.Body)
 	}
 	connectAgent(t, h, "bob")
+}
+
+// agentHostRequest sends a JSON request to host, the way a browser on
+// that address does.
+func agentHostRequest(t *testing.T, h http.Handler, method, host, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, "https://"+host+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// A sign-in never returns to this server: a page there can be a document
+// someone uploaded, which would read the code. Registration refuses such an
+// address, and a client id naming one is refused at the page and the
+// approval too.
+func TestASignInNeverReturnsToThisServer(t *testing.T) {
+	b := testBackend(t)
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	hd := newHandler(b, "2.0.0", dom, nil, Deployment{})
+	h := hd.routes()
+	seedUser(t, b.DB, "bob")
+	const app = "share.example.com"
+	own := []string{
+		"https://share.example.com/view/AbCdEfGhJkLmNpQr/0b9d3a2e-4f4c-4a7e-9a35-2d8f4b6e1c11",
+		"https://files.share.example.com/view/AbCdEfGhJkLmNpQr/x",
+		"https://SHARE.example.com./cb",
+		"https://another.share.example.com/cb",
+	}
+	for _, r := range own {
+		body, _ := json.Marshal(map[string]any{"client_name": "HyperDrop", "redirect_uris": []string{r}})
+		if rec := agentHostRequest(t, h, "POST", app, "/oauth/register", string(body)); rec.Code != 400 {
+			t.Errorf("registered %q: %d %s", r, rec.Code, rec.Body)
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"redirect_uris": []string{agentTestRedirect}})
+	if rec := agentHostRequest(t, h, "POST", app, "/oauth/register", string(body)); rec.Code != 201 {
+		t.Fatalf("a client returning elsewhere: %d %s", rec.Code, rec.Body)
+	}
+	_, challenge := pkce()
+	for _, r := range own {
+		id := hd.agentClientID(agentClient{Name: "HyperDrop", Redirects: []string{r}})
+		q := url.Values{"response_type": {"code"}, "client_id": {id}, "redirect_uri": {r},
+			"code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		rec := agentHostRequest(t, h, "GET", app, "/oauth/authorize?"+q.Encode(), "")
+		if rec.Code != 400 || rec.Header().Get("Location") != "" || strings.Contains(rec.Body.String(), `name="password"`) {
+			t.Errorf("the page for %q: %d location %q", r, rec.Code, rec.Header().Get("Location"))
+		}
+		approve, _ := json.Marshal(map[string]any{"client_id": id, "redirect_uri": r, "code_challenge": challenge,
+			"resource": "https://" + app + "/mcp", "username": "bob", "password": "bob-pw"})
+		if rec := agentHostRequest(t, h, "POST", app, "/oauth/approve", string(approve)); rec.Code != 400 ||
+			errCode(t, rec.Body.String()) != "agent-sign-in-invalid" {
+			t.Errorf("the approval for %q: %d %s", r, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A scheme that hands its address on to a web browser is no app's return
+// address, and the page names a private scheme's destination in full.
+func TestABrowserForwardingSchemeIsNoReturnAddress(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	for _, bad := range []string{"x-safari-https://evil.example/cb", "googlechromes://evil.example/cb",
+		"microsoft-edge:https://evil.example/cb", "Microsoft-Edge-Https://evil.example/cb", "intent://evil.example/cb"} {
+		b, _ := json.Marshal(map[string]any{"redirect_uris": []string{bad}})
+		if rec := doJSON(t, h, "POST", "/oauth/register", "", string(b)); rec.Code != 400 {
+			t.Errorf("registered %q: %d", bad, rec.Code)
+		}
+	}
+	for in, want := range map[string]string{
+		"cursor://anysphere.cursor-mcp/oauth/callback": "cursor://anysphere.cursor-mcp",
+		"com.example.app:/oauth/cb":                    "com.example.app:",
+		"https://claude.ai/api/mcp/auth_callback":      "claude.ai",
+		"http://127.0.0.1:4567/cb":                     "this computer",
+	} {
+		if got := agentReturnHost(in); got != want {
+			t.Errorf("agentReturnHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Cancel on the page returns to an app's private scheme, which html/template
+// would otherwise replace with #ZgotmplZ.
+func TestCancelReturnsToAnAppsPrivateScheme(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	const redirect = "com.example.app:/oauth/cb"
+	b, _ := json.Marshal(map[string]any{"redirect_uris": []string{redirect}})
+	rec := doJSON(t, h, "POST", "/oauth/register", "", string(b))
+	if rec.Code != 201 {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		ClientID string `json:"client_id"`
+	}
+	unmarshal(t, rec, &out)
+	_, challenge := pkce()
+	q := url.Values{"response_type": {"code"}, "client_id": {out.ClientID}, "redirect_uri": {redirect},
+		"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "state": {"s1"}}
+	rec = doReq(t, h, "GET", "/oauth/authorize?"+q.Encode(), "", "")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "ZgotmplZ") ||
+		!strings.Contains(rec.Body.String(), `href="com.example.app:/oauth/cb?error=access_denied`) {
+		t.Fatalf("the page's Cancel: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// One account holds at most agentCodesPerAccount live codes, so it cannot
+// fill the book against every other account.
+func TestOneAccountHoldsOnlyItsShareOfTheCodes(t *testing.T) {
+	var b agentCodeBook
+	now := time.Now()
+	for i := 0; i < agentCodesPerAccount; i++ {
+		if _, _, ok := b.put(agentCode{user: "bob", raw: "r", until: now.Add(time.Minute)}, now); !ok {
+			t.Fatalf("code %d refused", i)
+		}
+	}
+	if _, _, ok := b.put(agentCode{user: "bob", until: now.Add(time.Minute)}, now); ok {
+		t.Fatal("bob holds more than his share")
+	}
+	if _, _, ok := b.put(agentCode{user: "carol", until: now.Add(time.Minute)}, now); !ok {
+		t.Fatal("carol is refused because of bob")
+	}
+	if _, lapsed, ok := b.put(agentCode{user: "bob", until: now.Add(3 * time.Minute)}, now.Add(2*time.Minute)); !ok || len(lapsed) != agentCodesPerAccount+1 {
+		t.Fatalf("after bob's codes ran out: ok %v, %d lapsed", ok, len(lapsed))
+	}
 }

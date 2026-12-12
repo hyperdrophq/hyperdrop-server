@@ -127,3 +127,30 @@ func TestABindLimitsTheAccountsAgentConnections(t *testing.T) {
 	end := t1.Add(LimitedDeviceFor)
 	wantRenewAt(t, "an AI app's connection after a limiting bind", agentRow(t, db, "carl", raw), &end)
 }
+
+// Turning AI apps off deletes every connection in the transaction that
+// stores the switch, and while it is off nothing mints or collects one.
+func TestTurningAgentsOffIsOneTransactionAndHoldsEveryMint(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	t0 := time.Now()
+	passwordAgent(t, db, "alice", t0, false)
+	pending := passwordAgent(t, db, "alice", t0, true)
+	if n, err := db.TurnAgentsOff(); err != nil || n != 2 {
+		t.Fatalf("TurnAgentsOff = %d, %v", n, err)
+	}
+	if v, ok, err := db.Setting(AgentSwitchSetting); err != nil || !ok || v != "off" {
+		t.Fatalf("the switch reads %q %v %v", v, ok, err)
+	}
+	if err := db.ConfirmAgentConnection(pending, t0); !errors.Is(err, ErrAgentsOff) {
+		t.Fatalf("a collect while off = %v", err)
+	}
+	u, _ := db.User("alice")
+	if _, err := db.MintAgentConnectionIfPasswordIs("alice", "AI app", u.PasswordHash, "", t0, t0.Add(time.Minute)); !errors.Is(err, ErrAgentsOff) {
+		t.Fatalf("a mint while off = %v", err)
+	}
+	if err := db.DeleteSetting(AgentSwitchSetting); err != nil {
+		t.Fatal(err)
+	}
+	passwordAgent(t, db, "alice", t0, false)
+}

@@ -163,6 +163,8 @@ func refusalOf(err error) *refusal {
 		status, code, msg = http.StatusConflict, "conflict", samlMatchFixed
 	case errors.Is(err, metadb.ErrSCIMMatchWaiting):
 		status, code, msg = http.StatusConflict, "conflict", samlMatchWaiting
+	case errors.Is(err, metadb.ErrAgentsOff):
+		status, code = http.StatusForbidden, "agents-off"
 	case errors.Is(err, metadb.ErrSignInOff):
 		status, code, msg = http.StatusConflict, "sign-in-off",
 			"Sign-in is off for this account. Turn it back on first."
