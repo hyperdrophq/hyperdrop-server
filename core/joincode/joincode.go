@@ -56,7 +56,8 @@ const WebSignInPrefix = "hdweb1."
 // sign-in request.
 const DesktopSignInPrefix = "hddesk1."
 
-// MaxLen bounds what Decode reads: a code is a URL, a name and a password.
+// MaxLen bounds a code: Decode reads none longer and Encode composes none
+// longer. A code is a URL, a name and a password.
 const MaxLen = 4096
 
 var ErrInvalid = errors.New("not a HyperDrop join code")
@@ -153,8 +154,19 @@ func (c Credentials) validate() error {
 // desktop sign-in code when a DesktopSignIn is set, a web sign-in code when
 // a WebSignIn is set, a device link code when a
 // DeviceLink is set, an invite code when a Token is set, a credentials code
-// otherwise.
+// otherwise, and refusing one longer than MaxLen.
 func Encode(c Credentials) (string, error) {
+	code, err := compose(c)
+	if err != nil {
+		return "", err
+	}
+	if len(code) > MaxLen {
+		return "", fmt.Errorf("%w: the code would be longer than %d characters", ErrInvalid, MaxLen)
+	}
+	return code, nil
+}
+
+func compose(c Credentials) (string, error) {
 	if err := c.validate(); err != nil {
 		return "", err
 	}
@@ -384,7 +396,9 @@ func Decode(raw string) (Credentials, error) {
 	default:
 		c = Credentials{Server: w.S, User: w.U, Password: w.P}
 	}
-	if err := c.validate(); err != nil {
+	// A field's bytes that are not UTF-8 read as U+FFFD, which takes more
+	// room, so the credentials are held to the code Encode would compose.
+	if _, err := Encode(c); err != nil {
 		return Credentials{}, err
 	}
 	return c, nil

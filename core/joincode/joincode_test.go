@@ -461,3 +461,18 @@ func TestServerDesktopSignInCodeDecodes(t *testing.T) {
 		t.Fatal("server/internal/api/phonesignin_test.go no longer pins this fixture")
 	}
 }
+
+func TestACodeThatWouldNotEncodeAgainIsRefused(t *testing.T) {
+	long := Credentials{Server: "https://t.example", ServerID: "id", DesktopSignIn: strings.Repeat("x", MaxLen)}
+	if _, err := Encode(long); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Encode of a code past MaxLen = %v", err)
+	}
+	body := []byte(`{"s":"https://t.example","i":"id","w":"` + strings.Repeat("\xff", 2000) + `"}`)
+	code := DesktopSignInPrefix + base64.RawURLEncoding.EncodeToString(body)
+	if len(code) > MaxLen {
+		t.Fatalf("the probe code is %d characters", len(code))
+	}
+	if c, err := Decode(code); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Decode of a code whose UTF-8 repair passes MaxLen = %+v, %v", c, err)
+	}
+}
