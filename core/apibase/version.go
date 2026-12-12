@@ -67,6 +67,10 @@ func (c *Client) CheckCompat(ctx context.Context) (Compat, error) {
 		return Compat{}, notHyperDrop{fmt.Errorf("unexpected server version %q", v)}
 	}
 	compat := Compat{Code: compatverdict.CompatVerdict(v, compatwindow.Contract, compatwindow.OldestServer), ServerID: h.ServerID}
+	// A number too large for the window to read is as unreadable as text.
+	if compat.Code == string(compatwindow.Unknown) {
+		return Compat{}, notHyperDrop{fmt.Errorf("unexpected server version %q", v)}
+	}
 	switch compat.Code {
 	case "server-outdated":
 		compat.Message = fmt.Sprintf("server v%s is older than this app supports (%s): %s. Help: %s", v, WindowText(), serverUpdateAdvice(h), VersionMismatchHelp)
