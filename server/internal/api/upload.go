@@ -297,8 +297,9 @@ func (a shareAccess) pathDecides() bool {
 // its final (inherited) slug and removing the bytes and tiles of what it
 // replaced. A grantee's ?replaces= is held to their switches in the
 // replace's own transaction (rights, nil for the owner; created, whether
-// the commit created rel: metadb.ReplaceEntryAs); a grantee's ?replaceAll=1
-// leaves the share's name as it is (metadb.ReplaceAllAs). With the audit
+// the commit created rel: metadb.ReplaceEntryAs); a ?replaceAll=1 over a file
+// the share already held keeps that file's slug, and a grantee's leaves the
+// share's name as it is (metadb.ReplaceAllAs). With the audit
 // log on, each file the replace removed, other than rel, is recorded as
 // file-removed and a share the replace renamed as share-renamed, all
 // naming the share as the request found it (share).
@@ -330,7 +331,7 @@ func (h *handler) applyReplaces(r *http.Request, share shareView, id, rel, repla
 	var d metadb.Share
 	var err error
 	if replaceAll {
-		d, err = h.db.ReplaceAllAs(id, rel, rights)
+		d, err = h.db.ReplaceAllAs(id, rel, rights, created)
 	} else {
 		d, err = h.db.ReplaceEntryAs(id, rel, replaces, rights, created)
 	}

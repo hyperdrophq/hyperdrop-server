@@ -140,3 +140,34 @@ func TestReplaceAllByAGranteeKeepsTheSharesName(t *testing.T) {
 		t.Fatalf("after alice's replace the share is %q", got)
 	}
 }
+
+// A replace-all whose file lands on a path the share already holds is an
+// overwrite: that file keeps its own slug, so its sent link serves the new
+// bytes, and no removed file's slug is handed to it, so a link sent for a
+// removed file stops serving rather than opening the replacement.
+func TestReplaceAllOverAFileTheShareHoldsKeepsItsOwnLink(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "pair")
+	otherSlug := uploadGetSlug(t, h, id, "notes.md", "# notes")
+	ownSlug := uploadGetSlug(t, h, id, "photo.bin", "old photo")
+
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/photo.bin?replaceAll=1", testToken, "the new photo bytes")
+	if rec.Code != 201 {
+		t.Fatalf("replaceAll upload = %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Slug string `json:"slug"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Slug != ownSlug {
+		t.Fatalf("slug = %s, want the file's own %s (notes.md's was %s)", out.Slug, ownSlug, otherSlug)
+	}
+	if dl := doReq(t, h, "GET", "/download/"+id+"/"+ownSlug, "", ""); dl.Code != 200 || dl.Body.String() != "the new photo bytes" {
+		t.Fatalf("own link after replace = %d %q", dl.Code, dl.Body)
+	}
+	if dl := doReq(t, h, "GET", "/download/"+id+"/"+otherSlug, "", ""); dl.Code != 404 {
+		t.Fatalf("removed file's link after replace = %d %q, want 404", dl.Code, dl.Body)
+	}
+}

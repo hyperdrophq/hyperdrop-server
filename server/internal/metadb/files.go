@@ -830,21 +830,24 @@ func (db *DB) ReplaceEntryAs(shareID, newPath, oldPath string, rights *Rights, c
 	return
 }
 
-// ReplaceAll commits newPath and removes every other row. Exactly one
-// removed file sharing newPath's base name donates its slug to newPath;
-// failing that, a sole removed file donates; otherwise newPath keeps its
-// fresh slug. A donated slug's gallery row goes with the bytes that left,
+// ReplaceAll commits newPath, a path the upload created, and removes every
+// other row. Exactly one removed file sharing newPath's base name donates its
+// slug to newPath; failing that, a sole removed file donates; otherwise
+// newPath keeps its fresh slug. A donated slug's gallery row goes with the bytes that left,
 // the same way ReplaceEntry prunes one. If the share's name equalled its single removed file's base
 // name, the share is renamed to newPath's base name.
 func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
-	return db.ReplaceAllAs(shareID, newPath, nil)
+	return db.ReplaceAllAs(shareID, newPath, nil, true)
 }
 
 // ReplaceAllAs is ReplaceAll made by the share's owner (rights nil) or by
 // someone the share is shared with, who must hold Edit when it runs
 // (ErrNotAllowed otherwise) and for whom the share's name, which only its
-// owner changes, stays as it is.
-func (db *DB) ReplaceAllAs(shareID, newPath string, rights *Rights) (d Share, err error) {
+// owner changes, stays as it is. created says whether the upload created
+// newPath; one that overwrote a file the share already held keeps that
+// file's own slug, so its sent link serves the new bytes and no removed
+// file's link is handed to it.
+func (db *DB) ReplaceAllAs(shareID, newPath string, rights *Rights, created bool) (d Share, err error) {
 	if !shareid.ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
 	}
@@ -878,6 +881,7 @@ func (db *DB) ReplaceAllAs(shareID, newPath string, rights *Rights) (d Share, er
 			}
 		}
 		switch {
+		case !created:
 		case len(sameName) == 1:
 			donor = sameName[0].Slug
 		case len(removed) == 1:

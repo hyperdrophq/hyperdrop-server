@@ -224,6 +224,20 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	if err != nil || got.Files[0].Slug != n.Slug || got.Name != "many" {
 		t.Fatalf("no donation: %+v, %v", got, err)
 	}
+	// An upload over a path the share already held (created false) keeps that
+	// file's slug, whether a sole other file or a same-named one would donate.
+	o := mustShare(t, db, CreateOptions{Name: "pair", Owner: "alice"})
+	commit(t, db, o.ID, "notes.md", 1)
+	kept := commit(t, db, o.ID, "photo.bin", 1)
+	if got, err = db.ReplaceAllAs(o.ID, "photo.bin", nil, false); err != nil || len(got.Files) != 1 || got.Files[0].Slug != kept.Slug {
+		t.Fatalf("overwrite beside a sole other file: %+v, %v", got, err)
+	}
+	q := mustShare(t, db, CreateOptions{Name: "reports", Owner: "alice"})
+	commit(t, db, q.ID, "old/report.pdf", 1)
+	keptToo := commit(t, db, q.ID, "new/report.pdf", 1)
+	if got, err = db.ReplaceAllAs(q.ID, "new/report.pdf", nil, false); err != nil || len(got.Files) != 1 || got.Files[0].Slug != keptToo.Slug {
+		t.Fatalf("overwrite beside a same-named file: %+v, %v", got, err)
+	}
 }
 
 func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {

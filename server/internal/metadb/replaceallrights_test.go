@@ -27,7 +27,7 @@ func TestAReplaceAllIsHeldToEditWhenItRuns(t *testing.T) {
 	if _, err := db.CommitFile(CommitInput{ShareID: s.ID, Path: "new.txt", Size: 1, Rights: &held}); err != nil {
 		t.Fatalf("the plain commit of a new file by a holder of Add: %v", err)
 	}
-	if _, err := db.ReplaceAllAs(s.ID, "new.txt", &held); !errors.Is(err, ErrNotAllowed) {
+	if _, err := db.ReplaceAllAs(s.ID, "new.txt", &held, true); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("a replace-all by a holder of Add alone = %v, want not allowed", err)
 	}
 	if d, err := db.Share(s.ID); err != nil || len(d.Files) != 3 {
@@ -35,7 +35,7 @@ func TestAReplaceAllIsHeldToEditWhenItRuns(t *testing.T) {
 	}
 	// With Edit, and for the owner, it goes through.
 	put(t, db, s.ID, by("alice"), person("bob", Rights{Add: true, Edit: true}))
-	if d, err := db.ReplaceAllAs(s.ID, "new.txt", &held); err != nil || len(d.Files) != 1 {
+	if d, err := db.ReplaceAllAs(s.ID, "new.txt", &held, true); err != nil || len(d.Files) != 1 {
 		t.Fatalf("a replace-all by a holder of Edit: %d files, %v", len(d.Files), err)
 	}
 }
