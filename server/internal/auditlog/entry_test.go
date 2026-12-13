@@ -224,7 +224,7 @@ func TestCleanAgent(t *testing.T) {
 	if got := CleanAgent("a\x00b\r\nc\x1b[31m"); got != "abc[31m" {
 		t.Errorf("control characters kept: %q", got)
 	}
-	if got := CleanAgent("a‮b\u0085c\x7fd"); got != "abcd" {
+	if got := CleanAgent("a\u202eb\u0085c\x7fd"); got != "abcd" {
 		t.Errorf("format and C1 characters kept: %q", got)
 	}
 	bad := "ok\xff\xfeok"
@@ -253,7 +253,7 @@ func TestCleanAgentDropsLineAndParagraphSeparators(t *testing.T) {
 }
 
 func FuzzCleanAgent(f *testing.F) {
-	for _, s := range []string{"", "Mozilla/5.0", "a\x00b\r\nc\x1b[31m", "\xff\xfe", strings.Repeat("€", 100), "a‮b", "a\u2028b\u2029"} {
+	for _, s := range []string{"", "Mozilla/5.0", "a\x00b\r\nc\x1b[31m", "\xff\xfe", strings.Repeat("€", 100), "a\u202eb", "a\u2028b\u2029"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {

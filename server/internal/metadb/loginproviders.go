@@ -1156,3 +1156,5 @@ func (db *DB) UnmatchedTeamAccounts() (n int, err error) {
 	})
 	return n, err
 }
+
+//lint:file-ignore S1016 the tenant records are spelled field by field so a field added to one is a compile error in the other.

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -316,9 +315,6 @@ func TestCGIRoutesOnPathInfo(t *testing.T) {
 
 func writeScript(t *testing.T, body string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the DSM commands are POSIX programs")
-	}
 	p := filepath.Join(t.TempDir(), "prog")
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)

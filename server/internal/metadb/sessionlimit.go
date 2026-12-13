@@ -205,3 +205,5 @@ func liveTokens(toks []Token, now time.Time) int {
 func (db *DB) PruneEndedTokens(now time.Time) (int, error) {
 	return db.execCount(`DELETE FROM tokens WHERE kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`, toNS(now))
 }
+
+//lint:file-ignore U1000 earlier stays beside the session limit rules it was written for.

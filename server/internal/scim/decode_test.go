@@ -329,7 +329,7 @@ func TestNamesKeepTheJoinersAndRefuseTheOverrides(t *testing.T) {
 // A name with any visible character among them is kept.
 func TestANameNeedsAVisibleCharacter(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ㅤ", "ᅟᅠ", "ﾠ", "⠀⠀", " ㅤ ", "‍⠀", " ⠀", " ", "\t"} {
+	for _, name := range []string{"ㅤ", "ᅟᅠ", "ﾠ", "⠀⠀", " ㅤ ", "\u200d⠀", " ⠀", " ", "\t"} {
 		body, _ := json.Marshal(map[string]any{"userName": name})
 		_, err := DecodeUser(body)
 		wantError(t, err, 400, "invalidValue")
