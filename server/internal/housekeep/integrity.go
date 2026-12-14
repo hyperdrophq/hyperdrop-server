@@ -131,6 +131,9 @@ const recountWorkers = 4
 // (sharefs.SidecarBytes). The count lives in
 // memory, so a process runs it at its start whatever the integrity scan's
 // schedule, and again after each later scan. ctx stops it between shares.
+// A recount that read every share also completes the set of shares that
+// hold a poster (sharefs.PostersKnown), from which a listing row then
+// answers hasPoster with no read of the disk.
 // One that took a second or longer logs "sidecar recount: <took> (<n>
 // shares)".
 func (p *Pass) RecountSidecars(ctx context.Context) {
@@ -164,6 +167,9 @@ func (p *Pass) RecountSidecars(ctx context.Context) {
 	wg.Wait()
 	if err != nil && ctx.Err() == nil {
 		log.Printf("sidecar recount: %v", err)
+	}
+	if err == nil && ctx.Err() == nil {
+		p.FS.PostersKnown()
 	}
 }
 
