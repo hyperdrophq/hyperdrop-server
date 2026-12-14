@@ -75,9 +75,9 @@ func TestPutGrantsAnswersEachEntry(t *testing.T) {
 	if len(added) != 2 || len(updated) != 0 {
 		t.Fatalf("added %v, updated %v", added, updated)
 	}
-	// A grant row for bob, then one per Everyone member but the owner; bob's
-	// second row coalesces with his first.
-	// and one content row for the call as a whole.
+	// A grant row for bob, then one per Everyone member but the owner (bob's
+	// second row coalesces with his first), and one content row for the call
+	// as a whole.
 	wantJournal := []string{"* " + s.ID + " content", "bob " + s.ID + " grant", "carol " + s.ID + " grant", "dave " + s.ID + " grant", "root " + s.ID + " grant"}
 	got := journal(t, db, head)
 	slices.Sort(got)

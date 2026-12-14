@@ -147,7 +147,7 @@ func rowsRemoveGrant(tx *sql.Tx, s grantShare, kind, name string, now time.Time)
 			return err
 		}
 	}
-	return recordGrantsChanged(tx, s, now)
+	return recordChange(tx, s.owner, s.id, false, now)
 }
 
 // rowsChangeOwner is what ChangeOwner writes to the share's owner, the
@@ -699,10 +699,14 @@ func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
 			t.Fatalf("%s: wrote a journal row", what)
 		}
 	}
+	head := journalHead(t, db)
 	stored("add", func() error {
 		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{}), toGroup(EveryoneID, Rights{})}, by("alice"))
 		return err
 	})
+	if got := journal(t, db, head); !slices.Contains(got, "bob "+s.ID+" grant") || !slices.Contains(got, "dave "+s.ID+" grant") {
+		t.Fatalf("the people's own grant rows are missing from %v", got)
+	}
 	nothing("the same grant again", func() error {
 		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
 		return err
@@ -728,7 +732,18 @@ func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
 		}
 		return nil
 	})
-	stored("remove the last", func() error { return db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at) })
+	// Nobody is shared with once the last grant goes: the owner's row is
+	// written and no content row, which has no reader.
+	ch, gr := changeSeqs(t, db), journalHead(t, db)
+	if err := db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at); err != nil {
+		t.Fatalf("remove the last: %v", err)
+	}
+	if n := ownerRowsAbove(t, db, "alice", s.ID, ch); n != 1 {
+		t.Fatalf("remove the last: %d owner rows above the cursor, want 1", n)
+	}
+	if n := contentRowsAbove(t, db, s.ID, gr); n != 0 {
+		t.Fatalf("remove the last: %d content rows above the cursor, want 0", n)
+	}
 	after, err := db.Share(s.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -743,4 +758,25 @@ func equalTimePtr(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.Equal(*b)
+}
+
+func TestRemovingAPersonsLastWayToViewWritesTheirRemoveRowAndKeepsTheContentRow(t *testing.T) {
+	db, s := sharingServer(t)
+	team := mustGroup(t, db, "team", "alice", "carol")
+	if res := put(t, db, s.ID, by("alice"), person("bob", Rights{}), toGroup(team.ID, Rights{})); res[1].Outcome != GrantAdded {
+		t.Fatalf("sharing with the team: %+v", res)
+	}
+	head, gr := changeSeqs(t, db), journalHead(t, db)
+	if err := db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal(t, db, gr); !slices.Contains(got, "bob "+s.ID+" remove") {
+		t.Fatalf("bob's remove row is missing from %v", got)
+	}
+	if n := ownerRowsAbove(t, db, "alice", s.ID, head); n != 1 {
+		t.Fatalf("%d owner rows, want 1", n)
+	}
+	if n := contentRowsAbove(t, db, s.ID, gr); n != 1 {
+		t.Fatalf("%d content rows with the team still granted, want 1", n)
+	}
 }

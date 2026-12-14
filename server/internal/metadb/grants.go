@@ -202,19 +202,6 @@ func setGrantRights(tx *sql.Tx, shareID, kind, name string, r Rights) error {
 	return err
 }
 
-// recordGrantsChanged tells the share's owner's other devices that the share
-// changed, through the owner's journal and without moving modified_at, and
-// everyone it is shared with that its people changed, through a content row.
-// The content row is written whether or not anyone is still shared with the
-// share: a grantee whose grant was just removed reads it as the share's last
-// change.
-func recordGrantsChanged(tx *sql.Tx, s grantShare, now time.Time) error {
-	if err := recordOwnerChange(tx, s.owner, s.id, false, now); err != nil {
-		return err
-	}
-	return recordGrantChange(tx, grantAnyone, s.id, grantChangeContent, false, now)
-}
-
 // changeGrant moves an existing grant, made by grantedBy, from old to r
 // inside tx. A change that takes a switch away adds 1 to the share's
 // grant_gen; every change writes a grant row for each account the grant
@@ -412,7 +399,7 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 			results = append(results, res)
 		}
 		if changed {
-			return recordGrantsChanged(tx, s, now)
+			return recordChange(tx, s.owner, s.id, false, now)
 		}
 		return nil
 	})
@@ -524,7 +511,7 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 			return err
 		}
 		if old != stored {
-			if err := recordGrantsChanged(tx, s, now); err != nil {
+			if err := recordChange(tx, s.owner, s.id, false, now); err != nil {
 				return err
 			}
 		}
@@ -548,8 +535,9 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 // transaction it adds 1 to the share's grant_gen, writes for each account
 // the grant reached a grant row when it still views the share (its switches
 // may be fewer) and otherwise a remove row and drops the added notice still
-// owed to it, writes the owner's and content rows (recordGrantsChanged) and
-// records a remove event.
+// owed to it, writes the share's journal rows (recordChange: the owner's, and a
+// content row while anyone is still shared with it) and records a remove
+// event.
 func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		s, _, _, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -578,7 +566,7 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 		if err := dropAddedNotices(tx, shareID, after); err != nil {
 			return err
 		}
-		if err := recordGrantsChanged(tx, s, now); err != nil {
+		if err := recordChange(tx, s.owner, s.id, false, now); err != nil {
 			return err
 		}
 		return recordEvent(tx, shareID, by, ShareEventRemove, label, now)

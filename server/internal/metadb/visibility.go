@@ -302,8 +302,8 @@ func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
 		return `SELECT DISTINCT` + byName, args
 	}
 	return `SELECT` + byName + ` UNION SELECT b.username ` + groupMates + ` AND (EXISTS (SELECT 1 FROM user_identities i
-		WHERE i.username = b.username AND `+wordStart("i.display_name")+`)
-		OR EXISTS (SELECT 1 FROM users n WHERE n.username = b.username AND `+wordStart("n.display_name")+`))`,
+		WHERE i.username = b.username AND ` + wordStart("i.display_name") + `)
+		OR EXISTS (SELECT 1 FROM users n WHERE n.username = b.username AND ` + wordStart("n.display_name") + `))`,
 		append(args, viewer, q, q)
 }
 

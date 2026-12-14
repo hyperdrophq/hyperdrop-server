@@ -177,7 +177,9 @@ func TestAPrunedGrantCursorResets(t *testing.T) {
 		}
 	}
 	early := grantCursor(t, db)
-	put(t, db, s.ID, GrantOpts{By: "alice", Now: at}, person("bob", Rights{}))
+	// Many grantee rows against one owner row, so the two journals' heads
+	// differ when the cursors are taken.
+	put(t, db, s.ID, GrantOpts{By: "alice", Now: at}, person("bob", Rights{}), toGroup(EveryoneID, Rights{}))
 	mid := grantCursor(t, db)
 	shareMid, err := db.Cursor()
 	if err != nil {
@@ -214,8 +216,8 @@ func TestAPrunedGrantCursorResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if below > watermark {
-		t.Fatalf("share cursor %d is above the grantee watermark %d the check needs", below, watermark)
+	if below >= watermark {
+		t.Fatalf("share cursor %d is not below the grantee watermark %d the check needs", below, watermark)
 	}
 	if b, err := db.Since(shareMid, "alice", 10); err != nil || b.Reset {
 		t.Fatalf("a share cursor below the grantee watermark: %+v, %v", b, err)
