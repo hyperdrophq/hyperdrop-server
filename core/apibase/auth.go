@@ -37,6 +37,12 @@ type Me struct {
 	// tie between two tokens on the same version; nil when no token has
 	// reported one.
 	LatestClient *ClientSeen `json:"latestClient,omitempty"`
+	// DisplayName is the person's name as an administrator set it or their
+	// company login gave it (server 1.11); absent means the account has
+	// none. DisplayNameFixed reports that the company login owns the name,
+	// so an edit cannot change it.
+	DisplayName      string `json:"displayName,omitempty"`
+	DisplayNameFixed bool   `json:"displayNameFixed,omitempty"`
 	// Passwordless reports that the account holds no password of its own
 	// (server 1.9): it signs in with a company login alone. Absent means it
 	// has one, or the server does not say.
