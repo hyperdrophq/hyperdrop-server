@@ -27,7 +27,8 @@ const (
 )
 
 // Grant is one grant on a share. Name is the username or the group id;
-// DisplayName is the account's company login name ("" for none) or the
+// DisplayName is the account's name (nameOfAccount: the company login's
+// when it gives one, else the one an administrator set, "" for none) or the
 // group's name.
 type Grant struct {
 	Kind        string

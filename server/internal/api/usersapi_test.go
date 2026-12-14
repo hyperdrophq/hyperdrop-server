@@ -521,7 +521,7 @@ func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
 		t.Fatalf("the stored name finds %d accounts, want anna", n)
 	}
 	// The name behind the login's can be cleared: nothing shown changes, and
-	// a search no longer finds the account by it.
+	// a search for the cleared name finds nothing.
 	if rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":""}`); rec.Code != 200 {
 		t.Fatalf("clearing the stored name = %d %s", rec.Code, rec.Body)
 	}

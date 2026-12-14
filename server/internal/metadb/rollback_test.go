@@ -45,15 +45,16 @@ type rollbackVolume struct {
 }
 
 // writeReleaseVolume fills dataDir with this tree's metadb: an administrator;
-// alice, whom an administrator named "Alice Lane", with a phone, a computer signed in by password, two computers the
-// phone signed in (their sign_in_events rows beside them), a web session and
-// one the phone approved, and a device link; bob with a computer his phone
-// signed in; a share of alice's with two committed files and its links off;
-// the administrator's site, which a publish committed (a page replaced, a
-// picture added and a stylesheet deleted in one transaction); and the
-// administrator's second factor with its recovery codes. A publish still
-// open writes no row: it lives in the share's stage/ directory alone
-// (sharefs TestAPublishLeavesOnlyWhatThePreviousReleaseReads).
+// alice, whom an administrator named "Alice Lane", with a phone, a computer
+// signed in by password, two computers the phone signed in (their
+// sign_in_events rows beside them), a web session and one the phone approved,
+// and a device link; bob with a computer his phone signed in; a share of
+// alice's with two committed files and its links off; the administrator's
+// site, which a publish committed (a page replaced, a picture added and a
+// stylesheet deleted in one transaction); and the administrator's second
+// factor with its recovery codes. A publish still open writes no row: it
+// lives in the share's stage/ directory alone (sharefs
+// TestAPublishLeavesOnlyWhatThePreviousReleaseReads).
 func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVolume {
 	t.Helper()
 	db, err := Open(dataDir)

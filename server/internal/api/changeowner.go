@@ -177,8 +177,9 @@ func (h *handler) revokeUngrantedSources(shareID, owner string) error {
 }
 
 // newOwner resolves the account named as a share's new owner as caller sees
-// it, and the name a refusal calls them by (their company login name, else
-// their username): errNoNewOwner for a name caller does not see, that is no
+// it, and the name a refusal calls them by (their name, the company login's
+// when it gives one, else the one an administrator set, else their
+// username): errNoNewOwner for a name caller does not see, that is no
 // account or that cannot sign in, one answer after the same statement.
 func (h *handler) newOwner(caller metadb.User, username string) (metadb.User, string, error) {
 	p, err := h.db.VisiblePerson(caller, username)

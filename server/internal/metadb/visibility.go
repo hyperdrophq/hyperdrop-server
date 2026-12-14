@@ -18,8 +18,9 @@ import (
 // viewer sees, read the setting once in their transaction (seenScope) and
 // run the statement that fits it.
 
-// Person is an account as other people see it. DisplayName is the name its
-// earliest-bound company login identity carries, "" when it has none.
+// Person is an account as other people see it. DisplayName is its name
+// (nameOfAccount): the non-empty name its earliest-bound company login
+// identity carries, else the one an administrator set, "" for none.
 type Person struct{ Username, DisplayName string }
 
 // errNoPerson is the one answer for a name that is no account, an account
@@ -307,12 +308,14 @@ func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
 		append(args, viewer, q, q)
 }
 
-// People answers what viewer may pick whose username, group name or any word
-// of display name starts with q, ignoring case: the accounts viewer sees that can sign
-// in, never viewer itself, by username, and the groups viewer may grant to
-// (seesGroupTx), Everyone first then by name; at most limit of each, and never
-// more than 50. The accounts are read as seenScope says: every account, the
-// viewer's groupMates alone (matesNamed), or none without a read.
+// People answers what viewer may pick, ignoring case: the accounts viewer
+// sees that can sign in whose username starts with q or whose name (the
+// company login's or the one an administrator set) has a word that does,
+// never viewer itself, by username, and the groups viewer may grant to
+// (seesGroupTx) whose name starts with q, Everyone first then by name; at
+// most limit of each, and never more than 50. The accounts are read as
+// seenScope says: every account, the viewer's groupMates alone (matesNamed),
+// or none without a read.
 func (db *DB) People(viewer User, q string, limit int) (people []Person, groups []Group, err error) {
 	if limit <= 0 || limit > peopleLimit {
 		limit = peopleLimit

@@ -136,26 +136,27 @@ type personRow struct {
 	AlsoThrough []string   `json:"alsoThrough,omitempty"`
 }
 
-// personRows answers the grants on v the caller holding a may be told of,
-// as they may see them, and how many others there are.
+// personRows answers the grants on v the caller holding a may be told of, as
+// they may see them, and how many others there are.
 //
 // The owner is told of every grant, each whole. Anyone else is told of a
-// grant only when it names them, names a person they see or a group they
-// may name by who sees whom (metadb.SeenAmong; an administrator: anyone and
-// any group), or was added by them; every other grant is only counted.
-// A person is named whether or not their account can sign in: people who
-// see each other already know each other, and a suspended person's grant is
-// one an owner or a sharer needs to see and take away. The picker differs on
-// purpose and leaves out accounts that cannot sign in, since nothing can be
-// granted to them. A row carries the kind, the username or group id and the
-// display name (the account's name: the company login's when it gives one,
-// else the one an administrator set, "" for none; or the group's name). For the owner and a person holding Share with others it
-// also carries the switches, when the grant was added and by whom (the
-// granter named only when they are the caller, the owner or a person the
-// caller sees), canChange (the caller is the owner or added the grant,
-// which is what the change and remove routes allow), a group's member
-// count, and a person's alsoThrough: the share's group grants that reach
-// them too, for anyone but the owner only the groups the caller may name.
+// grant only when it names them, names a person they see or a group they may
+// name by who sees whom (metadb.SeenAmong; an administrator: anyone and any
+// group), or was added by them; every other grant is only counted. A person
+// is named whether or not their account can sign in: people who see each
+// other already know each other, and a suspended person's grant is one an
+// owner or a sharer needs to see and take away. The picker differs on purpose
+// and leaves out accounts that cannot sign in, since nothing can be granted
+// to them. A row carries the kind, the username or group id and the display
+// name (the account's name: the company login's when it gives one, else the
+// one an administrator set, "" for none; or the group's name). For the owner
+// and a person holding Share with others it also carries the switches, when
+// the grant was added and by whom (the granter named only when they are the
+// caller, the owner or a person the caller sees), canChange (the caller is
+// the owner or added the grant, which is what the change and remove routes
+// allow), a group's member count, and a person's alsoThrough: the share's
+// group grants that reach them too, for anyone but the owner only the groups
+// the caller may name.
 func (h *handler) personRows(v shareView, a shareAccess, grants []metadb.Grant) (rows []personRow, others int, err error) {
 	rows = make([]personRow, 0, len(grants))
 	me := a.Caller.Username
