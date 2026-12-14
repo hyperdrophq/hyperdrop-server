@@ -45,7 +45,7 @@ type rollbackVolume struct {
 }
 
 // writeReleaseVolume fills dataDir with this tree's metadb: an administrator;
-// alice with a phone, a computer signed in by password, two computers the
+// alice, whom an administrator named "Alice Lane", with a phone, a computer signed in by password, two computers the
 // phone signed in (their sign_in_events rows beside them), a web session and
 // one the phone approved, and a device link; bob with a computer his phone
 // signed in; a share of alice's with two committed files and its links off;
@@ -61,8 +61,12 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 		t.Fatalf("Open: %v", err)
 	}
 	defer db.Close()
-	for _, u := range []struct{ name, role string }{{"owner", RoleAdmin}, {"alice", RoleUser}, {"bob", RoleUser}} {
-		if _, _, err := db.CreateUser(u.name, "pw-"+u.name, u.role, Settings{}); err != nil {
+	for _, u := range []struct{ name, role, display string }{{"owner", RoleAdmin, ""}, {"alice", RoleUser, "Alice Lane"}, {"bob", RoleUser, ""}} {
+		s := Settings{}
+		if u.display != "" {
+			s.DisplayName = &u.display
+		}
+		if _, _, err := db.CreateUser(u.name, "pw-"+u.name, u.role, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -393,6 +397,12 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery)-1 {
 		t.Fatalf("server %s reads the owner's codes left as %d: %v", prevrelease.Version, owner.RecoveryCodesLeft, err)
 	}
+	// The previous release edits the account an administrator named, a
+	// column it never names.
+	aliceQuota := int64(4096)
+	if _, err := prev.UpdateUser("alice", prevrelease.Settings{QuotaBytes: &aliceQuota}); err != nil {
+		t.Fatalf("server %s edits alice: %v", prevrelease.Version, err)
+	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +412,10 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
 	}
 	defer db.Close()
+	if alice, err := db.User("alice"); err != nil || alice.DisplayName != "Alice Lane" || alice.QuotaBytes != aliceQuota {
+		t.Fatalf("alice after server %s edited her: name %q, quota %d, %v; want Alice Lane and %d",
+			prevrelease.Version, alice.DisplayName, alice.QuotaBytes, err, aliceQuota)
+	}
 	err = db.read(func(tx *sql.Tx) error {
 		var integrity string
 		if err := tx.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {

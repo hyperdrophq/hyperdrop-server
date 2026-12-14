@@ -709,10 +709,10 @@ func TestALargeActsNoticesDoNotHoldBackAnotherAct(t *testing.T) {
 	}
 }
 
-// A page of share ids is counted in one statement and agrees with GrantCount
-// for every id: people and groups both counted, a share with no grant absent,
-// an id naming no share absent, and an empty page asks nothing.
-func TestGrantCountsIsOneStatementForAPage(t *testing.T) {
+// The counts of a page of 500 share ids agree with GrantCount for every id:
+// people and groups both counted, a share with no grant absent, an id naming
+// no share absent, and an empty page answers nothing.
+func TestGrantCountsAgreesWithGrantCountForEveryShareOfAPage(t *testing.T) {
 	db, s := sharingServer(t)
 	put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{Add: true}), toGroup(EveryoneID, Rights{}))
 	ids := []string{s.ID}
