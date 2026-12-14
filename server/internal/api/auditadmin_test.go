@@ -189,12 +189,13 @@ var adminRows = []auditRow{
 		Name:  "an account's limits edited: one entry per field",
 		Group: auditlog.GroupAdmin,
 		Do: func(t *testing.T, x *rowFix) {
-			must(t, "edit", x.admin(t, "PATCH", "/api/users/alice", `{"quotaBytes":1000,"noEmbed":true,"disabled":true}`), 200)
+			must(t, "edit", x.admin(t, "PATCH", "/api/users/alice", `{"quotaBytes":1000,"noEmbed":true,"disabled":true,"displayName":"Alice Liddell"}`), 200)
 		},
 		Want: []entryWant{
 			adminDid(auditlog.ActUserEdited, "alice", field("quotaBytes", "0", "1000")),
 			adminDid(auditlog.ActUserEdited, "alice", field("noEmbed", "false", "true")),
 			adminDid(auditlog.ActUserEdited, "alice", field("disabled", "false", "true")),
+			adminDid(auditlog.ActUserEdited, "alice", field("displayName", "", "Alice Liddell")),
 		},
 	},
 	{

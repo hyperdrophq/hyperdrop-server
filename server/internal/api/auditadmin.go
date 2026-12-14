@@ -51,10 +51,11 @@ func (h *handler) auditGroupsOf(name string, asked bool) []metadb.Group {
 
 // auditUserEdit records an administrator's edit of the account old, which
 // the write left as now: role-changed, sign-in-off or sign-in-on,
-// user-edited for each of its limits that changed, source-roots-changed, a
-// group-member entry per group joined or left when the edit named its
-// groups (groupsAsked; before is the groups it was in), and password-reset
-// when the edit set a password.
+// user-edited for each of its limits and for its name when they changed
+// (the name an administrator set, which a company login's name may hide),
+// source-roots-changed, a group-member entry per group joined or left when
+// the edit named its groups (groupsAsked; before is the groups it was in),
+// and password-reset when the edit set a password.
 func (h *handler) auditUserEdit(r *http.Request, old, now metadb.User, before []metadb.Group, groupsAsked, passwordSet bool) {
 	if !h.auditLog.On() {
 		return
@@ -80,6 +81,7 @@ func (h *handler) auditUserEdit(r *http.Request, old, now metadb.User, before []
 	edited("noEmbed", strconv.FormatBool(old.NoEmbed), strconv.FormatBool(now.NoEmbed))
 	edited("disabled", strconv.FormatBool(old.Disabled), strconv.FormatBool(now.Disabled))
 	edited("accountExpiresAt", auditTime(old.AccountExpiresAt), auditTime(now.AccountExpiresAt))
+	edited("displayName", old.DisplayName, now.DisplayName)
 	if o, n := strings.Join(old.SourceRoots, ", "), strings.Join(now.SourceRoots, ", "); o != n {
 		h.audit(r, auditlog.ActSourceRootsChanged, auditWhat{Target: name,
 			Detail: auditlog.FieldChanged{Field: "sourceRoots", Old: o, New: n}})
