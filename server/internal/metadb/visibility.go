@@ -265,14 +265,23 @@ func prefixEnd(prefix string) (string, bool) {
 	return "", false
 }
 
+// wordStart is true when the name column col, ignoring case, holds a word
+// that starts with the argument it takes (lower case); words are separated by
+// the ASCII space, so an argument with a space inside matches across words.
+// A NULL name matches nothing.
+func wordStart(col string) string {
+	return `instr(' ' || hd_lower(` + col + `), ' ' || ?) > 0`
+}
+
 // matesNamed selects, as name, each once, a set of the viewer's groupMates
 // that holds the first limit, by username, of those that can sign in at now
-// and whose username or display name starts with q (lower case), and
+// and whose username starts with q (lower case) or whose display name, an
+// identity's or the one an administrator set, has a word that does, and
 // answers the statement's arguments. By username it takes the first limit
 // such members of each of the viewer's groups, a range of the group's
 // members, so its work grows with the viewer's groups and not with their
 // sizes; by display name, when q is not empty, it reads every mate's
-// identities.
+// identities and users row.
 func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
 	first := `SELECT b.username AS n FROM group_members b CROSS JOIN users u ON u.username = b.username
 		WHERE b.group_id = a.group_id AND b.username <> ? AND ` + activeCond
@@ -292,12 +301,14 @@ func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
 	if q == "" {
 		return `SELECT DISTINCT` + byName, args
 	}
-	return `SELECT` + byName + ` UNION SELECT b.username ` + groupMates + ` AND EXISTS (SELECT 1 FROM user_identities i
-		WHERE i.username = b.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?)`, append(args, viewer, q, q)
+	return `SELECT` + byName + ` UNION SELECT b.username ` + groupMates + ` AND (EXISTS (SELECT 1 FROM user_identities i
+		WHERE i.username = b.username AND `+wordStart("i.display_name")+`)
+		OR EXISTS (SELECT 1 FROM users n WHERE n.username = b.username AND `+wordStart("n.display_name")+`))`,
+		append(args, viewer, q, q)
 }
 
-// People answers what viewer may pick whose username, display name or group
-// name starts with q, ignoring case: the accounts viewer sees that can sign
+// People answers what viewer may pick whose username, group name or any word
+// of display name starts with q, ignoring case: the accounts viewer sees that can sign
 // in, never viewer itself, by username, and the groups viewer may grant to
 // (seesGroupTx), Everyone first then by name; at most limit of each, and never
 // more than 50. The accounts are read as seenScope says: every account, the
@@ -307,10 +318,12 @@ func (db *DB) People(viewer User, q string, limit int) (people []Person, groups 
 		limit = peopleLimit
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
-	// named is true for the account u whose username or display name starts
-	// with q; its arguments are q four times.
-	const named = `(substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
-		WHERE i.username = u.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?))`
+	// named is true for the account u whose username starts with q or whose
+	// name, an identity's or the administrator's, has a word that does; its
+	// arguments are q four times.
+	named := `(substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
+		WHERE i.username = u.username AND ` + wordStart("i.display_name") + `)
+		OR ` + wordStart("u.display_name") + `)`
 	err = db.read(func(tx *sql.Tx) error {
 		scope, err := seenScope(tx, viewer)
 		if err != nil {

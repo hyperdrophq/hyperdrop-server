@@ -29,7 +29,8 @@ func scanPeople(db *DB, viewer User, q string, limit int, now time.Time) (people
 		people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM users u
 			WHERE u.username <> ? AND `+activeCond+` AND (? OR `+strings.Replace(scanSeenCond, "%s", "u.username", 1)+`)
 			AND (substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
-				WHERE i.username = u.username AND substr(hd_lower(i.display_name), 1, length(?)) = ?))
+				WHERE i.username = u.username AND instr(' ' || hd_lower(i.display_name), ' ' || ?) > 0)
+				OR instr(' ' || hd_lower(u.display_name), ' ' || ?) > 0)
 			ORDER BY u.username LIMIT ?`,
 			viewer.Username, toNS(now), viewer.IsAdmin(), viewer.Username, q, q, q, q, limit)
 		return err
@@ -95,6 +96,11 @@ func peopleWorld(t *testing.T, db *DB, r *rand.Rand, now time.Time) []string {
 			if _, err := tx.Exec(`INSERT INTO group_members(group_id, username, added_at, added_by) VALUES(?, ?, 1, '')`, EveryoneID, n); err != nil {
 				return err
 			}
+			if r.IntN(4) == 0 {
+				if _, err := tx.Exec(`UPDATE users SET display_name = ? WHERE username = ?`, display[r.IntN(len(display))], n); err != nil {
+					return err
+				}
+			}
 			for k, p := range []string{"p1", "p2"} {
 				if r.IntN(3) != 0 {
 					continue
@@ -132,7 +138,7 @@ func peopleWorld(t *testing.T, db *DB, r *rand.Rand, now time.Time) []string {
 }
 
 func TestPeopleAndSeesAnyoneAnswerAsAScanOfEveryAccountDoes(t *testing.T) {
-	queries := []string{"", "a", "A", "ab", " b ", "é", "É", "zo", "ZOË", "zoë c", "émile z", "0", "z", "ala", "alan b", "q", "aé", "éé"}
+	queries := []string{"", "a", "A", "ab", " b ", "é", "É", "zo", "ZOË", "zoë c", "émile z", "0", "z", "ala", "alan b", "q", "aé", "éé", "b", "carter", "ÉMILE", "z", "x", "a b"}
 	limits := []int{0, 1, 3, 50, 1000}
 	for seed := uint64(1); seed <= 6; seed++ {
 		r := rand.New(rand.NewPCG(seed, 9))

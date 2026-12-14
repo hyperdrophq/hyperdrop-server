@@ -312,3 +312,11 @@ func TestGroupIDsOfIsGroupIDsByAccountForThoseAccounts(t *testing.T) {
 		t.Fatalf("GroupIDsOf of nobody = %v, %v", got, err)
 	}
 }
+
+func TestTheAccountsListFindsAnAdminSetNameByAnyPart(t *testing.T) {
+	db := pagedServer(t)
+	execRaw(t, db, `UPDATE users SET display_name = 'Anna Petrova' WHERE username = 'fay'`)
+	if got := pageNames(mustUsersPage(t, db, UsersQuery{Q: "ETRO"})); !slices.Equal(got, []string{"fay"}) {
+		t.Fatalf("a search for etro = %v, want [fay]", got)
+	}
+}

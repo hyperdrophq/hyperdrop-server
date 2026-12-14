@@ -227,3 +227,28 @@ func TestSeenAmongAgreesWithEachNameAlone(t *testing.T) {
 		t.Fatalf("SeenAmong of nothing = %v %v %v", u, g, err)
 	}
 }
+
+func TestPeopleAreFoundByTheStartOfAnyWordOfTheirName(t *testing.T) {
+	db := openTest(t)
+	if _, _, err := db.CreateUser("root", "pw-root", RoleAdmin, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	seedUsers(t, db, "anna", "dan", "zed")
+	execRaw(t, db, `UPDATE users SET display_name = 'Anna Petrova' WHERE username = 'anna'`)
+	if err := db.BindIdentity(Identity{ProviderID: newProvider(t, db).ID, Subject: "U1", Username: "dan", DisplayName: "Dan Antonov"}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	viewer := mustUserRow(t, db, "root")
+	for q, want := range map[string][]string{
+		"pet": {"anna"}, "an": {"anna", "dan"}, "ant": {"dan"}, "ze": {"zed"},
+		"etro": nil, "%": nil, "% ": nil, " an": {"anna", "dan"}, "na p": nil, "anna p": {"anna"},
+	} {
+		people, _, err := db.People(viewer, q, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := personNames(people); !slices.Equal(got, want) && (len(got) != 0 || len(want) != 0) {
+			t.Errorf("People(%q) = %v, want %v", q, got, want)
+		}
+	}
+}
