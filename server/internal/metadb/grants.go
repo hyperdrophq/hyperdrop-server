@@ -202,6 +202,19 @@ func setGrantRights(tx *sql.Tx, shareID, kind, name string, r Rights) error {
 	return err
 }
 
+// recordGrantsChanged tells the share's owner's other devices that the share
+// changed, through the owner's journal and without moving modified_at, and
+// everyone it is shared with that its people changed, through a content row.
+// The content row is written whether or not anyone is still shared with the
+// share: a grantee whose grant was just removed reads it as the share's last
+// change.
+func recordGrantsChanged(tx *sql.Tx, s grantShare, now time.Time) error {
+	if err := recordOwnerChange(tx, s.owner, s.id, false, now); err != nil {
+		return err
+	}
+	return recordGrantChange(tx, grantAnyone, s.id, grantChangeContent, false, now)
+}
+
 // changeGrant moves an existing grant, made by grantedBy, from old to r
 // inside tx. A change that takes a switch away adds 1 to the share's
 // grant_gen; every change writes a grant row for each account the grant
@@ -301,6 +314,7 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 	}
 	err = db.commit(func(tx *sql.Tx) error {
 		added, updated, results = nil, nil, nil
+		changed := false
 		s, a, granter, err := granterTx(tx, shareID, o.By)
 		if err != nil {
 			return err
@@ -373,6 +387,7 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 				if err := changeGrant(tx, s, e.Kind, res.Name, oldBy, old, res.Rights, o.By, now); err != nil {
 					return err
 				}
+				changed = changed || old != res.Rights
 				res.Outcome = GrantUpdated
 				updated = append(updated, stored)
 			} else {
@@ -390,10 +405,14 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 				if err := addGrant(tx, s, e.Kind, res.Name, label, res.Rights, o, now); err != nil {
 					return err
 				}
+				changed = true
 				res.Outcome = GrantAdded
 				added = append(added, stored)
 			}
 			results = append(results, res)
+		}
+		if changed {
+			return recordGrantsChanged(tx, s, now)
 		}
 		return nil
 	})
@@ -504,6 +523,11 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 		if err := changeGrant(tx, s, kind, name, grantedBy, old, stored, by, now); err != nil {
 			return err
 		}
+		if old != stored {
+			if err := recordGrantsChanged(tx, s, now); err != nil {
+				return err
+			}
+		}
 		gs, err := grantsTx(tx, s)
 		if err != nil {
 			return err
@@ -524,7 +548,8 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 // transaction it adds 1 to the share's grant_gen, writes for each account
 // the grant reached a grant row when it still views the share (its switches
 // may be fewer) and otherwise a remove row and drops the added notice still
-// owed to it, and records a remove event.
+// owed to it, writes the owner's and content rows (recordGrantsChanged) and
+// records a remove event.
 func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 	return db.commit(func(tx *sql.Tx) error {
 		s, _, _, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -551,6 +576,9 @@ func (db *DB) RemoveGrant(shareID, kind, name, by string, now time.Time) error {
 			return err
 		}
 		if err := dropAddedNotices(tx, shareID, after); err != nil {
+			return err
+		}
+		if err := recordGrantsChanged(tx, s, now); err != nil {
 			return err
 		}
 		return recordEvent(tx, shareID, by, ShareEventRemove, label, now)

@@ -77,7 +77,8 @@ func TestPutGrantsAnswersEachEntry(t *testing.T) {
 	}
 	// A grant row for bob, then one per Everyone member but the owner; bob's
 	// second row coalesces with his first.
-	wantJournal := []string{"bob " + s.ID + " grant", "carol " + s.ID + " grant", "dave " + s.ID + " grant", "root " + s.ID + " grant"}
+	// and one content row for the call as a whole.
+	wantJournal := []string{"* " + s.ID + " content", "bob " + s.ID + " grant", "carol " + s.ID + " grant", "dave " + s.ID + " grant", "root " + s.ID + " grant"}
 	got := journal(t, db, head)
 	slices.Sort(got)
 	if !slices.Equal(got, wantJournal) {

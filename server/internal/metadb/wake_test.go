@@ -61,9 +61,9 @@ func TestACommitWakesOnlyTheAccountsItConcerns(t *testing.T) {
 }
 
 // TestAGrantAndAContentChangeWakeEveryoneTheShareReaches pins the grantee
-// journal's side: a grant wakes the people it reaches, and a change to a
-// shared share's content wakes everyone it reaches, directly or through a
-// group, and nobody else.
+// journal's side: a grant wakes the people it reaches and the owner, whose
+// journal it also writes, and a change to a shared share's content wakes
+// everyone it reaches, directly or through a group, and nobody else.
 func TestAGrantAndAContentChangeWakeEveryoneTheShareReaches(t *testing.T) {
 	db, d := sharingServer(t)
 	mustUser(t, db, "dave")
@@ -72,11 +72,11 @@ func TestAGrantAndAContentChangeWakeEveryoneTheShareReaches(t *testing.T) {
 	if res := put(t, db, d.ID, by("alice"), person("bob", Rights{})); res[0].Outcome != "added" {
 		t.Fatalf("sharing with bob: %+v", res)
 	}
-	wantWoken(t, "alice shares with bob", subs, "bob")
+	wantWoken(t, "alice shares with bob", subs, "alice", "bob")
 	if res := put(t, db, d.ID, by("alice"), toGroup(g.ID, Rights{})); res[0].Outcome != "added" {
 		t.Fatalf("sharing with the team: %+v", res)
 	}
-	wantWoken(t, "alice shares with the team", subs, "carol")
+	wantWoken(t, "alice shares with the team", subs, "alice", "bob", "carol")
 	commit(t, db, d.ID, "a", 1)
 	wantWoken(t, "a file committed into the shared share", subs, "alice", "bob", "carol")
 }
@@ -116,8 +116,8 @@ func TestASubscriberAfterAQuietSpellIsWokenByTheNextCommit(t *testing.T) {
 
 // TestAnOwnersSubscriberTakesTheOwnersTheCommitsNamed pins SubscribeOwners:
 // its first take answers all, then each take answers the owners whose share
-// journal rows were written since the last one, and nobody a grant or a
-// shared share's content change named.
+// journal rows were written since the last one (a grant writes the owner's),
+// and nobody a shared share's content change named.
 func TestAnOwnersSubscriberTakesTheOwnersTheCommitsNamed(t *testing.T) {
 	db, d := sharingServer(t)
 	wake, take, cancel := db.SubscribeOwners()
@@ -131,8 +131,10 @@ func TestAnOwnersSubscriberTakesTheOwnersTheCommitsNamed(t *testing.T) {
 	if !tookWake(wake) {
 		t.Fatal("a grant did not wake the owners subscriber")
 	}
-	if owners, all := take(); all || len(owners) != 0 {
-		t.Fatalf("a grant named owners %v (all %v), want none", owners, all)
+	if owners, all := take(); all || len(owners) != 1 {
+		t.Fatalf("a grant named owners %v (all %v), want only alice", owners, all)
+	} else if _, ok := owners["alice"]; !ok {
+		t.Fatalf("a grant named owners %v, want alice", owners)
 	}
 	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "bob"})
 	commit(t, db, d.ID, "a", 1)

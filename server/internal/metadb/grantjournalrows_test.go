@@ -147,7 +147,7 @@ func rowsRemoveGrant(tx *sql.Tx, s grantShare, kind, name string, now time.Time)
 			return err
 		}
 	}
-	return nil
+	return recordGrantsChanged(tx, s, now)
 }
 
 // rowsChangeOwner is what ChangeOwner writes to the share's owner, the
@@ -653,4 +653,94 @@ func TestTheJournalWrittenAtOnceIsTheJournalWrittenRowByRow(t *testing.T) {
 		}
 	}
 	t.Logf("compared: %v", compared)
+}
+
+// ownerRowsAbove counts the owner journal rows for the share above seq.
+func ownerRowsAbove(t *testing.T, db *DB, owner, shareID string, seq int) int {
+	t.Helper()
+	return countRows(t, db, `SELECT count(*) FROM changes WHERE seq > ? AND owner = ? AND share_id = ? AND deleted = 0`, seq, owner, shareID)
+}
+
+// contentRowsAbove counts the grantee journal's content rows (grantee "*")
+// for the share above seq.
+func contentRowsAbove(t *testing.T, db *DB, shareID string, seq int) int {
+	t.Helper()
+	return countRows(t, db, `SELECT count(*) FROM grant_changes WHERE seq > ? AND grantee = ? AND share_id = ? AND kind = ?`,
+		seq, grantAnyone, shareID, grantChangeContent)
+}
+
+func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
+	db, s := sharingServer(t)
+	mustUser(t, db, "dave")
+	before, err := db.Share(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := func(what string, call func() error) {
+		t.Helper()
+		ch, gr := changeSeqs(t, db), journalHead(t, db)
+		if err := call(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if n := ownerRowsAbove(t, db, "alice", s.ID, ch); n != 1 {
+			t.Fatalf("%s: %d owner rows above the cursor, want 1", what, n)
+		}
+		if n := contentRowsAbove(t, db, s.ID, gr); n != 1 {
+			t.Fatalf("%s: %d content rows above the cursor, want 1", what, n)
+		}
+	}
+	nothing := func(what string, call func() error) {
+		t.Helper()
+		ch, gr := changeSeqs(t, db), journalHead(t, db)
+		if err := call(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if changeSeqs(t, db) != ch || journalHead(t, db) != gr {
+			t.Fatalf("%s: wrote a journal row", what)
+		}
+	}
+	stored("add", func() error {
+		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{}), toGroup(EveryoneID, Rights{})}, by("alice"))
+		return err
+	})
+	nothing("the same grant again", func() error {
+		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
+		return err
+	})
+	stored("patch", func() error {
+		yes := true
+		_, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &yes}, "alice", at)
+		return err
+	})
+	nothing("a patch to the same switches", func() error {
+		yes := true
+		_, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &yes}, "alice", at)
+		return err
+	})
+	stored("update through PutGrants", func() error {
+		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
+		return err
+	})
+	stored("remove", func() error { return db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at) })
+	nothing("removing a grant that does not exist", func() error {
+		if err := db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at); !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("got %v, want ErrNotFound", err)
+		}
+		return nil
+	})
+	stored("remove the last", func() error { return db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at) })
+	after, err := db.Share(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalTimePtr(before.ModifiedAt, after.ModifiedAt) {
+		t.Fatalf("modifiedAt moved: %v then %v", before.ModifiedAt, after.ModifiedAt)
+	}
+}
+
+func equalTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }

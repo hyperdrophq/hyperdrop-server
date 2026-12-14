@@ -12,7 +12,7 @@ func TestAGroupGrantGivesNothingToThePersonWhoMadeIt(t *testing.T) {
 	put(t, db, s.ID, by("alice"), person("bob", Rights{Share: true, Add: true}))
 	head := journalHead(t, db)
 	put(t, db, s.ID, by("bob"), toGroup(g.ID, Rights{Add: true}))
-	if got, want := journal(t, db, head), []string{"carol " + s.ID + " grant"}; !slices.Equal(got, want) {
+	if got, want := journal(t, db, head), []string{"carol " + s.ID + " grant", "* " + s.ID + " content"}; !slices.Equal(got, want) {
 		t.Fatalf("journal of bob's group grant = %v, want %v", got, want)
 	}
 	if got, want := accessOf(t, db, s.ID, "bob"), (Access{View: true, Rights: Rights{Share: true, Add: true}}); got != want {
@@ -25,7 +25,7 @@ func TestAGroupGrantGivesNothingToThePersonWhoMadeIt(t *testing.T) {
 	if got := accessOf(t, db, s.ID, "bob"); got != (Access{}) {
 		t.Fatalf("bob after the owner removed his grant = %+v, want nothing", got)
 	}
-	if got, want := journal(t, db, head), []string{"bob " + s.ID + " remove"}; !slices.Equal(got, want) {
+	if got, want := journal(t, db, head), []string{"bob " + s.ID + " remove", "* " + s.ID + " content"}; !slices.Equal(got, want) {
 		t.Fatalf("journal = %v, want %v", got, want)
 	}
 	if got, want := accessOf(t, db, s.ID, "carol"), (Access{View: true, Rights: Rights{Add: true}}); got != want {
@@ -82,7 +82,7 @@ func TestRemovingAGrantTellsWhoStillViewsIt(t *testing.T) {
 	if err := db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := journal(t, db, head), []string{"bob " + s.ID + " grant"}; !slices.Equal(got, want) {
+	if got, want := journal(t, db, head), []string{"bob " + s.ID + " grant", "* " + s.ID + " content"}; !slices.Equal(got, want) {
 		t.Fatalf("journal = %v, want %v", got, want)
 	}
 }

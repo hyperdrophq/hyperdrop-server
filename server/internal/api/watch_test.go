@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +201,40 @@ func TestWatchFitsAPersonsDevicesAndTheirReconnects(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if code, b := getWatch(t, h, testToken, first.Cursor); code != http.StatusOK {
 		t.Fatalf("the 13th watch: %d %q, want 200", code, b.Code)
+	}
+}
+
+func TestTheOwnersWatchWakesWhenAShareIsSharedWithSomeone(t *testing.T) {
+	h, db := newTestWatchAPI(t, 10*time.Second)
+	seedUser(t, db, "bob")
+	id := createShare(t, h, "report")
+	_, first := getWatch(t, h, testToken, "")
+
+	done := make(chan watchResp, 1)
+	go func() {
+		_, b := getWatch(t, h, testToken, first.Cursor)
+		done <- b
+	}()
+	time.Sleep(200 * time.Millisecond) // let the request park
+	rec := doReq(t, h, "POST", "/api/shares/"+id+"/people", testToken, `{"people":[{"kind":"user","name":"bob"}],"notify":false}`)
+	if rec.Code != 200 {
+		t.Fatalf("share with bob = %d %s", rec.Code, rec.Body)
+	}
+
+	select {
+	case b := <-done:
+		if !b.Changed || b.Cursor == first.Cursor {
+			t.Fatalf("sharing with someone must wake the owner's watch with a moved cursor, got %+v", b)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the owner's watch never woke")
+	}
+	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(first.Cursor), testToken, "")
+	var got changesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Reset || len(got.Changes) != 1 || got.Changes[0].Share == nil || got.Changes[0].Share.ID != id || got.Changes[0].Deleted != "" {
+		t.Fatalf("the change feed after sharing = %+v, want the share %s as a live row", got, id)
 	}
 }

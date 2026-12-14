@@ -179,6 +179,10 @@ func TestAPrunedGrantCursorResets(t *testing.T) {
 	early := grantCursor(t, db)
 	put(t, db, s.ID, GrantOpts{By: "alice", Now: at}, person("bob", Rights{}))
 	mid := grantCursor(t, db)
+	shareMid, err := db.Cursor()
+	if err != nil {
+		t.Fatal(err)
+	}
 	later := mustShare(t, db, CreateOptions{Name: "later", Owner: "alice"})
 	put(t, db, later.ID, GrantOpts{By: "alice", Now: at.Add(2 * time.Hour)}, person("bob", Rights{}))
 	n, err := db.PruneChanges(at.Add(time.Hour))
@@ -206,15 +210,14 @@ func TestAPrunedGrantCursorResets(t *testing.T) {
 	if err != nil || watermark < 1 {
 		t.Fatalf("grantee watermark = %q, want a seq of 1 or more", mid)
 	}
-	shareHead, err := db.Cursor()
+	below, err := strconv.ParseInt(shareMid, 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	below := strconv.FormatInt(watermark-1, 10)
-	if h, _ := strconv.ParseInt(shareHead, 10, 64); h < watermark-1 {
-		t.Fatalf("share head %d is below the cursor %s the check needs", h, below)
+	if below > watermark {
+		t.Fatalf("share cursor %d is above the grantee watermark %d the check needs", below, watermark)
 	}
-	if b, err := db.Since(below, "alice", 10); err != nil || b.Reset {
+	if b, err := db.Since(shareMid, "alice", 10); err != nil || b.Reset {
 		t.Fatalf("a share cursor below the grantee watermark: %+v, %v", b, err)
 	}
 }
@@ -562,7 +565,7 @@ func TestDeletingAnAccountKeepsOtherPeoplesCursors(t *testing.T) {
 		db, s := sharingServer(t)
 		mustUser(t, db, "dave")
 		put(t, db, s.ID, by("alice"), person("dave", Rights{}))
-		if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee <> 'dave'`); n != 0 {
+		if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee NOT IN ('dave', '*')`); n != 0 {
 			t.Fatalf("the journal holds %d rows of others", n)
 		}
 		cursor := grantCursor(t, db)
