@@ -305,21 +305,44 @@ func TestAnHTMLFileInAGalleryOpensBySitePath(t *testing.T) {
 	}
 }
 
-// The slideshow toggle wears a STOP square while it runs: a pressed-looking
-// play triangle does not say "this is a slideshow you can stop".
-func TestTheSlideshowButtonCarriesBothIcons(t *testing.T) {
+// A finger, a pressed mouse and a trackpad's two fingers MOVE the item on
+// stage, and where they let go decides: the neighbour takes the stage, the
+// item goes back to its tile, or it returns to its place. The moving
+// listeners cannot be passive, or the browser scrolls, zooms or goes back a
+// page with the same drag.
+func TestTheViewerFollowsTheHand(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x"})
+	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
 	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	for _, want := range []string{
-		`class="go"`,   // the play triangle, shown while stopped
-		`class="halt"`, // the stop square, shown while running
-		`#lbplay[aria-pressed="true"] .go{display:none}`,
-		`#lbplay[aria-pressed="true"] .halt{display:inline}`,
+		`touch-action:none;overscroll-behavior:contain}`,
+		`el.addEventListener("touchmove", touchMove, {passive: false});`,
+		`window.addEventListener("mousemove", function(ev){`,
+		`}, {passive: false});`,
+		// Sideways with both neighbours, up or down alone.
+		`g.mode = Math.abs(dy) > Math.abs(dx) * 1.5 ? "pull" : "pan";`,
+		`pan = {w: slideBy(), base: x, dx: x, prev: sideOf(current - 1), next: sideOf(current + 1)};`,
+		`if (pullCloses(pull.dy, v)) { close(false); return; }`,
+		// The page that turns is the neighbour already under the finger.
+		`show(current + dir, "replace", {box: dir > 0 ? p.next : p.prev, x: x + dir * p.w,`,
+		// A photo magnifies under two fingers and on a second tap.
+		`function pinchMove(a, b){`,
+		`if (again) { zoomToggle(g.x0, g.y0); return; }`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("gallery page misses %q", want)
 		}
+	}
+}
+
+// The ring on the tile under the cursor reaches past the gap between tiles,
+// and the tiles after it in the row are painted over it unless it is lifted.
+func TestTheCursorRingIsDrawnOverTheNeighbours(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	if want := `.tile:focus{outline:3px solid var(--accent);outline-offset:2px;z-index:1}`; !strings.Contains(body, want) {
+		t.Fatalf("gallery page misses %q", want)
 	}
 }
 

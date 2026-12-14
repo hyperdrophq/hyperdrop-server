@@ -108,7 +108,8 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 }
 
 // galleryTmpl is a media share's public page: a justified thumbnail grid, a
-// lightbox, sorting, filtering, search and a slideshow.
+// lightbox that follows a finger, a mouse and a trackpad, sorting and
+// filtering.
 //
 // Self-contained like every other public page here: inline CSS, inline
 // vanilla JS, inline SVG, no request to anything but this server. It renders
