@@ -36,7 +36,8 @@ func recordChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) err
 // recordOwnerChange appends the owner's journal row alone (recordChange),
 // for a change nobody else the share is shared with can see: a visit count,
 // a pin, a seen mark, the notification switch, the password, a scheduled
-// change still pending.
+// change still pending, a grant's level (which moves no people count, and
+// which each account the grant reaches learns by a grant row of its own).
 func recordOwnerChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM changes WHERE seq = (SELECT max(seq) FROM changes)
 		AND owner = ? AND share_id = ? AND deleted = ?`, owner, id, deleted); err != nil {

@@ -669,14 +669,19 @@ func contentRowsAbove(t *testing.T, db *DB, shareID string, seq int) int {
 		seq, grantAnyone, shareID, grantChangeContent)
 }
 
-func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
+// A grant added or removed moves the people count: it writes the owner's
+// row and a content row. A change of level moves no count and writes the
+// owner's row alone, since each person the grant reaches gets a grant row of
+// their own. A call that stores nothing writes neither.
+func TestAGrantChangeWritesTheContentRowOnlyWhenThePeopleMove(t *testing.T) {
 	db, s := sharingServer(t)
 	mustUser(t, db, "dave")
+	team := mustGroup(t, db, "team", "alice", "carol")
 	before, err := db.Share(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := func(what string, call func() error) {
+	rows := func(what string, contentRows int, call func() error) []string {
 		t.Helper()
 		ch, gr := changeSeqs(t, db), journalHead(t, db)
 		if err := call(); err != nil {
@@ -685,9 +690,10 @@ func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
 		if n := ownerRowsAbove(t, db, "alice", s.ID, ch); n != 1 {
 			t.Fatalf("%s: %d owner rows above the cursor, want 1", what, n)
 		}
-		if n := contentRowsAbove(t, db, s.ID, gr); n != 1 {
-			t.Fatalf("%s: %d content rows above the cursor, want 1", what, n)
+		if n := contentRowsAbove(t, db, s.ID, gr); n != contentRows {
+			t.Fatalf("%s: %d content rows above the cursor, want %d", what, n, contentRows)
 		}
+		return journal(t, db, gr)
 	}
 	nothing := func(what string, call func() error) {
 		t.Helper()
@@ -699,51 +705,55 @@ func TestAGrantChangeWritesOneOwnerRowAndOneContentRow(t *testing.T) {
 			t.Fatalf("%s: wrote a journal row", what)
 		}
 	}
-	head := journalHead(t, db)
-	stored("add", func() error {
+	yes := true
+	got := rows("add", 1, func() error {
 		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{}), toGroup(EveryoneID, Rights{})}, by("alice"))
 		return err
 	})
-	if got := journal(t, db, head); !slices.Contains(got, "bob "+s.ID+" grant") || !slices.Contains(got, "dave "+s.ID+" grant") {
+	if !slices.Contains(got, "bob "+s.ID+" grant") || !slices.Contains(got, "dave "+s.ID+" grant") {
 		t.Fatalf("the people's own grant rows are missing from %v", got)
 	}
 	nothing("the same grant again", func() error {
 		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
 		return err
 	})
-	stored("patch", func() error {
-		yes := true
+	if got := rows("patch", 0, func() error {
 		_, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &yes}, "alice", at)
 		return err
-	})
+	}); !slices.Contains(got, "bob "+s.ID+" grant") {
+		t.Fatalf("bob's own grant row for his new level is missing from %v", got)
+	}
 	nothing("a patch to the same switches", func() error {
-		yes := true
 		_, err := db.PatchGrant(s.ID, GrantUser, "bob", RightsPatch{Add: &yes}, "alice", at)
 		return err
 	})
-	stored("update through PutGrants", func() error {
+	if got := rows("update through PutGrants", 0, func() error {
 		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{})}, by("alice"))
 		return err
+	}); !slices.Contains(got, "bob "+s.ID+" grant") {
+		t.Fatalf("bob's own grant row for his new level is missing from %v", got)
+	}
+	rows("an update and an add in one call", 1, func() error {
+		_, _, _, err := db.PutGrants(s.ID, []GrantInput{person("bob", Rights{Add: true}), toGroup(team.ID, Rights{})}, by("alice"))
+		return err
 	})
-	stored("remove", func() error { return db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at) })
+	if got := rows("a group's level changed", 0, func() error {
+		_, err := db.PatchGrant(s.ID, GrantGroup, team.ID, RightsPatch{Add: &yes}, "alice", at)
+		return err
+	}); !slices.Contains(got, "carol "+s.ID+" grant") {
+		t.Fatalf("the team member's own grant row is missing from %v", got)
+	}
+	rows("remove", 1, func() error { return db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at) })
 	nothing("removing a grant that does not exist", func() error {
 		if err := db.RemoveGrant(s.ID, GrantUser, "bob", "alice", at); !errors.Is(err, ErrNotFound) {
 			return fmt.Errorf("got %v, want ErrNotFound", err)
 		}
 		return nil
 	})
+	rows("remove the team", 1, func() error { return db.RemoveGrant(s.ID, GrantGroup, team.ID, "alice", at) })
 	// Nobody is shared with once the last grant goes: the owner's row is
 	// written and no content row, which has no reader.
-	ch, gr := changeSeqs(t, db), journalHead(t, db)
-	if err := db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at); err != nil {
-		t.Fatalf("remove the last: %v", err)
-	}
-	if n := ownerRowsAbove(t, db, "alice", s.ID, ch); n != 1 {
-		t.Fatalf("remove the last: %d owner rows above the cursor, want 1", n)
-	}
-	if n := contentRowsAbove(t, db, s.ID, gr); n != 0 {
-		t.Fatalf("remove the last: %d content rows above the cursor, want 0", n)
-	}
+	rows("remove the last", 0, func() error { return db.RemoveGrant(s.ID, GrantGroup, EveryoneID, "alice", at) })
 	after, err := db.Share(s.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -287,8 +287,10 @@ func addGrant(tx *sql.Tx, s grantShare, kind, name, label string, r Rights, o Gr
 // GrantNotFound after the same statement; the owner is GrantOwner and the
 // granter GrantSelf, and nothing is written for any of those. Edit stores
 // Add with it (Leveled), and a linked share stores every switch off. An
-// existing grant keeps who added it
-// (changeGrant); a new one is addGrant's.
+// existing grant keeps who added it (changeGrant); a new one is addGrant's.
+// A call that added a grant writes the share's journal rows (recordChange);
+// one that only changed levels writes the owner's row alone
+// (recordOwnerChange), and one that stored nothing writes neither.
 func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, updated []GrantInput, results []GrantResult, err error) {
 	for _, e := range in {
 		if _, _, err := grantTable(e.Kind); err != nil {
@@ -398,8 +400,11 @@ func (db *DB) PutGrants(shareID string, in []GrantInput, o GrantOpts) (added, up
 			}
 			results = append(results, res)
 		}
-		if changed {
+		switch {
+		case len(added) > 0:
 			return recordChange(tx, s.owner, s.id, false, now)
+		case changed:
+			return recordOwnerChange(tx, s.owner, s.id, false, now)
 		}
 		return nil
 	})
@@ -483,7 +488,8 @@ func (p RightsPatch) apply(r Rights) Rights {
 // the ones it holds) pass whatever the granter holds now; any other result
 // must be within the granter's own switches (ErrNotAllowed). While sharing
 // with people is paused a result holding a switch the grant does not hold is
-// ErrSharingPaused, nothing written; one that keeps or narrows it passes.
+// ErrSharingPaused, nothing written; one that keeps or narrows it passes. A
+// change writes the owner's journal row alone (recordOwnerChange).
 func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, now time.Time) (g Grant, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		s, a, old, grantedBy, err := editableGrantTx(tx, shareID, kind, name, by)
@@ -511,7 +517,7 @@ func (db *DB) PatchGrant(shareID, kind, name string, p RightsPatch, by string, n
 			return err
 		}
 		if old != stored {
-			if err := recordChange(tx, s.owner, s.id, false, now); err != nil {
+			if err := recordOwnerChange(tx, s.owner, s.id, false, now); err != nil {
 				return err
 			}
 		}

@@ -62,8 +62,10 @@ func TestACommitWakesOnlyTheAccountsItConcerns(t *testing.T) {
 
 // TestAGrantAndAContentChangeWakeEveryoneTheShareReaches pins the grantee
 // journal's side: a grant wakes the people it reaches and the owner, whose
-// journal it also writes, and a change to a shared share's content wakes
-// everyone it reaches, directly or through a group, and nobody else.
+// journal it also writes, a change to a shared share's content wakes
+// everyone it reaches, directly or through a group, and nobody else, and a
+// change of a grant's level wakes the owner and the people that grant
+// reaches.
 func TestAGrantAndAContentChangeWakeEveryoneTheShareReaches(t *testing.T) {
 	db, d := sharingServer(t)
 	mustUser(t, db, "dave")
@@ -79,6 +81,15 @@ func TestAGrantAndAContentChangeWakeEveryoneTheShareReaches(t *testing.T) {
 	wantWoken(t, "alice shares with the team", subs, "alice", "bob", "carol")
 	commit(t, db, d.ID, "a", 1)
 	wantWoken(t, "a file committed into the shared share", subs, "alice", "bob", "carol")
+	yes := true
+	if _, err := db.PatchGrant(d.ID, GrantUser, "bob", RightsPatch{Add: &yes}, "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	wantWoken(t, "bob's level changed", subs, "alice", "bob")
+	if _, err := db.PatchGrant(d.ID, GrantGroup, g.ID, RightsPatch{Add: &yes}, "alice", at); err != nil {
+		t.Fatal(err)
+	}
+	wantWoken(t, "the team's level changed", subs, "alice", "carol")
 }
 
 // TestAPruneWakesNobody pins that a commit after a prune wakes only the
