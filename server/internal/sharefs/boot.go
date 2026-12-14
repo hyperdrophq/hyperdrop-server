@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -386,9 +387,14 @@ func (f *FS) BootSweep(ctx context.Context, w BootWork, started time.Time) (remo
 	return f.BootSweepOrphans(ctx, w), cleaned
 }
 
+// bootSweepWorkers is how many shares the boot sweep asks about their
+// parts/ at once: each question is a metadata read, and the sweep asks one
+// of every share a row claims. A variable so a test can change it.
+var bootSweepWorkers = 4
+
 // BootSweepParts cleans the parts/ of each share BootScan or BootList left
-// for it that holds one (a shareProbe question each, cleanParts on the ones
-// that do), taking a
+// for it that holds one (a shareProbe question each, bootSweepWorkers at a
+// time, cleanParts on the ones that do), taking a
 // file written before started for an earlier process's. A share's parts/ is
 // cleaned with the share held exclusively, as SweepStaleParts holds it; a
 // share some writer holds is skipped rather than waited for and noted, so
@@ -405,31 +411,47 @@ func (f *FS) BootSweepParts(ctx context.Context, w BootWork, started time.Time) 
 		return 0
 	}
 	defer probe.Close()
-	for _, id := range w.shares {
-		if ctx.Err() != nil {
-			return cleaned
-		}
-		if !probe.has(id, partsDirName) {
-			continue
-		}
-		release, ok := f.tryLockShare(id)
-		if !ok {
-			f.noteStaged(id)
-			continue
-		}
-		if r, err := f.root(id); err == nil {
-			removed, left := cleanParts(r, window, started)
-			if left {
-				f.noteStaged(id)
+	var next, count atomic.Int64
+	var wg sync.WaitGroup
+	for range max(bootSweepWorkers, 1) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(w.shares) {
+					return
+				}
+				if f.sweepPartsAtBoot(probe, w.shares[i], window, started) {
+					count.Add(1)
+				}
 			}
-			r.Close()
-			if removed > 0 {
-				cleaned++
-			}
-		}
-		release()
+		})
 	}
-	return cleaned
+	wg.Wait()
+	return int(count.Load())
+}
+
+// sweepPartsAtBoot is BootSweepParts for one share, and answers whether it
+// removed a stale part there.
+func (f *FS) sweepPartsAtBoot(probe *shareProbe, id string, window time.Duration, started time.Time) bool {
+	if !probe.has(id, partsDirName) {
+		return false
+	}
+	release, ok := f.tryLockShare(id)
+	if !ok {
+		f.noteStaged(id)
+		return false
+	}
+	defer release()
+	r, err := f.root(id)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	removed, left := cleanParts(r, window, started)
+	if left {
+		f.noteStaged(id)
+	}
+	return removed > 0
 }
 
 // BootSweepOrphans removes each directory BootScan found that no row

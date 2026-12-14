@@ -1,6 +1,9 @@
 package sharefs
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 // sidecarCount is what one share's tiles and poster occupy, and its owner.
 type sidecarCount struct {
@@ -47,19 +50,26 @@ func (f *FS) RecountSidecars(id, owner string) {
 
 // ShareSidecarBytes measures what share id's tiles and poster occupy on the
 // disk now, for a caller that must size them before copying them (a
-// duplicate's quota check). A share with no directory holds none.
+// duplicate's quota check). A share with no directory holds none. A share
+// with neither costs two lstats and no open, which is what the recount of
+// every share at a start mostly meets.
 func (f *FS) ShareSidecarBytes(id string) int64 {
+	dir, err := f.ShareDir(id)
+	if err != nil {
+		return 0
+	}
 	var n int64
-	if entries, err := f.thumbEntries(id); err == nil {
-		for _, e := range entries {
-			if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
-				n = addSat(n, fi.Size())
+	if fi, err := os.Lstat(filepath.Join(dir, thumbsDirName)); err == nil && fi.IsDir() {
+		if entries, err := f.thumbEntries(id); err == nil {
+			for _, e := range entries {
+				if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+					n = addSat(n, fi.Size())
+				}
 			}
 		}
 	}
-	if root, err := f.root(id); err == nil {
-		n = addSat(n, regularSize(root, posterFileName))
-		root.Close()
+	if fi, err := os.Lstat(filepath.Join(dir, posterFileName)); err == nil && fi.Mode().IsRegular() {
+		n = addSat(n, fi.Size())
 	}
 	return n
 }

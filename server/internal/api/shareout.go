@@ -1,9 +1,13 @@
 package api
 
 import (
-	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/mimetype"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/mimetype"
 )
 
 // shareOut is the sanitized share view for API responses: passwordHash
@@ -199,8 +203,40 @@ func toFileOut(f fileView) fileOut {
 func (h *handler) resolvedRow(v shareView) shareOut {
 	so := h.contentRow(v)
 	so.Incoming = h.incomingFor(v)
-	h.fillFileKeys(&so)
+	h.fillFileKeys(&so, v.FileKeys)
 	return so
+}
+
+// rowWorkers is how many of a page's rows are composed at once.
+const rowWorkers = 8
+
+// resolvedRows is resolvedRow over the shares of a listing page, in their
+// order, rowWorkers of them at once: a row's poster check, a gallery's tiles
+// and a linked share's walk are disk reads, which a page of rows makes
+// several at a time.
+func (h *handler) resolvedRows(shares []metadb.Share) []shareOut {
+	out := make([]shareOut, len(shares))
+	if len(shares) < 2*rowWorkers {
+		for i, d := range shares {
+			out[i] = h.resolvedRow(h.viewFrom(d))
+		}
+		return out
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range rowWorkers {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(shares) {
+					return
+				}
+				out[i] = h.resolvedRow(h.viewFrom(shares[i]))
+			}
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 // rightsOut is the switches a share's reader holds beyond View; every one is

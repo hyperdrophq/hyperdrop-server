@@ -19,6 +19,16 @@ func (x *fixture) scanner(at *time.Time, shared *atomic.Int64) *Pass {
 	return &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return *at }, MissingFiles: shared}
 }
 
+// serialChecks makes the scan check one piece at a time for the test, so a
+// test that counts or orders the pieces its beforeCheck sees reads them in
+// the stream's order.
+func serialChecks(t *testing.T) {
+	t.Helper()
+	was := integrityWorkers
+	integrityWorkers = 1
+	t.Cleanup(func() { integrityWorkers = was })
+}
+
 func (x *fixture) removeStored(t *testing.T, id, rel string) {
 	t.Helper()
 	if err := os.Remove(filepath.Join(x.shareDir(id), "files", filepath.FromSlash(rel))); err != nil {
@@ -70,6 +80,7 @@ func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
 // A share deleted after the scan read its rows is gone on purpose, and its
 // files are not counted as missing.
 func TestMissingFilesSkipsAShareDeletedDuringTheScan(t *testing.T) {
+	serialChecks(t)
 	x := setup(t)
 	kept := x.share(t, metadb.CreateOptions{})
 	x.upload(t, kept.ID, "a.txt", "a")
@@ -207,6 +218,7 @@ func TestADayLaterItScans(t *testing.T) {
 // check, and records and publishes nothing: a count of part of the volume is
 // not the volume's.
 func TestACancelledScanRecordsNothing(t *testing.T) {
+	serialChecks(t)
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a.txt", "a")
@@ -251,6 +263,7 @@ func TestACancelledScanRecordsNothing(t *testing.T) {
 // A share of many files is checked in pieces, and the context stops the scan
 // between them.
 func TestACancelledScanStopsInsideALargeShare(t *testing.T) {
+	serialChecks(t)
 	defer func(n int) { missingChunk = n }(missingChunk)
 	missingChunk = 2
 	x := setup(t)

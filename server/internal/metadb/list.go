@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // ListQuery is one page request against the shares table.
@@ -32,7 +34,7 @@ func listCountSQL(index, cond string) string {
 }
 
 func listIDsSQL(index, cond string) string {
-	return `SELECT id FROM shares INDEXED BY ` + index + ` WHERE ` + cond + ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	return `SELECT id, created_at FROM shares INDEXED BY ` + index + ` WHERE ` + cond + ` ORDER BY created_at DESC, id DESC LIMIT ?`
 }
 
 const (
@@ -66,7 +68,9 @@ func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) 
 
 // List answers one page. Ids come out of an index alone (owner+created, or
 // the covering search index when searching), so the rows OFFSET skips are
-// never read; the page's rows are then fetched by id. Totals come from
+// never read; the page's rows are then fetched by id, in pieces on several
+// read connections at once (fetchPagePieces), each share with its
+// direct-link keys. Totals come from
 // owner_stats when nothing but owner and kind filter, from the page itself
 // when it holds every match (pageHoldsEveryMatch), and from a covered count
 // otherwise: a search that matches nothing, or less than a page, reads the
@@ -105,6 +109,9 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	}
 	name := searchKey(q.Name)
 
+	var ids []string
+	var lastCreated int64
+	whole := false
 	err = db.read(func(tx *sql.Tx) error {
 		where := []string{"inbox = ?", "owner = ?"}
 		args := []any{inbox, q.Owner}
@@ -122,18 +129,26 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		}
 		cond := strings.Join(where, " AND ")
 
-		// Page ids.
+		// Page ids, each with the creation time the cursor after it carries.
 		idQ := listIDsSQL(index, cond)
 		idArgs := append(append([]any{}, args...), q.Limit)
 		if q.After == "" && q.Offset > 0 {
 			idQ += ` OFFSET ?`
 			idArgs = append(idArgs, q.Offset)
 		}
-		ids, err := queryStrings(tx, idQ, idArgs...)
+		rows, err := tx.Query(idQ, idArgs...)
 		if err != nil {
 			return err
 		}
-		if page.Shares, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+		err = eachRow(rows, func() error {
+			var id string
+			if err := rows.Scan(&id, &lastCreated); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 
@@ -153,21 +168,30 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			}
 			page.Total, page.TotalBytes = shares-cShares, bytes-cBytes
 		case pageHoldsEveryMatch(q, len(ids)):
-			page.Total = len(page.Shares)
-			for _, d := range page.Shares {
-				page.TotalBytes += d.Bytes
-			}
+			whole = true
 		default:
 			if err := tx.QueryRow(listCountSQL(index, countCond), countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
 				return err
 			}
 		}
-		if len(ids) == q.Limit {
-			page.NextCursor = cursorOf(page.Shares[len(page.Shares)-1])
-		}
 		return nil
 	})
-	return
+	if err != nil {
+		return ListPage{}, err
+	}
+	if page.Shares, err = db.fetchPagePieces(ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+		return ListPage{}, err
+	}
+	if whole {
+		page.Total = len(page.Shares)
+		for _, d := range page.Shares {
+			page.TotalBytes += d.Bytes
+		}
+	}
+	if len(ids) == q.Limit {
+		page.NextCursor = strconv.FormatInt(lastCreated, 10) + ":" + ids[len(ids)-1]
+	}
+	return page, nil
 }
 
 // pageHoldsEveryMatch reports whether a page of rows shares is the filter's
@@ -198,23 +222,33 @@ func qualify(alias, cols string) string {
 	return strings.Join(parts, ", ")
 }
 
-// fetchPage reads a whole listing page in four batched queries (the share
-// rows, the folders, the scheduled rows and the sources), each driving
-// json_each() over the id set and seeking the child table's primary key, plus
-// one bounded read per share that shows files. Every read is limited to the
-// rows the page displays, so a share of 100,000 files costs its window and not
-// its file count. maxFiles <= 0 reads every file of every share and ignores
+// fetchPage reads a whole listing page in one read transaction: the share
+// rows (fetchRows), each share's files window (planWindows) and what hangs
+// off the shares (fetchChildren). Every read is limited to the rows the page
+// displays, so a share of 100,000 files costs its window and not its file
+// count. maxFiles <= 0 reads every file of every share and ignores
 // pageFiles. Shares come back in the order the index handed the ids over, and
-// an id naming no share is absent. A share's files are skipped outright when its
-// files counter is zero: files_ai and files_ad keep that counter in the same
-// statement as every insert and delete of a files row.
+// an id naming no share is absent.
 func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	set := idSet(ids)
+	order, err := fetchRows(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	if err := fetchChildren(tx, order, planWindows(order, maxFiles, pageFiles), false); err != nil {
+		return nil, err
+	}
+	return sharesOut(order, maxFiles), nil
+}
+
+// fetchRows reads the share rows ids name, one query driving json_each()
+// over the id set and seeking the primary key, in the order of ids; an id
+// naming no share is absent.
+func fetchRows(tx *sql.Tx, ids []string) ([]*Share, error) {
 	byID := make(map[string]*Share, len(ids))
-	rows, err := tx.Query(`SELECT `+qualify("d", shareCols)+` FROM json_each(?) j JOIN shares d ON d.id = j.value`, set)
+	rows, err := tx.Query(`SELECT `+qualify("d", shareCols)+` FROM json_each(?) j JOIN shares d ON d.id = j.value`, idSet(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -235,22 +269,24 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 			order = append(order, d)
 		}
 	}
+	return order, nil
+}
 
-	// The per-share window is what the row cap allows within what the page
-	// budget has left, and the files counter says how much of it the share
-	// fills, so the whole page's windows are known before a file is read.
-	// An uncapped read has no budget: its window is a LIMIT of -1, which
-	// SQLite reads as no limit at all.
+// planWindows answers each share's files window, by position in order: what
+// the row cap allows within what the page budget has left, 0 for a share
+// that shows no file. The files counter says how much of its window a share
+// fills, so the whole page's windows are known before a file is read; a
+// share's files are skipped outright when its counter is zero (files_ai and
+// files_ad keep that counter in the same statement as every insert and
+// delete of a files row). An uncapped read (maxFiles <= 0) has no budget:
+// its window is a LIMIT of -1, which SQLite reads as no limit at all.
+func planWindows(order []*Share, maxFiles, pageFiles int) []int {
+	windows := make([]int, len(order))
 	budget := pageFiles
-	type window struct {
-		d *Share
-		n int
-	}
-	windows := make([]window, 0, len(order))
-	for _, d := range order {
+	for i, d := range order {
 		if maxFiles <= 0 {
 			if d.FileCount > 0 {
-				windows = append(windows, window{d: d, n: -1})
+				windows[i] = -1
 			}
 			continue
 		}
@@ -258,40 +294,64 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 		take := min(n, d.FileCount)
 		budget -= take
 		if take > 0 {
-			windows = append(windows, window{d: d, n: n})
+			windows[i] = n
 		}
 	}
-	if len(windows) > 0 {
-		// One prepared seek per share down the (share_id, path) primary key,
-		// stopped at the window: the share's own file count never enters it.
-		stmt, err := tx.Prepare(`SELECT ` + fileCols + ` FROM files WHERE share_id = ? ORDER BY path LIMIT ?`)
-		if err != nil {
-			return nil, err
+	return windows
+}
+
+// fetchChildren fills what hangs off the shares of order, each batched query
+// driving json_each() over their ids and seeking the child table's primary
+// key (the folders, the scheduled rows, the sources and, with keys, every
+// direct-link key, which leaves a non-nil FileKeys on each share), plus one
+// bounded read per share whose window (windows, by position) is not zero.
+func fetchChildren(tx *sql.Tx, order []*Share, windows []int, keys bool) error {
+	if len(order) == 0 {
+		return nil
+	}
+	ids := make([]string, len(order))
+	byID := make(map[string]*Share, len(order))
+	for i, d := range order {
+		ids[i] = d.ID
+		byID[d.ID] = d
+	}
+	set := idSet(ids)
+	var stmt *sql.Stmt
+	for i, d := range order {
+		if windows[i] == 0 {
+			continue
 		}
-		defer stmt.Close()
-		for _, w := range windows {
-			rows, err := stmt.Query(w.d.ID, w.n)
-			if err != nil {
-				return nil, err
+		if stmt == nil {
+			// One prepared seek per share down the (share_id, path) primary
+			// key, stopped at the window: the share's own file count never
+			// enters it.
+			var err error
+			if stmt, err = tx.Prepare(`SELECT ` + fileCols + ` FROM files WHERE share_id = ? ORDER BY path LIMIT ?`); err != nil {
+				return err
 			}
-			err = eachRow(rows, func() error {
-				f, err := scanFileRow(rows)
-				if err != nil {
-					return err
-				}
-				w.d.Files = append(w.d.Files, f)
-				return nil
-			})
+			defer stmt.Close()
+		}
+		rows, err := stmt.Query(d.ID, windows[i])
+		if err != nil {
+			return err
+		}
+		err = eachRow(rows, func() error {
+			f, err := scanFileRow(rows)
 			if err != nil {
-				return nil, err
+				return err
 			}
+			d.Files = append(d.Files, f)
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 
-	rows, err = tx.Query(`SELECT fo.share_id, fo.path FROM json_each(?) j JOIN folders fo ON fo.share_id = j.value
+	rows, err := tx.Query(`SELECT fo.share_id, fo.path FROM json_each(?) j JOIN folders fo ON fo.share_id = j.value
 		ORDER BY fo.share_id, fo.path`, set)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	err = eachRow(rows, func() error {
 		var id, folder string
@@ -304,13 +364,13 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	rows, err = tx.Query(`SELECT `+qualify("s", scheduledCols)+`, s.share_id FROM json_each(?) j
 		JOIN scheduled s ON s.share_id = j.value ORDER BY s.share_id, s.kind`, set)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	err = eachRow(rows, func() error {
 		var id string
@@ -324,13 +384,13 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	rows, err = tx.Query(`SELECT `+sourceCols+`, s.share_id FROM json_each(?) j
 		JOIN share_sources s ON s.share_id = j.value ORDER BY s.share_id, s.position`, set)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	err = eachRow(rows, func() error {
 		var id string
@@ -344,13 +404,138 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Share, erro
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
+	if !keys {
+		return nil
+	}
+	for _, d := range order {
+		d.FileKeys = map[string]string{}
+	}
+	rows, err = tx.Query(`SELECT fl.share_id, fl.slug, fl.file_key FROM json_each(?) j
+		JOIN file_links fl INDEXED BY file_links_file ON fl.share_id = j.value`, set)
+	if err != nil {
+		return err
+	}
+	return eachRow(rows, func() error {
+		var id, slug, key string
+		if err := rows.Scan(&id, &slug, &key); err != nil {
+			return err
+		}
+		if d := byID[id]; d != nil {
+			d.FileKeys[slug] = key
+		}
+		return nil
+	})
+}
 
+// sharesOut copies the shares of order out, each marked truncated when its
+// files window held less than its files counter says it has.
+func sharesOut(order []*Share, maxFiles int) []Share {
 	out := make([]Share, 0, len(order))
 	for _, d := range order {
 		d.Truncated = maxFiles > 0 && d.FileCount > len(d.Files)
 		out = append(out, *d)
 	}
-	return out, nil
+	return out
+}
+
+// pieceRows is how many shares one piece of a page read in pieces holds, and
+// pieceReaders how many pieces of one page are read at once. A piece is a
+// read transaction of its own on a pooled read connection, so a page's cold
+// disk reads run several at a time, and a short read (an /api/me, a sign-in)
+// waits behind one piece at most, never behind a whole page.
+const (
+	pieceRows    = 64
+	pieceReaders = 4
+)
+
+// fetchPagePieces reads the page fetchPage reads, with every share's
+// direct-link keys (Share.FileKeys), in pieces of pieceRows shares,
+// pieceReaders of them at once, each piece one read transaction: a share and
+// what hangs off it are read together, and two pieces may see the database a
+// write apart, which the change journal carries to a client as it carries a
+// write between two pages. A page of one piece is one transaction. When the
+// page's file budget can run out before its last share (ids times maxFiles is
+// over pageFiles), the windows need every share's files counter first, so the
+// rows are read in pieces, the windows planned, and then what hangs off the
+// rows is read in pieces.
+func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	pieces := (len(ids) + pieceRows - 1) / pieceRows
+	bounds := func(p int) (lo, hi int) { return p * pieceRows, min((p+1)*pieceRows, len(ids)) }
+	rows := make([][]*Share, pieces)
+	if maxFiles <= 0 || len(ids)*maxFiles <= pageFiles {
+		err := db.readPieces(pieces, func(tx *sql.Tx, p int) error {
+			lo, hi := bounds(p)
+			order, err := fetchRows(tx, ids[lo:hi])
+			if err != nil {
+				return err
+			}
+			rows[p] = order
+			return fetchChildren(tx, order, planWindows(order, maxFiles, maxFiles*len(order)), true)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return sharesOut(slices.Concat(rows...), maxFiles), nil
+	}
+	err := db.readPieces(pieces, func(tx *sql.Tx, p int) (err error) {
+		lo, hi := bounds(p)
+		rows[p], err = fetchRows(tx, ids[lo:hi])
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	order := slices.Concat(rows...)
+	windows := planWindows(order, maxFiles, pageFiles)
+	pieces = (len(order) + pieceRows - 1) / pieceRows
+	err = db.readPieces(pieces, func(tx *sql.Tx, p int) error {
+		lo, hi := p*pieceRows, min((p+1)*pieceRows, len(order))
+		return fetchChildren(tx, order[lo:hi], windows[lo:hi], true)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sharesOut(order, maxFiles), nil
+}
+
+// readPieces runs fn for each piece 0..pieces-1, each in a read transaction
+// of its own, pieceReaders at a time, and answers the first error; a piece
+// not yet started when one fails is not run.
+func (db *DB) readPieces(pieces int, fn func(tx *sql.Tx, piece int) error) error {
+	if pieces == 1 {
+		return db.read(func(tx *sql.Tx) error { return fn(tx, 0) })
+	}
+	var (
+		next   atomic.Int64
+		failed atomic.Bool
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		first  error
+	)
+	for range min(pieceReaders, pieces) {
+		wg.Go(func() {
+			for !failed.Load() {
+				p := int(next.Add(1)) - 1
+				if p >= pieces {
+					return
+				}
+				if err := db.read(func(tx *sql.Tx) error { return fn(tx, p) }); err != nil {
+					failed.Store(true)
+					mu.Lock()
+					if first == nil {
+						first = err
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return first
 }

@@ -84,7 +84,7 @@ func (h *handler) shareFiles(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		so := toShareOut(v)
-		h.fillFileKeys(&so)
+		h.fillFileKeys(&so, v.FileKeys)
 		lean := make([]fileOut, len(so.Files))
 		for j, f := range so.Files {
 			lean[j] = toLeanFileOut(f)

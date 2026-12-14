@@ -5,6 +5,8 @@ import (
 	"errors"
 	"image/jpeg"
 	"io/fs"
+	"os"
+	"path/filepath"
 )
 
 // SetPoster stores or replaces the share's link-preview image together with
@@ -82,15 +84,17 @@ func (f *FS) Poster(id string) ([]byte, error) {
 	return data, err
 }
 
-// HasPoster reports whether a preview image is stored, without reading it.
+// HasPoster reports whether a preview image is stored, without reading it:
+// one lstat of the poster's path, with no open of the share's directory,
+// which a listing page asks of every row. The last component is not
+// followed, so only a regular file counts.
 func (f *FS) HasPoster(id string) bool {
-	root, err := f.root(id)
+	dir, err := f.ShareDir(id)
 	if err != nil {
 		return false
 	}
-	defer root.Close()
-	fi, err := root.Stat(posterFileName)
-	return err == nil && fi.Size() > 0
+	fi, err := os.Lstat(filepath.Join(dir, posterFileName))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
 }
 
 // RemovePoster deletes the preview image and the note naming the entry it was

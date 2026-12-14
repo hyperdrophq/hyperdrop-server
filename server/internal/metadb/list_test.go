@@ -342,6 +342,11 @@ func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A listing row brings its direct-link keys, which ShareCapped leaves unread.
+	if got.FileKeys == nil || len(got.FileKeys) != 0 {
+		t.Fatalf("the big row's keys: %v, want read and none", got.FileKeys)
+	}
+	got.FileKeys = nil
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the page's window differs from ShareCapped's:\npage %+v\nshare %+v", got.Files[:3], want.Files[:3])
 	}

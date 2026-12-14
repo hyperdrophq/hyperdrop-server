@@ -78,6 +78,14 @@ type Pass struct {
 	// missing from disk, for the health verdict to read: the stored one
 	// (LoadIntegrity), then each finished scan's (Integrity).
 	MissingFiles *atomic.Int64
+	// PartsSwept, when set, closes once the boot sweep has cleaned the stale
+	// parts of every share (or has stopped). Until it does a pass leaves out
+	// its stalled and empty steps, the two that read a share's parts: the
+	// stalled step then finds a pending row whose part the boot found stale
+	// with neither part nor file, and keeps the row and its slug for
+	// DeclaredLifetime, whichever goroutine reaches the share first. Every
+	// other step runs from the process's first pass on.
+	PartsSwept <-chan struct{}
 
 	// scannedAt is when this process's last integrity scan that was not
 	// cancelled started, zero before one ends. It, beforeCheck and storedFiles
@@ -283,6 +291,9 @@ func (p *Pass) now() time.Time {
 // pending row or a quiet publish is what leaves a share with nothing, and the
 // empty sweep then removes it in the same pass rather than an hour later.
 //
+// While the boot sweep still owes some share's stale parts (PartsSwept), the
+// stalled and empty steps are left out and every other step runs.
+//
 // ctx stops the pass: it is checked before every step, between the expiry
 // sweep's batches (and between the shares of a failed batch it judges
 // again one by one), between the shares the empty sweep removes, between the
@@ -318,17 +329,22 @@ func (p *Pass) Run(ctx context.Context) Result {
 	if n := len(r.Steps); n > 0 && r.Steps[n-1].Name == "expiry" {
 		r.Steps = append(r.Steps, Step{Name: "expiry-rows", Took: r.ExpiryRows}, Step{Name: "expiry-dirs", Took: r.ExpiryDirs})
 	}
-	step("stalled", func() {
-		r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(ctx, now)
-		if ctx.Err() == nil {
-			r.StalledParts += p.FS.SweepStaleParts()
-		}
-	})
+	partsSwept := p.partsSwept()
+	if partsSwept {
+		step("stalled", func() {
+			r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(ctx, now)
+			if ctx.Err() == nil {
+				r.StalledParts += p.FS.SweepStaleParts()
+			}
+		})
+	}
 	step("publishes", func() {
 		r.PublishesFinished, r.PublishesErr = RetryPublishes(p.DB, p.FS)
 		r.Publishes = p.FS.SweepStages()
 	})
-	step("empty", func() { r.Empty, r.EmptyErr = p.sweepEmpty(ctx, now) })
+	if partsSwept {
+		step("empty", func() { r.Empty, r.EmptyErr = p.sweepEmpty(ctx, now) })
+	}
 	step("prunes", func() {
 		r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 		r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
@@ -362,6 +378,20 @@ func (p *Pass) Run(ctx context.Context) Result {
 	}
 	r.Took = time.Since(start)
 	return r
+}
+
+// partsSwept reports whether the boot sweep has cleaned every share's stale
+// parts (PartsSwept), which a pass with no such sweep to wait for has.
+func (p *Pass) partsSwept() bool {
+	if p.PartsSwept == nil {
+		return true
+	}
+	select {
+	case <-p.PartsSwept:
+		return true
+	default:
+		return false
+	}
 }
 
 // backup writes a copy when the newest one is older than BackupInterval.

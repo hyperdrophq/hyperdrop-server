@@ -83,6 +83,10 @@ type Share struct {
 	Folders               []string
 	Scheduled             []Scheduled
 	Sources               []Source
+	// FileKeys is every direct-link key the share holds, by slug, on a
+	// share a listing read (List, SharesByID, SharesByIDPage), where it is
+	// never nil; nil on every other read, which did not read them.
+	FileKeys map[string]string
 }
 
 func (d Share) Linked() bool      { return len(d.Sources) > 0 }
@@ -213,7 +217,8 @@ func (db *DB) ShareCapped(id string, maxFiles int) (d Share, err error) {
 	return
 }
 
-// SharesByID reads several shares in one read transaction, each with the same
+// SharesByID reads several shares as a listing page is read (fetchPagePieces),
+// each with its direct-link keys and the same
 // files window ShareCapped gives it (maxFiles <= 0 means
 // DefaultMaxFilesPerShare). The page budget is the window times the number of
 // shares, so no share's window shrinks for being read with others. An id that names
@@ -231,11 +236,7 @@ func (db *DB) SharesByID(ids []string, maxFiles int) (shares []Share, err error)
 			unique = append(unique, id)
 		}
 	}
-	err = db.read(func(tx *sql.Tx) error {
-		shares, err = fetchPage(tx, unique, maxFiles, maxFiles*len(unique))
-		return err
-	})
-	return
+	return db.fetchPagePieces(unique, maxFiles, maxFiles*len(unique))
 }
 
 // SharesByIDPage is SharesByID with the page's file budget given: no more
@@ -256,11 +257,7 @@ func (db *DB) SharesByIDPage(ids []string, maxFiles, pageFiles int) (shares []Sh
 			unique = append(unique, id)
 		}
 	}
-	err = db.read(func(tx *sql.Tx) error {
-		shares, err = fetchPage(tx, unique, maxFiles, pageFiles)
-		return err
-	})
-	return
+	return db.fetchPagePieces(unique, maxFiles, pageFiles)
 }
 
 func validateCreate(o CreateOptions) error {

@@ -461,10 +461,11 @@ var beforeBootSweep = func() {}
 // part is what SweepStaleParts reclaims on a running server, and every
 // route reads a share's row before its directory), so the listener does not
 // wait for them. The answer closes once the parts are done, or the sweep
-// stopped: the first housekeeping pass waits for it (startHousekeeping), so
-// its stalled step finds a pending row whose part the boot found stale
-// with neither part nor file, and keeps the row and its slug for
-// housekeep.DeclaredLifetime, whichever goroutine runs first. It logs what
+// stopped: the housekeeping pass leaves out its stalled and empty steps
+// until then (startHousekeeping), so its stalled step finds a pending row
+// whose part the boot found stale with neither part nor file, and keeps
+// the row and its slug for housekeep.DeclaredLifetime, whichever goroutine
+// runs first. It logs what
 // it did and how long it took, or that it stopped for shutdown.
 func (u upkeep) startBootSweep(ctx context.Context, vol api.Backend, s bootSweep) <-chan struct{} {
 	store := vol.FS
@@ -547,16 +548,15 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 // only on the process's first pass or when it took a second or longer, so an
 // idle server's later passes stay silent in the journal. A damaged daily
 // copy exits a supervised server (owedCheck) with no clean-close record, so
-// the start systemd makes next checks the file. The first pass waits for
-// after to close (the boot sweep's parts, startBootSweep). When ctx ends the
+// the start systemd makes next checks the file. The first pass runs at once:
+// until partsSwept closes (the boot sweep's parts, startBootSweep) a pass
+// leaves out the two steps that read a share's parts
+// (housekeep.Pass.PartsSwept), and a due scheduled change, an expiry and the
+// prunes do not wait for a sweep that visits every share. When ctx ends the
 // pass under way stops at its next check and the loop returns.
-func (u upkeep) startHousekeeping(ctx context.Context, after <-chan struct{}) {
+func (u upkeep) startHousekeeping(ctx context.Context, partsSwept <-chan struct{}) {
+	u.pass.PartsSwept = partsSwept
 	u.background(func() {
-		select {
-		case <-after:
-		case <-ctx.Done():
-			return
-		}
 		for {
 			res := u.pass.Run(ctx)
 			for _, line := range res.Lines() {
