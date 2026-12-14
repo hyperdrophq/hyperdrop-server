@@ -408,14 +408,19 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	people, err := h.peopleOf(v.ID)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if !a.Owner {
 		row := h.granteeRow(v, a)
-		row.People = h.peopleOf(v.ID)
+		row.People = people
 		writeJSON(w, http.StatusOK, row)
 		return
 	}
 	out := h.resolvedRow(v)
-	out.People = h.peopleOf(v.ID)
+	out.People = people
 	if pw := h.readablePassword(v.Share); pw != "" {
 		out.Password = pw
 		w.Header().Set("Cache-Control", "no-store")
@@ -473,7 +478,12 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	// A search for a share's link, or for the link of one of its files,
 	// answers that share alone.
 	if link, ok := links.ParseShareLink(q.Name); ok {
-		writeJSON(w, http.StatusOK, h.listLinked(u, link, q))
+		out, err := h.listLinked(u, link, q)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	page, err := h.db.List(q)
@@ -489,7 +499,11 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	for _, d := range page.Shares {
 		ids = append(ids, d.ID)
 	}
-	people := h.peopleCounts(ids)
+	people, err := h.peopleCounts(ids)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := make([]shareOut, 0, len(page.Shares))
 	for _, d := range page.Shares {
 		row := h.resolvedRow(h.viewFrom(d))
@@ -508,26 +522,29 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 // listLinked is a listing's answer for a query that is a link: the caller's
 // own share of the listed kind the link names, as a listing row, or no row.
 // A share that is someone else's, gone, or of the other kind answers as a
-// link that names nothing, and so does any page but the first.
-func (h *handler) listLinked(u metadb.User, link links.ShareLink, q metadb.ListQuery) map[string]any {
+// link that names nothing, and so does any page but the first. A people
+// count that cannot be read is the error.
+func (h *handler) listLinked(u metadb.User, link links.ShareLink, q metadb.ListQuery) (map[string]any, error) {
 	none := map[string]any{"shares": []shareOut{}, "total": 0, "offset": q.Offset, "totalBytes": 0}
 	if q.Offset > 0 || q.After != "" {
-		return none
+		return none, nil
 	}
 	id := link.ID
 	if link.FileKey != "" {
 		var err error
 		if id, _, err = h.db.ResolveFileKey(link.FileKey); err != nil {
-			return none
+			return none, nil
 		}
 	}
 	v, _, err := h.shareFor(id, u, rightOwner, h.viewCapped)
 	if err != nil || v.Inbox != (q.Kind == kindInbox) {
-		return none
+		return none, nil
 	}
 	row := h.resolvedRow(v)
-	row.People = h.peopleOf(v.ID)
-	return map[string]any{"shares": []shareOut{row}, "total": 1, "offset": 0, "totalBytes": row.TotalSize}
+	if row.People, err = h.peopleOf(v.ID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"shares": []shareOut{row}, "total": 1, "offset": 0, "totalBytes": row.TotalSize}, nil
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {

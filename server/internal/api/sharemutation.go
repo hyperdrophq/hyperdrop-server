@@ -794,6 +794,6 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	// into their replicas as a whole-row overwrite, so a missing hasPoster or
 	// incoming here would erase state the listing had already delivered.
 	row := h.resolvedRow(edited)
-	row.People = h.peopleOf(edited.ID)
+	row.People = h.writtenPeopleOf(edited.ID)
 	writeJSON(w, http.StatusOK, row)
 }

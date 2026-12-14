@@ -169,7 +169,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 		for i, row := range updated {
 			done[i] = row.ID
 		}
-		people := h.peopleCounts(done)
+		people := h.writtenCounts(done)
 		for i := range updated {
 			updated[i].People = people[updated[i].ID]
 		}

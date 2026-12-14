@@ -640,7 +640,9 @@ func referenceChangeEntries(t *testing.T, h *handler, u metadb.User, changes []m
 			continue
 		}
 		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
-		so.People = h.peopleOf(d.ID)
+		if so.People, err = h.peopleOf(d.ID); err != nil {
+			t.Fatal(err)
+		}
 		entry := sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify}
 		if c.Notify {
 			at := c.At

@@ -65,7 +65,11 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		shareIDs = append(shareIDs, row.Share.ID)
 	}
-	people := h.peopleCounts(shareIDs)
+	people, err := h.peopleCounts(shareIDs)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := make([]sharedOut, 0, len(rows))
 	for _, row := range rows {
 		a := shareAccess{Access: row.Access, Caller: u}
@@ -199,7 +203,10 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 	for id := range viewed {
 		viewedIDs = append(viewedIDs, id)
 	}
-	people := h.peopleCounts(viewedIDs)
+	people, err := h.peopleCounts(viewedIDs)
+	if err != nil {
+		return nil, err
+	}
 	actors = slices.Compact(slices.Sorted(slices.Values(actors)))
 	seen := map[string]bool{}
 	if len(actors) > 0 {

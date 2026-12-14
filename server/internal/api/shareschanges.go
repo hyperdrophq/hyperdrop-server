@@ -64,7 +64,11 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	for _, d := range shares {
 		byID[d.ID] = d
 	}
-	people := h.peopleCounts(ids)
+	people, err := h.peopleCounts(ids)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := make([]changeOut, 0, len(batch.Changes))
 	for _, c := range batch.Changes {
 		if c.Owner != u.Username {

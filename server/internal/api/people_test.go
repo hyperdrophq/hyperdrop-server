@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -998,20 +999,6 @@ func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 	}
 }
 
-// A people count the database cannot answer leaves the count out of the
-// owner's read, never the read itself.
-func TestAFailingPeopleCountDoesNotFailTheShareRead(t *testing.T) {
-	p := newPeopleFix(t)
-	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
-	if _, err := groupsRaw(t, p.f.dir).Exec(`DROP TABLE share_group_grants`); err != nil {
-		t.Fatal(err)
-	}
-	out := p.shareRead(t, "/api/shares/"+p.share, "alice")
-	if got, ok := out["people"]; ok || out["id"] != p.share {
-		t.Fatalf("the owner's read with no count = %v (people %v)", out, got)
-	}
-}
-
 // An administrator deleting an account a share is shared with moves the
 // share's people count, and the owner's change feed carries the share again
 // with the lower count.
@@ -1034,24 +1021,47 @@ func TestDeletingAGranteeBringsTheShareBackToItsOwnersFeed(t *testing.T) {
 	t.Fatalf("alice's feed after erin was deleted = %v, want the share", feed)
 }
 
-// A people count a page cannot be given leaves the counts out of the
-// owner's listing and change feed, never the pages themselves.
-func TestAFailingPeopleCountDoesNotFailAListing(t *testing.T) {
+// A people count that cannot be read fails a read, which a client retries
+// without overwriting the count it keeps: the owner's listing, link search,
+// change feed and single read, and Shared with me and its feed. A write that
+// is stored already still answers, its row without the count.
+func TestAFailingPeopleCountFailsAReadAndNeverAWrite(t *testing.T) {
 	p := newPeopleFix(t)
 	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
-	if _, err := groupsRaw(t, p.f.dir).Exec(`DROP TABLE share_group_grants`); err != nil {
-		t.Fatal(err)
+	cursor := p.swmList(t, "bob", "")["cursor"].(string)
+	if rec := p.do(t, "PUT", "/api/shares/"+p.share+"/files/a.txt", "alice", "alpha"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	list := p.shareRead(t, "/api/shares", "alice")["shares"].([]any)
-	if len(list) != 1 || list[0].(map[string]any)["id"] != p.share {
-		t.Fatalf("the owner's listing with no count = %v", list)
+	if ch := p.swmChanges(t, "bob", cursor, ""); len(ch.Changes) == 0 {
+		t.Fatal("bob's feed carries nothing after the upload")
 	}
-	if got, ok := list[0].(map[string]any)["people"]; ok {
-		t.Fatalf("the listing row answers people = %v with no count", got)
+	p.f.hd.countsHook = func() error { return errors.New("the count cannot be read") }
+	link := url.QueryEscape("https://share.example.com/share/" + p.share)
+	for _, read := range []struct{ who, path string }{
+		{"alice", "/api/shares"},
+		{"alice", "/api/shares?q=" + link},
+		{"alice", "/api/shares/changes?since=0"},
+		{"alice", "/api/shares/" + p.share},
+		{"bob", "/api/shares/" + p.share},
+		{"bob", "/api/shared-with-me"},
+		{"bob", "/api/shared-with-me/changes?since=" + url.QueryEscape(cursor)},
+	} {
+		if rec := p.do(t, "GET", read.path, read.who, ""); rec.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s as %s with no count = %d %s, want 500", read.path, read.who, rec.Code, rec.Body)
+		}
 	}
-	feed := p.shareRead(t, "/api/shares/changes?since=0", "alice")["changes"].([]any)
-	if len(feed) == 0 {
-		t.Fatalf("the owner's feed with no count is empty")
+	for _, write := range []struct{ method, path, body string }{
+		{"PATCH", "/api/shares/" + p.share, `{"name":"Q4 report"}`},
+		{"POST", "/api/shares/edit", `{"ids":["` + p.share + `"],"linksOff":true}`},
+		{"DELETE", "/api/shares/" + p.share + "/files/a.txt", ""},
+	} {
+		rec := p.do(t, write.method, write.path, "alice", write.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s with no count = %d %s, want 200", write.method, write.path, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), `"people"`) {
+			t.Fatalf("%s %s with no count answers a count: %s", write.method, write.path, rec.Body)
+		}
 	}
 }
 

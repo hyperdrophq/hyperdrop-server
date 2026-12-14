@@ -268,6 +268,10 @@ type handler struct {
 	// reading the journal and reading the shares it names, a test's seam
 	// into that gap.
 	changesHook func()
+	// countsHook, when set, is called before a people count is read, and
+	// an error it answers is the read's: a test's seam to fail the count
+	// alone.
+	countsHook func() error
 	// agentLinks holds the live connect keys and agentCodes the live
 	// authorization codes of AI apps' sign-ins (agentauth.go), in memory
 	// only. agentSwitchUnread records that the AI apps switch could not be

@@ -105,18 +105,24 @@ type shareOut struct {
 	// (granteeRow).
 	Visitors *int `json:"visitors,omitempty"`
 	// Owner, OwnerName and Rights are set on a share as someone it is shared
-	// with reads it (granteeRow): the owner's username, their name at a
-	// company login when they have one, and the switches the reader holds
-	// beyond View. Absent on the owner's own answers.
+	// with reads it (granteeRow): the owner's username, their name (the
+	// company login's when it gives one, else the one an administrator
+	// set), and the switches the reader holds beyond View. Absent on the
+	// owner's own answers.
 	Owner     string     `json:"owner,omitempty"`
 	OwnerName string     `json:"ownerName,omitempty"`
 	Rights    *rightsOut `json:"rights,omitempty"`
 	// People is how many people and groups the share is shared with, every
 	// grant counted, paused or not, a group one; absent when none. The
-	// owner and anyone it is shared with read the same total. It is set on
-	// the rows of the owner's listing, change feed and single read and of
-	// the same three for a grantee (peopleCounts, peopleOf), never by
-	// toShareOut, and the other answers that carry a share leave it out.
+	// owner and anyone it is shared with read the same total. Every
+	// signed-in answer of a share's row carries it, set by the route and
+	// never by toShareOut: a read (the owner's listing, link search, change
+	// feed and single read, Shared with me and its feed) fails when it
+	// cannot be counted (peopleCounts, peopleOf), and a write's answer (an
+	// edit, a bulk edit, a file deleted or moved, a folder, a publish) then
+	// leaves it out (writtenCounts, writtenPeopleOf). A create and a
+	// duplicate hold no grant yet and answer none, and so does a live
+	// share's answer (liveShareAnswer).
 	People int `json:"people,omitempty"`
 }
 
@@ -224,12 +230,12 @@ func (h *handler) rowFor(v shareView, a shareAccess) shareOut {
 	return h.granteeRow(v, a)
 }
 
-// answeredRow is rowFor with the share's people count, for a route that
-// answers ONE share. A route that builds several rows in one answer sets
-// the counts from peopleCounts instead, once.
+// answeredRow is rowFor with the share's people count, for a write's
+// answer of ONE share (writtenPeopleOf). A route that builds several rows
+// in one answer sets the counts once instead.
 func (h *handler) answeredRow(v shareView, a shareAccess) shareOut {
 	so := h.rowFor(v, a)
-	so.People = h.peopleOf(v.ID)
+	so.People = h.writtenPeopleOf(v.ID)
 	return so
 }
 
@@ -271,10 +277,34 @@ func granteeFields(so shareOut) shareOut {
 }
 
 // peopleCounts is the people count of each share of a page, one statement
-// (metadb.GrantCounts); a share with none is absent. A read that fails is
-// logged and leaves every count out, as the rows are still worth answering.
-func (h *handler) peopleCounts(ids []string) map[string]int {
-	counts, err := h.db.GrantCounts(ids)
+// (metadb.GrantCounts); a share with none is absent. A read route answers
+// its error: a page without the counts would tell a client keeping them
+// that the shares have nobody.
+func (h *handler) peopleCounts(ids []string) (map[string]int, error) {
+	if h.countsHook != nil {
+		if err := h.countsHook(); err != nil {
+			return nil, err
+		}
+	}
+	return h.db.GrantCounts(ids)
+}
+
+// peopleOf is the people count of one share, 0 when it has none; a read
+// route answers its error, as peopleCounts says.
+func (h *handler) peopleOf(id string) (int, error) {
+	if h.countsHook != nil {
+		if err := h.countsHook(); err != nil {
+			return 0, err
+		}
+	}
+	return h.db.GrantCount(id)
+}
+
+// writtenCounts is peopleCounts for the answer of a write that is stored
+// already: a read that fails is logged and leaves every count out, since
+// the write stands and its journal row brings the count by the change feed.
+func (h *handler) writtenCounts(ids []string) map[string]int {
+	counts, err := h.peopleCounts(ids)
 	if err != nil {
 		log.Printf("counting the people of %d shares: %v", len(ids), err)
 		return map[string]int{}
@@ -282,10 +312,10 @@ func (h *handler) peopleCounts(ids []string) map[string]int {
 	return counts
 }
 
-// peopleOf is the people count of one share, 0 when it has none or the read
-// fails (logged).
-func (h *handler) peopleOf(id string) int {
-	n, err := h.db.GrantCount(id)
+// writtenPeopleOf is peopleOf for the answer of a write that is stored
+// already, 0 when the read fails (logged), as writtenCounts says.
+func (h *handler) writtenPeopleOf(id string) int {
+	n, err := h.peopleOf(id)
 	if err != nil {
 		log.Printf("share %s: counting its people: %v", id, err)
 		return 0
