@@ -55,6 +55,12 @@ type userOut struct {
 	// Groups are the ids of the groups the account belongs to. Only the
 	// admin account routes fill it.
 	Groups []string `json:"groups,omitempty"`
+	// DisplayName is the account's real name: the company login's when the
+	// account is bound to one that names it, else the one an administrator
+	// set. DisplayNameFixed says a company login supplies it, so an
+	// administrator cannot change it.
+	DisplayName      string `json:"displayName,omitempty"`
+	DisplayNameFixed bool   `json:"displayNameFixed,omitempty"`
 	// SharedWithMe is how many shares others have shared with the account
 	// that its Shared with me lists, counted no further than
 	// metadb.SharedCountCap: SharedWithMeCapped says the list holds more than
@@ -101,7 +107,16 @@ type clientOut struct {
 	LastUsedAt time.Time `json:"lastUsedAt,omitzero"`
 }
 
+// toUserOut is u as an answer shows it, its name read for this one account.
+// A read that fails leaves the admin-set name, like the counters below.
 func (h *handler) toUserOut(u metadb.User) userOut {
+	bound, _ := h.db.IdentityNames([]string{u.Username})
+	return h.userOutNamed(u, bound)
+}
+
+// userOutNamed is toUserOut with the accounts' identity names already read
+// (metadb.IdentityNames): a list reads them once for its whole page.
+func (h *handler) userOutNamed(u metadb.User, bound map[string]string) userOut {
 	// The counters are decoration on an account row: a read that fails
 	// reports zeroes rather than failing the account response.
 	usage, _ := h.db.Usage(u.Username)
@@ -113,6 +128,13 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        usage.Bytes + h.fs.SidecarBytes(u.Username), ShareCount: usage.Shares,
 		SignInOff: u.SignInOffAt != nil, Passwordless: u.SlackOnly(),
+		DisplayName: u.DisplayName,
+	}
+	if name, fixed := bound[u.Username]; fixed {
+		out.DisplayNameFixed = true
+		if name != "" {
+			out.DisplayName = name
+		}
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}

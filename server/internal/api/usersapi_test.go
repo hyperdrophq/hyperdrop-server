@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
@@ -402,5 +403,120 @@ func TestLockingAnotherAdminOutNeedsTheStepUp(t *testing.T) {
 	rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"disabled":true,"currentPassword":"`+testAdminPassword+`"`+seededAdminTOTP(t)+`}`)
 	if rec.Code != 200 {
 		t.Fatalf("suspend bob with the step-up = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAdminNamesAnAccount(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"anna","password":"anna-password-1","quotaBytes":1024,"displayName":" Anna Petrova "}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		User map[string]any `json:"user"`
+	}
+	unmarshal(t, rec, &created)
+	if created.User["displayName"] != "Anna Petrova" {
+		t.Fatalf("created user = %v, want the trimmed name", created.User)
+	}
+
+	rec = doReq(t, h, "GET", "/api/users/anna", testToken, "")
+	var got map[string]any
+	unmarshal(t, rec, &got)
+	if got["displayName"] != "Anna Petrova" {
+		t.Fatalf("GET user = %v", got)
+	}
+	if _, fixed := got["displayNameFixed"]; fixed {
+		t.Fatalf("an admin-set name reads as fixed: %v", got)
+	}
+
+	for _, path := range []string{"/api/users", "/api/users?limit=10"} {
+		rec = doReq(t, h, "GET", path, testToken, "")
+		var list struct {
+			Users []map[string]any `json:"users"`
+		}
+		unmarshal(t, rec, &list)
+		found := false
+		for _, u := range list.Users {
+			if u["username"] == "anna" {
+				found = true
+				if u["displayName"] != "Anna Petrova" {
+					t.Fatalf("%s: anna = %v", path, u)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s: anna is not listed: %s", path, rec.Body)
+		}
+	}
+
+	rec = doReq(t, h, "PATCH", "/api/users/anna", testToken, `{"displayName":""}`)
+	if rec.Code != 200 {
+		t.Fatalf("clear: %d %s", rec.Code, rec.Body)
+	}
+	var cleared struct {
+		User map[string]any `json:"user"`
+	}
+	unmarshal(t, rec, &cleared)
+	if _, has := cleared.User["displayName"]; has {
+		t.Fatalf("a cleared name is still answered: %v", cleared.User)
+	}
+
+	rec = doReq(t, h, "PATCH", "/api/users/anna", testToken, `{"displayName":"`+strings.Repeat("a", 121)+`"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"bad-display-name"`) {
+		t.Fatalf("too long: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec = doReq(t, h, "PATCH", "/api/users/anna", testToken, `{"displayName":"Anna Petrova"}`); rec.Code != 200 {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body)
+	}
+	tok, code := login(t, h, "anna", "anna-password-1")
+	if code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	rec = doReq(t, h, "GET", "/api/me", tok, "")
+	var me map[string]any
+	unmarshal(t, rec, &me)
+	if me["displayName"] != "Anna Petrova" {
+		t.Fatalf("GET /api/me = %v", me)
+	}
+}
+
+func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
+	s := newSlackFlow(t, false)
+	seedUser(t, s.f.db, "anna")
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U-ANNA", Username: "anna", DisplayName: "Anna P."}, false, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":"Other"}`)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"display-name-fixed"`) {
+		t.Fatalf("PATCH = %d %s, want 409 display-name-fixed", rec.Code, rec.Body)
+	}
+	rec = doReq(t, s.f.h, "GET", "/api/users/anna", testToken, "")
+	var got map[string]any
+	unmarshal(t, rec, &got)
+	if got["displayName"] != "Anna P." || got["displayNameFixed"] != true {
+		t.Fatalf("GET user = %v, want the provider's name, fixed", got)
+	}
+	rec = doReq(t, s.f.h, "GET", "/api/users", testToken, "")
+	var list struct {
+		Users []map[string]any `json:"users"`
+	}
+	unmarshal(t, rec, &list)
+	for _, u := range list.Users {
+		if u["username"] == "anna" && (u["displayName"] != "Anna P." || u["displayNameFixed"] != true) {
+			t.Fatalf("listed anna = %v", u)
+		}
+	}
+}
+
+func TestAUserCannotNameThemselves(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	anna := seedUser(t, db, "anna")
+	if rec := doReq(t, h, "PATCH", "/api/users/anna", anna, `{"displayName":"Anna"}`); rec.Code != 403 {
+		t.Fatalf("PATCH own account = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/me/password", anna, `{"displayName":"x","currentPassword":"anna-pw","newPassword":"another-pass-1"}`); rec.Code != 400 {
+		t.Fatalf("PATCH /api/me/password with displayName = %d %s, want 400", rec.Code, rec.Body)
 	}
 }

@@ -857,3 +857,30 @@ func TestAnOlderAnswerDoesNotUndoANewerOne(t *testing.T) {
 		t.Fatalf("a newer leaver's answer: ended %v, %v; want the session ended", ended, err)
 	}
 }
+
+func TestIdentityNamesAnswersOnlyBoundAccounts(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	mustUser(t, db, "carol")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "alice", DisplayName: "Anna P."}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "bob"}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.IdentityNames([]string{"alice", "bob", "carol", "nobody"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["alice"] != "Anna P." {
+		t.Fatalf("IdentityNames = %v, want alice bound with her name and bob with an empty one", got)
+	}
+	if name, ok := got["bob"]; !ok || name != "" {
+		t.Fatalf("bob = %q, %v; want present and empty", name, ok)
+	}
+	if empty, err := db.IdentityNames(nil); err != nil || len(empty) != 0 {
+		t.Fatalf("no names: %v, %v", empty, err)
+	}
+}

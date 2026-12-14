@@ -106,6 +106,37 @@ func (db *DB) DisplayNames(names []string) (out map[string]string, err error) {
 	return out, nil
 }
 
+// IdentityNames answers, for each account of names that has a bound
+// identity, the display name of its earliest identity, keyed by username, in
+// one statement. An account with no identity is absent from the answer, so
+// presence means "bound"; an identity whose name is empty answers "".
+func (db *DB) IdentityNames(names []string) (out map[string]string, err error) {
+	out = map[string]string{}
+	if len(names) == 0 {
+		return out, nil
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT j.value, coalesce((SELECT i.display_name FROM user_identities i WHERE i.username = j.value
+			ORDER BY i.bound_at, i.provider_id LIMIT 1), '') FROM json_each(?) j
+			WHERE EXISTS (SELECT 1 FROM user_identities e WHERE e.username = j.value)`, idSet(names))
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var name, display string
+			if err := rows.Scan(&name, &display); err != nil {
+				return err
+			}
+			out[name] = display
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AccountIdentity is an identity with the kind and label of its provider.
 type AccountIdentity struct {
 	Identity

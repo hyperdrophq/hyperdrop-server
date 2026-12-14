@@ -74,6 +74,11 @@ func (h *handler) listUsersPage(w http.ResponseWriter, query url.Values) {
 			return
 		}
 	}
+	bound, err := h.db.IdentityNames(names)
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	groups, err := h.db.GroupIDsOf(names)
 	if err != nil {
 		writeRefusal(w, err)
@@ -93,7 +98,7 @@ func (h *handler) listUsersPage(w http.ResponseWriter, query url.Values) {
 		Summary: usersSummaryOut{Accounts: counts.Accounts, Admins: counts.Admins,
 			WithoutTwoFactor: counts.WithoutTwoFactor, Waiting: waiting}}
 	for _, u := range page.Users {
-		o := h.toUserOut(u)
+		o := h.userOutNamed(u, bound)
 		o.Identities = identitiesOut(ids[u.Username])
 		o.Groups = groups[u.Username]
 		out.Users = append(out.Users, o)
