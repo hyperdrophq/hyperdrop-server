@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/shareid"
 )
 
 // The tests here run the previous release's statements (prevrelease, the
@@ -391,5 +392,105 @@ func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
 	got, err := prev.Share(share.ID)
 	if err != nil || got.Name != "kept" {
 		t.Fatalf("server %s reads the restored share as %q: %v", prevrelease.Version, got.Name, err)
+	}
+}
+
+// shares_copying holds the duplicates still copying, and CopyingShares reads
+// that index alone. The previous release names the index in no statement, so
+// SQLite keeps it for that release's writes as for this tree's: a duplicate
+// the previous release starts or finishes on a volume this tree wrote is what
+// this tree's boot reads afterwards. A volume the previous release served
+// without the index (one this tree's background build had not reached) gets
+// it built whole from the rows by BuildDeferred.
+func TestThePreviousReleaseKeepsTheCopyingIndexRight(t *testing.T) {
+	for _, built := range []bool{true, false} {
+		name := "the index built before the rollback"
+		if !built {
+			name = "the index not built before the rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := Open(dir)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			mustUser(t, db, "alice")
+			src := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 1}}})
+			commit(t, db, src.ID, "a.txt", 1)
+			kept, _ := duplicate(t, db, src.ID, DuplicateOptions{})
+			finished, _ := duplicate(t, db, src.ID, DuplicateOptions{})
+			if !built {
+				if _, err := db.w.Exec(`DROP INDEX shares_copying`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			prev, err := prevrelease.Open(dir)
+			if err != nil {
+				t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+			}
+			want := []string{kept.ID, finished.ID}
+			slices.Sort(want)
+			if ids, err := prev.CopyingShares(); err != nil || !slices.Equal(ids, want) {
+				t.Fatalf("server %s reads the copies in progress as %v, %v, want %v", prevrelease.Version, ids, err, want)
+			}
+			if err := prev.FinishCopy(finished.ID); err != nil {
+				t.Fatalf("server %s finishes a copy: %v", prevrelease.Version, err)
+			}
+			started, err := prev.DuplicateShare(src.ID, prevrelease.DuplicateOptions{NewID: shareid.NewID()})
+			if err != nil {
+				t.Fatalf("server %s starts a copy: %v", prevrelease.Version, err)
+			}
+			if err := prev.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			db, err = Open(dir)
+			if err != nil {
+				t.Fatalf("Open after the previous release: %v", err)
+			}
+			defer db.Close()
+			wantBuilt := 1
+			if built {
+				wantBuilt = 0
+			}
+			if n, err := db.BuildDeferred(); err != nil || n != wantBuilt {
+				t.Fatalf("BuildDeferred = %d, %v, want %d", n, err, wantBuilt)
+			}
+			// The plan is read on the write connection, which built the index:
+			// an EXPLAIN runs no statement, so a read connection that loaded
+			// the schema before the build would answer from that schema.
+			var plan []string
+			rows, err := db.w.Query("EXPLAIN QUERY PLAN " + copyingSharesSQL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(plan, "\n"), "shares_copying") {
+				t.Fatalf("the plan does not use shares_copying:\n%s", strings.Join(plan, "\n"))
+			}
+			want = []string{kept.ID, started.ID}
+			slices.Sort(want)
+			if ids, err := db.CopyingShares(); err != nil || !slices.Equal(ids, want) {
+				t.Fatalf("CopyingShares after the previous release = %v, %v, want %v", ids, err, want)
+			}
+			var verdict string
+			if err := db.r.QueryRow(`PRAGMA integrity_check`).Scan(&verdict); err != nil || verdict != "ok" {
+				t.Fatalf("integrity_check after the previous release = %q, %v", verdict, err)
+			}
+		})
 	}
 }
