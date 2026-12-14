@@ -77,17 +77,25 @@ func (db *DB) IdentityOf(username string) (id Identity, err error) {
 	return id, err
 }
 
-// DisplayNames answers the display name of each account names names, as
-// IdentityOf's identity carries it ("" for an account with no identity, and
-// for a name that is no account), keyed by username, in one statement.
+// DisplayNameOf answers the name of the account: its earliest bound
+// identity's display name when that is not empty, else the name an
+// administrator gave it, else "" (also for a name that is no account).
+func (db *DB) DisplayNameOf(username string) (string, error) {
+	names, err := db.DisplayNames([]string{username})
+	return names[username], err
+}
+
+// DisplayNames answers the name of each account of names, as DisplayNameOf
+// does, keyed by username, in one statement; "" for an account with no name
+// and for a name that is no account.
 func (db *DB) DisplayNames(names []string) (out map[string]string, err error) {
 	out = map[string]string{}
 	if len(names) == 0 {
 		return out, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT j.value, coalesce((SELECT i.display_name FROM user_identities i WHERE i.username = j.value
-			ORDER BY i.bound_at, i.provider_id LIMIT 1), '') FROM json_each(?) j`, idSet(names))
+		rows, err := tx.Query(`SELECT j.value, `+nameOfAccount("j.value", "(SELECT x.display_name FROM users x WHERE x.username = j.value)")+
+			` FROM json_each(?) j`, idSet(names))
 		if err != nil {
 			return err
 		}
@@ -116,8 +124,7 @@ func (db *DB) IdentityNames(names []string) (out map[string]string, err error) {
 		return out, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT j.value, coalesce((SELECT i.display_name FROM user_identities i WHERE i.username = j.value
-			ORDER BY i.bound_at, i.provider_id LIMIT 1), '') FROM json_each(?) j
+		rows, err := tx.Query(`SELECT j.value, coalesce(`+identityNameOf("j.value")+`, '') FROM json_each(?) j
 			WHERE EXISTS (SELECT 1 FROM user_identities e WHERE e.username = j.value)`, idSet(names))
 		if err != nil {
 			return err

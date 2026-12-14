@@ -884,3 +884,57 @@ func TestIdentityNamesAnswersOnlyBoundAccounts(t *testing.T) {
 		t.Fatalf("no names: %v, %v", empty, err)
 	}
 }
+
+func TestAPersonsNameIsTheProvidersThenTheAdmins(t *testing.T) {
+	db := openTest(t)
+	p := newProvider(t, db)
+	mustUser(t, db, "anna")
+	mustUser(t, db, "bob")
+	mustUser(t, db, "cyd")
+	typed := "Anna Admin-Typed"
+	if _, err := db.UpdateUser("anna", Settings{DisplayName: &typed}); err != nil {
+		t.Fatal(err)
+	}
+	cyName := "Cy Admin"
+	if _, err := db.UpdateUser("cyd", Settings{DisplayName: &cyName}); err != nil {
+		t.Fatal(err)
+	}
+	want := func(user, name string) {
+		t.Helper()
+		got, err := db.DisplayNameOf(user)
+		if err != nil || got != name {
+			t.Fatalf("DisplayNameOf(%q) = %q, %v; want %q", user, got, err, name)
+		}
+	}
+	want("anna", typed)
+	want("bob", "")
+	want("nobody", "")
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U1", Username: "anna", DisplayName: "Anna Provider"}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	want("anna", "Anna Provider")
+	// An identity with no name does not hide the administrator's.
+	if err := db.BindIdentity(Identity{ProviderID: p.ID, Subject: "U2", Username: "cyd"}, false, nil, loginNow); err != nil {
+		t.Fatal(err)
+	}
+	want("cyd", cyName)
+	got, err := db.DisplayNames([]string{"anna", "bob", "cyd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["anna"] != "Anna Provider" || got["bob"] != "" || got["cyd"] != cyName {
+		t.Fatalf("DisplayNames = %v", got)
+	}
+	// IdentityNames stays identity-only.
+	in, err := db.IdentityNames([]string{"anna", "bob", "cyd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, bound := in["bob"]; bound || in["anna"] != "Anna Provider" || in["cyd"] != "" {
+		t.Fatalf("IdentityNames = %v", in)
+	}
+	if err := db.UnbindIdentity("anna", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want("anna", typed)
+}

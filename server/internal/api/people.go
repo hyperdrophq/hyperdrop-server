@@ -227,17 +227,15 @@ func granterNamed(granter, caller, owner string, seen map[string]bool) bool {
 	return caller == owner || granter == caller || granter == owner || seen[granter]
 }
 
-// displayNameOf is the display name of the account's company login
-// identity, "" when it has none or it cannot be read.
+// displayNameOf is the name of the account: its company login's, else the
+// one an administrator gave it, "" when it has none or it cannot be read.
 func (h *handler) displayNameOf(username string) string {
-	id, err := h.db.IdentityOf(username)
+	name, err := h.db.DisplayNameOf(username)
 	if err != nil {
-		if !errors.Is(err, metadb.ErrNoSuchIdentity) {
-			log.Printf("people: reading %s's display name: %v", username, err)
-		}
+		log.Printf("people: reading %s's display name: %v", username, err)
 		return ""
 	}
-	return id.DisplayName
+	return name
 }
 
 // sharePeople is GET /api/shares/{id}/people (View): the share's owner,

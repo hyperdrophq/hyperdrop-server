@@ -64,9 +64,25 @@ const groupNameable = `(? OR (g.enabled = 1
 // argument is the time now.
 const activeCond = `u.disabled = 0 AND (u.account_expires_at IS NULL OR u.account_expires_at > ?) AND u.sign_in_off_at IS NULL`
 
-// displayNameOf is the display name of the account u, "" for none.
-const displayNameOf = `coalesce((SELECT i.display_name FROM user_identities i WHERE i.username = u.username
-	ORDER BY i.bound_at, i.provider_id LIMIT 1), '')`
+// identityNameOf is the display name of the earliest identity bound to the
+// account whose username is the SQL expression username: NULL for an
+// account with no identity, "" for an identity whose provider gave no name.
+func identityNameOf(username string) string {
+	return `(SELECT i.display_name FROM user_identities i WHERE i.username = ` + username + `
+	ORDER BY i.bound_at, i.provider_id LIMIT 1)`
+}
+
+// nameOfAccount is the name of the account whose username is the SQL
+// expression username: the earliest identity's name when it is not empty,
+// else the name in adminName (an expression for users.display_name of that
+// account), else "".
+func nameOfAccount(username, adminName string) string {
+	return `coalesce(nullif(` + identityNameOf(username) + `, ''), ` + adminName + `, '')`
+}
+
+// displayNameOf is the name of the account u, a row of users, "" for none.
+const displayNameOf = `coalesce(nullif((SELECT i.display_name FROM user_identities i WHERE i.username = u.username
+	ORDER BY i.bound_at, i.provider_id LIMIT 1), ''), u.display_name, '')`
 
 // seenOf is seenCond for the viewer and the column or placeholder other.
 func seenOf(other string) string { return strings.Replace(seenCond, "%s", other, 1) }

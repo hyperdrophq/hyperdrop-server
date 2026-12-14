@@ -1127,3 +1127,54 @@ func TestAddsPastTheHourlyNoticeLimitOweNoNotice(t *testing.T) {
 		t.Fatalf("%d notices owed after an add past the limit, want bob's alone", got)
 	}
 }
+
+// An account an administrator named, with no company login, is named by that
+// name in the people search, a share's people, a group's members, Shared
+// with me and the notice that tells a person who added them.
+func TestEveryListNamesAnAccountByItsAdminSetName(t *testing.T) {
+	p := newPeopleFix(t)
+	for name, display := range map[string]string{"dave": "Dave Stone", "alice": "Alice Lane"} {
+		if _, err := p.f.db.UpdateUser(name, metadb.Settings{DisplayName: &display}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"dave"},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+
+	rec := p.do(t, "GET", "/api/people?q=dav", "alice", "")
+	var found struct {
+		People []struct{ Username, DisplayName string }
+	}
+	unmarshal(t, rec, &found)
+	if len(found.People) != 1 || found.People[0].Username != "dave" || found.People[0].DisplayName != "Dave Stone" {
+		t.Fatalf("people search = %s", rec.Body)
+	}
+	if got := rowOf(t, p.list(t, "alice"), "dave")["displayName"]; got != "Dave Stone" {
+		t.Fatalf("the share's people name dave %v", got)
+	}
+	rec = p.do(t, "GET", "/api/groups/"+p.design.ID, "admin", "")
+	var group struct {
+		Members []struct{ Username, DisplayName string }
+	}
+	unmarshal(t, rec, &group)
+	var seen bool
+	for _, m := range group.Members {
+		if m.Username == "dave" {
+			seen = m.DisplayName == "Dave Stone"
+		}
+	}
+	if !seen {
+		t.Fatalf("group members = %s", rec.Body)
+	}
+	rows := p.swmList(t, "dave", "")["shares"].([]any)
+	if len(rows) == 0 || rows[0].(map[string]any)["ownerName"] != "Alice Lane" {
+		t.Fatalf("shared with dave = %v", rows)
+	}
+	dave, err := p.f.db.User("dave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := noticeActor(p.f.db, dave, metadb.Notice{Kind: metadb.NoticeAdded, Actor: "alice"}, "alice")
+	if err != nil || actor != "Alice Lane" {
+		t.Fatalf("the notice names its actor %q, %v; want Alice Lane", actor, err)
+	}
+}
