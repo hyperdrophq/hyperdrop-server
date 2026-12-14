@@ -110,13 +110,13 @@ type userSettingsReq struct {
 	// on a create it replaces the default groups.
 	Groups *[]string `json:"groups"`
 	// DisplayName is the account's real name, set by an administrator;
-	// absent leaves it, "" clears it. An account a company login names
-	// refuses it (409 display-name-fixed).
+	// absent leaves it, "" clears it. An account a company login supplies a
+	// name for refuses it (409 display-name-fixed).
 	DisplayName *string `json:"displayName"`
 }
 
-// errDisplayNameFixed is the 409 a name sent for an account whose company
-// login supplies its name earns.
+// errDisplayNameFixed is the 409 any displayName (a clear included) earns
+// for an account whose company login supplies a non-empty name.
 var errDisplayNameFixed = refuse(http.StatusConflict, "display-name-fixed", "This account's name comes from its company login.")
 
 // errBadRole is the 400 a role outside the two known ones earns.
@@ -397,7 +397,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			writeRefusal(w, err)
 			return
 		}
-		if _, fixed := bound[name]; fixed {
+		if bound[name] != "" {
 			writeRefusal(w, errDisplayNameFixed)
 			return
 		}

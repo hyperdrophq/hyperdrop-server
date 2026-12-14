@@ -485,14 +485,33 @@ func TestAnAdminNamesAnAccount(t *testing.T) {
 func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
 	s := newSlackFlow(t, false)
 	seedUser(t, s.f.db, "anna")
+	if rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":"Admin Typed"}`); rec.Code != 200 {
+		t.Fatalf("naming before the bind: %d %s", rec.Code, rec.Body)
+	}
 	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U-ANNA", Username: "anna", DisplayName: "Anna P."}, false, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":"Other"}`)
-	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"display-name-fixed"`) {
-		t.Fatalf("PATCH = %d %s, want 409 display-name-fixed", rec.Code, rec.Body)
+	stored := func() string {
+		t.Helper()
+		u, err := s.f.db.User("anna")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.DisplayName
 	}
-	rec = doReq(t, s.f.h, "GET", "/api/users/anna", testToken, "")
+	for _, body := range []string{`{"displayName":"Other"}`, `{"displayName":""}`, `{"displayName":"Other","quotaBytes":2048}`} {
+		rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, body)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"display-name-fixed"`) {
+			t.Fatalf("PATCH %s = %d %s, want 409 display-name-fixed", body, rec.Code, rec.Body)
+		}
+		if got := stored(); got != "Admin Typed" {
+			t.Fatalf("after PATCH %s the stored name is %q, want it unchanged", body, got)
+		}
+		if u, err := s.f.db.User("anna"); err != nil || u.QuotaBytes != 0 {
+			t.Fatalf("after PATCH %s the quota is %d (%v), want it unchanged", body, u.QuotaBytes, err)
+		}
+	}
+	rec := doReq(t, s.f.h, "GET", "/api/users/anna", testToken, "")
 	var got map[string]any
 	unmarshal(t, rec, &got)
 	if got["displayName"] != "Anna P." || got["displayNameFixed"] != true {
@@ -510,13 +529,57 @@ func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
 	}
 }
 
+func TestAnIdentityWithoutANameDoesNotFixTheName(t *testing.T) {
+	s := newSlackFlow(t, false)
+	seedUser(t, s.f.db, "anna")
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: s.id, Subject: "U-ANNA", Username: "anna"}, false, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":"Anna Typed"}`)
+	if rec.Code != 200 {
+		t.Fatalf("naming: %d %s", rec.Code, rec.Body)
+	}
+	var named struct {
+		User map[string]any `json:"user"`
+	}
+	unmarshal(t, rec, &named)
+	if named.User["displayName"] != "Anna Typed" {
+		t.Fatalf("answer = %v, want the admin-set name", named.User)
+	}
+	if _, fixed := named.User["displayNameFixed"]; fixed {
+		t.Fatalf("a login that gives no name fixes the name: %v", named.User)
+	}
+	rec = doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":""}`)
+	if rec.Code != 200 {
+		t.Fatalf("clearing: %d %s", rec.Code, rec.Body)
+	}
+	var cleared struct {
+		User map[string]any `json:"user"`
+	}
+	unmarshal(t, rec, &cleared)
+	if _, has := cleared.User["displayName"]; has {
+		t.Fatalf("a cleared name is still answered: %v", cleared.User)
+	}
+}
+
+func TestATooLongNameCreatesNoAccount(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"anna","quotaBytes":1024,"displayName":"`+strings.Repeat("a", 121)+`"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"bad-display-name"`) {
+		t.Fatalf("create = %d %s, want 400 bad-display-name", rec.Code, rec.Body)
+	}
+	if _, err := db.User("anna"); !errors.Is(err, metadb.ErrUserNotFound) {
+		t.Fatalf("the refused create left an account: %v", err)
+	}
+}
+
 func TestAUserCannotNameThemselves(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
 	anna := seedUser(t, db, "anna")
 	if rec := doReq(t, h, "PATCH", "/api/users/anna", anna, `{"displayName":"Anna"}`); rec.Code != 403 {
 		t.Fatalf("PATCH own account = %d %s, want 403", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/me/password", anna, `{"displayName":"x","currentPassword":"anna-pw","newPassword":"another-pass-1"}`); rec.Code != 400 {
-		t.Fatalf("PATCH /api/me/password with displayName = %d %s, want 400", rec.Code, rec.Body)
+	if rec := doReq(t, h, "PATCH", "/api/me/password", anna, `{"displayName":"x","currentPassword":"anna-pw","password":"another-pass-1"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "displayName") {
+		t.Fatalf("PATCH /api/me/password with displayName = %d %s, want 400 naming displayName", rec.Code, rec.Body)
 	}
 }

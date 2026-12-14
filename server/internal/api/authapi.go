@@ -56,9 +56,9 @@ type userOut struct {
 	// admin account routes fill it.
 	Groups []string `json:"groups,omitempty"`
 	// DisplayName is the account's real name: the company login's when the
-	// account is bound to one that names it, else the one an administrator
+	// account's earliest identity carries one, else the one an administrator
 	// set. DisplayNameFixed says a company login supplies it, so an
-	// administrator cannot change it.
+	// administrator cannot change it; an identity with no name fixes nothing.
 	DisplayName      string `json:"displayName,omitempty"`
 	DisplayNameFixed bool   `json:"displayNameFixed,omitempty"`
 	// SharedWithMe is how many shares others have shared with the account
@@ -115,7 +115,8 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 }
 
 // userOutNamed is toUserOut with the accounts' identity names already read
-// (metadb.IdentityNames): a list reads them once for its whole page.
+// (metadb.IdentityNames): a list reads them once for its whole page. An
+// account's name is fixed when its entry in bound is non-empty.
 func (h *handler) userOutNamed(u metadb.User, bound map[string]string) userOut {
 	// The counters are decoration on an account row: a read that fails
 	// reports zeroes rather than failing the account response.
@@ -130,11 +131,8 @@ func (h *handler) userOutNamed(u metadb.User, bound map[string]string) userOut {
 		SignInOff: u.SignInOffAt != nil, Passwordless: u.SlackOnly(),
 		DisplayName: u.DisplayName,
 	}
-	if name, fixed := bound[u.Username]; fixed {
-		out.DisplayNameFixed = true
-		if name != "" {
-			out.DisplayName = name
-		}
+	if name := bound[u.Username]; name != "" {
+		out.DisplayName, out.DisplayNameFixed = name, true
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}
