@@ -41,6 +41,10 @@ type ServerSettings struct {
 	// SharingPaused reports that an administrator paused sharing with
 	// people (server 1.9); absent means not paused.
 	SharingPaused bool `json:"sharingPaused,omitempty"`
+	// DefaultGroups are the ids of the groups an account an administrator
+	// creates joins besides Everyone; an empty list means none, absent means
+	// the server did not report it.
+	DefaultGroups *[]string `json:"defaultGroups,omitempty"`
 	// AuditLog is whether the audit log records (server 1.9); absent means
 	// off. While it is on, AuditRetentionDays is how long an entry is kept,
 	// AuditEntries and AuditBytes what the log holds, and AuditState is
