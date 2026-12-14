@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 
+	"golang.org/x/text/unicode/norm"
+
 	"hyperdrop/core/compatwindow"
 	"hyperdrop/server/internal/metadb"
 )
@@ -43,8 +45,9 @@ func (h *handler) clientWaits(version string) bool {
 // listUsersPage is GET /api/users with limit, after or q: one page of the
 // accounts by username, the order of the whole list, at most limit of them
 // (metadb.DefaultUsersLimit without one, never more than
-// metadb.MaxUsersLimit). q keeps the accounts whose username, or the name a
-// company login gives them, contains it, ignoring case. The row's company
+// metadb.MaxUsersLimit). q, taken in NFC, keeps the accounts whose username
+// or name (the company login's or the one an administrator set) contains
+// it, ignoring case. The row's company
 // logins, groups, usage and newest app are read for the page's accounts
 // alone →
 // {"users": [...], "nextCursor"?, "total", "summary": {"accounts", "admins", "withoutTwoFactor", "waiting"}}.
@@ -52,7 +55,7 @@ func (h *handler) clientWaits(version string) bool {
 // after that is no cursor, or a q past metadb.UsersQueryMax characters, is
 // 400 invalid.
 func (h *handler) listUsersPage(w http.ResponseWriter, query url.Values) {
-	page, err := h.db.UsersPage(metadb.UsersQuery{Q: query.Get("q"), After: query.Get("after"),
+	page, err := h.db.UsersPage(metadb.UsersQuery{Q: norm.NFC.String(query.Get("q")), After: query.Get("after"),
 		Limit: limitParam(query, metadb.DefaultUsersLimit, metadb.MaxUsersLimit)})
 	if errors.Is(err, metadb.ErrBadRequest) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", "after is not a cursor of this list, or q is over "+

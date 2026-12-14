@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -78,13 +80,14 @@ type groupOut struct {
 }
 
 // searchPeople is GET /api/people?q=: the accounts the caller sees that can
-// sign in, never the caller, whose username or display name starts with q,
-// and the groups they may share with whose name does, ignoring case; at
-// most 50 of each (metadb.People). An empty q answers the first 50 of each;
+// sign in, never the caller, whose username starts with q or whose name has
+// a word that does, and the groups they may share with whose name starts
+// with q, ignoring case, q taken in NFC; at most 50 of each (metadb.People).
+// An empty q answers the first 50 of each;
 // a q past peopleQueryMax characters is 400 invalid →
 // {"people": [{"username", "displayName", "messageable"?}], "groups": [{"id", "name", "memberCount"}]}.
 func (h *handler) searchPeople(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
+	q := norm.NFC.String(r.URL.Query().Get("q"))
 	if utf8.RuneCountInString(q) > peopleQueryMax {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", "a search is at most "+strconv.Itoa(peopleQueryMax)+" characters")
 		return
@@ -145,8 +148,8 @@ type personRow struct {
 // one an owner or a sharer needs to see and take away. The picker differs on
 // purpose and leaves out accounts that cannot sign in, since nothing can be
 // granted to them. A row carries the kind, the username or group id and the
-// display name (the account's company login name, "" for none, or the
-// group's name). For the owner and a person holding Share with others it
+// display name (the account's name: the company login's when it gives one,
+// else the one an administrator set, "" for none; or the group's name). For the owner and a person holding Share with others it
 // also carries the switches, when the grant was added and by whom (the
 // granter named only when they are the caller, the owner or a person the
 // caller sees), canChange (the caller is the owner or added the grant,

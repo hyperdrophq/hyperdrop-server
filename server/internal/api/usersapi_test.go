@@ -499,7 +499,7 @@ func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
 		}
 		return u.DisplayName
 	}
-	for _, body := range []string{`{"displayName":"Other"}`, `{"displayName":""}`, `{"displayName":"Other","quotaBytes":2048}`} {
+	for _, body := range []string{`{"displayName":"Other"}`, `{"displayName":"Other","quotaBytes":2048}`} {
 		rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, body)
 		if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"display-name-fixed"`) {
 			t.Fatalf("PATCH %s = %d %s, want 409 display-name-fixed", body, rec.Code, rec.Body)
@@ -510,6 +510,26 @@ func TestACompanyLoginsNameCannotBeReplaced(t *testing.T) {
 		if u, err := s.f.db.User("anna"); err != nil || u.QuotaBytes != 0 {
 			t.Fatalf("after PATCH %s the quota is %d (%v), want it unchanged", body, u.QuotaBytes, err)
 		}
+	}
+	listed := func(q string) int {
+		t.Helper()
+		var page struct{ Total int }
+		unmarshal(t, doReq(t, s.f.h, "GET", "/api/users?q="+q, testToken, ""), &page)
+		return page.Total
+	}
+	if n := listed("typed"); n != 1 {
+		t.Fatalf("the stored name finds %d accounts, want anna", n)
+	}
+	// The name behind the login's can be cleared: nothing shown changes, and
+	// a search no longer finds the account by it.
+	if rec := doReq(t, s.f.h, "PATCH", "/api/users/anna", testToken, `{"displayName":""}`); rec.Code != 200 {
+		t.Fatalf("clearing the stored name = %d %s", rec.Code, rec.Body)
+	}
+	if got := stored(); got != "" {
+		t.Fatalf("after the clear the stored name is %q", got)
+	}
+	if n := listed("typed"); n != 0 {
+		t.Fatalf("the cleared name still finds %d accounts", n)
 	}
 	rec := doReq(t, s.f.h, "GET", "/api/users/anna", testToken, "")
 	var got map[string]any
@@ -581,5 +601,31 @@ func TestAUserCannotNameThemselves(t *testing.T) {
 	}
 	if rec := doReq(t, h, "PATCH", "/api/me/password", anna, `{"displayName":"x","currentPassword":"anna-pw","password":"another-pass-1"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "displayName") {
 		t.Fatalf("PATCH /api/me/password with displayName = %d %s, want 400 naming displayName", rec.Code, rec.Body)
+	}
+}
+
+// A name sent decomposed (as a Mac file name spells it) is stored composed,
+// on a create and on an edit.
+func TestANameSentDecomposedIsStoredComposed(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","quotaBytes":1024,"displayName":"Rene\u0301e Dupont"}`); rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	stored := func() string {
+		t.Helper()
+		u, err := db.User("carol")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.DisplayName
+	}
+	if got := stored(); got != "Ren\u00e9e Dupont" {
+		t.Fatalf("created with the name %q, want it composed", got)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/users/carol", testToken, `{"displayName":"Zoe\u0308 Dupont"}`); rec.Code != 200 {
+		t.Fatalf("edit: %d %s", rec.Code, rec.Body)
+	}
+	if got := stored(); got != "Zo\u00eb Dupont" {
+		t.Fatalf("edited to the name %q, want it composed", got)
 	}
 }

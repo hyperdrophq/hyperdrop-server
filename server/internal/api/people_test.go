@@ -1224,6 +1224,34 @@ func TestEveryListNamesAnAccountByItsAdminSetName(t *testing.T) {
 	}
 }
 
+// A name is found by a search spelled composed or decomposed: the people
+// search and the administrator's list of accounts.
+func TestAComposedOrDecomposedSearchFindsAName(t *testing.T) {
+	p := newPeopleFix(t)
+	display := "Ren\u00e9e Dupont"
+	if _, err := p.f.db.UpdateUser("dave", metadb.Settings{DisplayName: &display}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"Ren\u00e9e", "Rene\u0301e", "ren\u00e9", "rene\u0301"} {
+		rec := p.do(t, "GET", "/api/people?q="+url.QueryEscape(q), "alice", "")
+		var found struct {
+			People []struct{ Username string }
+		}
+		unmarshal(t, rec, &found)
+		if len(found.People) != 1 || found.People[0].Username != "dave" {
+			t.Errorf("people search for %q = %s", q, rec.Body)
+		}
+		rec = p.do(t, "GET", "/api/users?q="+url.QueryEscape(q), "admin", "")
+		var listed struct {
+			Users []struct{ Username string }
+		}
+		unmarshal(t, rec, &listed)
+		if len(listed.Users) != 1 || listed.Users[0].Username != "dave" {
+			t.Errorf("accounts list for %q = %s", q, rec.Body)
+		}
+	}
+}
+
 // An identity whose provider gave no name does not hide the administrator's:
 // the people search, a share's people and a group's members all name the
 // account by the administrator's name.

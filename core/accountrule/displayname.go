@@ -3,6 +3,7 @@ package accountrule
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"hyperdrop/core/signinannounce"
@@ -15,12 +16,21 @@ const DisplayNameMax = 120
 var ErrDisplayNameTooLong = fmt.Errorf("a name is at most %d characters", DisplayNameMax)
 
 // CleanDisplayName is the account name an administrator typed as it is
-// stored: no control or format character, no line or paragraph separator
-// (signinannounce.Printable) and the surrounding spaces trimmed. Quotation
-// marks are kept as typed, and nothing is cut. An empty name stays empty;
-// one over DisplayNameMax characters after cleaning is ErrDisplayNameTooLong.
+// stored: every white space character (unicode.IsSpace: a tab, a line
+// break, a no-break or typographic space) becomes an ASCII space, then every
+// control or format character and line or paragraph separator left goes
+// (signinannounce.Printable), each run of spaces becomes one and the
+// surrounding spaces are trimmed. Quotation marks are kept as typed, and
+// nothing is cut. An empty name stays empty; one over DisplayNameMax
+// characters after cleaning is ErrDisplayNameTooLong.
 func CleanDisplayName(name string) (string, error) {
-	name = strings.TrimSpace(signinannounce.Printable(name))
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, name)
+	name = strings.Join(strings.Fields(signinannounce.Printable(name)), " ")
 	if utf8.RuneCountInString(name) > DisplayNameMax {
 		return "", ErrDisplayNameTooLong
 	}
