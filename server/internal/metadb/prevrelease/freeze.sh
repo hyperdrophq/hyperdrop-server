@@ -1,28 +1,47 @@
 #!/usr/bin/env bash
-# freeze.sh <commit>: generate this package as the metadb of the server
-# release built from <commit> (the "Release server X.Y.Z" commit).
+# freeze.sh <commit> [olderrelease]: generate a frozen package as the metadb
+# of the server release built from <commit> (the commit that sets that
+# version in server/main.go).
 #
-# Every non-test .go file of server/internal/metadb at <commit> is copied here
-# with its package clause renamed to prevrelease and a generated-code header,
-# and release.go records the commit and the version its server/main.go
-# declares. Only tests import this package, so the linker never ships it; it
-# is what lets a rollback test run the published release's statements against
-# a volume this tree wrote. Every update path restarts the previous binary
-# when the new one does not come healthy, so from the second public release
-# on, a volume each release writes must be one the release before it serves.
+# Every non-test .go file of server/internal/metadb at <commit> is copied
+# into the package with its package clause renamed and a generated-code
+# header, and release.go records the commit and the version its
+# server/main.go declares. Only tests import a frozen package, so the linker
+# never ships it; it is what lets a rollback test run a published release's
+# statements against a volume this tree wrote. Every update path restarts the
+# binary a box ran before when the new one does not come healthy, so a volume
+# each release writes must be one the releases before it serve.
 #
-# The rollback test (server/internal/metadb/rollback_test.go) opens, serves
-# and edits a volume this tree wrote with the frozen package. Re-run this at
-# every server release, on the commit of the release the tree rolls back to.
-# Never edit the output by hand.
+# There are two frozen packages, beside each other:
+#   prevrelease   (this directory, the default) the release before this
+#                 tree's, which a box on the newest release rolls back to.
+#                 Re-run this at every server release, on that release's
+#                 commit.
+#   olderrelease  server 1.8.7, the newest release that knows neither the
+#                 volume record nor the sharing tables: what a box updating
+#                 from before contract 1.10 rolls back to. It moves only when
+#                 no box can still hold such a release.
+#
+# The rollback tests (server/internal/metadb/rollback_test.go) open, serve
+# and edit a volume this tree wrote with each. Never edit the output by hand.
 set -euo pipefail
 
-if [ $# -ne 1 ]; then
-	echo "usage: $0 <commit>" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+	echo "usage: $0 <commit> [olderrelease]" >&2
 	exit 2
 fi
-here="$(cd "$(dirname "$0")" && pwd)"
-top="$(git -C "$here" rev-parse --show-toplevel)"
+pkg="${2:-prevrelease}"
+case "$pkg" in
+prevrelease | olderrelease) ;;
+*)
+	echo "freeze.sh: no frozen package named $pkg" >&2
+	exit 2
+	;;
+esac
+script="$(cd "$(dirname "$0")" && pwd)"
+here="$(dirname "$script")/$pkg"
+mkdir -p "$here"
+top="$(git -C "$script" rev-parse --show-toplevel)"
 commit="$(git -C "$top" rev-parse --verify "$1^{commit}")"
 src=server/internal/metadb
 
@@ -51,16 +70,16 @@ for path in $files; do
 	{
 		printf '%s\n\n' "$header"
 		git -C "$top" show "$commit:$path" |
-			awk '
+			awk -v pkg="$pkg" '
 				/^\/\// { held = held $0 "\n"; next }
 				/^package metadb$/ {
 					if (held !~ /^\/\/ Package metadb /) printf "%s", held
-					held = ""; print "package prevrelease"; next
+					held = ""; print "package " pkg; next
 				}
 				{ printf "%s", held; held = ""; print }
 				END { printf "%s", held }'
 	} >"$here/$name"
-	if ! grep -q '^package prevrelease$' "$here/$name"; then
+	if ! grep -q "^package $pkg\$" "$here/$name"; then
 		echo "freeze.sh: $path has no package metadb clause" >&2
 		exit 1
 	fi
@@ -69,7 +88,7 @@ done
 # SQLite functions are registered process-wide by name, and the rollback
 # test's binary links the live metadb too, which registers the same names
 # at init, so each function this package registers is renamed
-# prevrelease_<name>, in its registration and in every statement and comment
+# <package>_<name>, in its registration and in every statement and comment
 # naming it. Only statements name a function, never a stored schema object,
 # so the volume reads the same; a frozen schema that names one is refused.
 fns="$(sed -n 's/.*sqlite\.MustRegister[A-Za-z]*Function("\([A-Za-z0-9_]*\)".*/\1/p' "$here"/*.go | sort -u)"
@@ -78,9 +97,9 @@ for fn in $fns; do
 		echo "freeze.sh: the frozen schema names the SQL function $fn" >&2
 		exit 1
 	fi
-	mid="s/\([^A-Za-z0-9_]\)$fn\([^A-Za-z0-9_]\)/\1prevrelease_$fn\2/g"
+	mid="s/\([^A-Za-z0-9_]\)$fn\([^A-Za-z0-9_]\)/\1${pkg}_$fn\2/g"
 	for f in "$here"/*.go; do
-		sed -e "$mid" -e "$mid" -e "s/\([^A-Za-z0-9_]\)$fn\$/\1prevrelease_$fn/" "$f" >"$f.tmp"
+		sed -e "$mid" -e "$mid" -e "s/\([^A-Za-z0-9_]\)$fn\$/\1${pkg}_$fn/" "$f" >"$f.tmp"
 		mv "$f.tmp" "$f"
 	done
 	if grep -qE "(^|[^A-Za-z0-9_])$fn([^A-Za-z0-9_]|\$)" "$here"/*.go; then
@@ -89,18 +108,29 @@ for fn in $fns; do
 	fi
 done
 
+case "$pkg" in
+prevrelease)
+	why="// A box on the newest release restarts this one when an update does not
+// come healthy, so a volume this tree writes must stay one it serves.
+// freeze.sh regenerates it from the release's commit at every server
+// release; it is never edited by hand."
+	;;
+olderrelease)
+	why="// It is the newest release that knows neither the volume record nor the
+// sharing tables, which a box updating from before contract 1.10 restarts
+// when the update does not come healthy, so a volume this tree writes must
+// stay one it serves. prevrelease/freeze.sh generates it; it is never edited
+// by hand."
+	;;
+esac
 cat >"$here/release.go" <<GO
 $header
 
-// Package prevrelease is server/internal/metadb as server $version shipped
+// Package $pkg is server/internal/metadb as server $version shipped
 // it, frozen for the rollback tests and imported by tests alone, so no
-// binary carries it. Every update path restarts the previous binary when
-// the new one does not come healthy, so a volume this tree writes must stay
-// one that release serves: the rollback test in server/internal/metadb runs
-// this package's statements against such a volume. freeze.sh regenerates it
-// from the release's commit at every server release; it is never edited by
-// hand.
-package prevrelease
+// binary carries it.
+$why
+package $pkg
 
 // Version is the server release this package's metadb was frozen from, and
 // Commit the commit that release was built from.

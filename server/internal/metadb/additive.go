@@ -21,7 +21,7 @@ import (
 // the previous public release provably ignores (it names its columns in
 // every statement and never names a table or index it did not create), so a
 // rollback to that release still serves the volume: prevrelease/freeze.sh
-// freezes that release's metadb for the test that proves it.
+// freezes its metadb, and server 1.8.7's, for the tests that prove it.
 var additiveColumns = []struct{ table, column, decl string }{
 	{"users", "totp_pending", "TEXT"},
 	{"shares", "password_sealed", "BLOB"},

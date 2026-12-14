@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 )
 
 // teamOf is a volume holding the admin adm and the accounts names, with
@@ -252,7 +252,7 @@ func TestEveryAccountIsInEveryone(t *testing.T) {
 	}
 }
 
-func TestThePreviousReleaseKeepsTheModeAndItsAccountsJoinEveryone(t *testing.T) {
+func TestTheOlderReleaseKeepsTheModeAndItsAccountsJoinEveryone(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -265,14 +265,14 @@ func TestThePreviousReleaseKeepsTheModeAndItsAccountsJoinEveryone(t *testing.T) 
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if v, ok, err := prev.Setting(whoSeesWhomSetting); err != nil || !ok || v != string(WhoEveryone) {
-		t.Fatalf("server %s reads the setting as %q %v %v", prevrelease.Version, v, ok, err)
+		t.Fatalf("server %s reads the setting as %q %v %v", olderrelease.Version, v, ok, err)
 	}
-	if _, err := prev.CreateUser("dan", "pw-dan", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+	if _, err := prev.CreateUser("dan", "pw-dan", olderrelease.RoleUser, olderrelease.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := prev.Close(); err != nil {
@@ -284,7 +284,7 @@ func TestThePreviousReleaseKeepsTheModeAndItsAccountsJoinEveryone(t *testing.T) 
 	}
 	defer db.Close()
 	if got, _ := modeOf(t, db); got != WhoEveryone {
-		t.Fatalf("mode after the previous release served the volume = %q", got)
+		t.Fatalf("mode after the older release served the volume = %q", got)
 	}
 	if got := members(t, db); !got["adm"] || !got["dan"] {
 		t.Fatalf("Everyone holds %v, want adm and dan", got)

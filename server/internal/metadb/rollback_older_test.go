@@ -17,11 +17,11 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/server/internal/auditlog"
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 	"hyperdrop/server/internal/shareid"
 )
 
-// rollbackVolume is what this tree wrote before the previous release opens
+// rollbackVolume is what this tree wrote before the older release opens
 // the volume: the raw credentials and ids the later steps check against.
 type rollbackVolume struct {
 	phone, studio, desktop, desktop2  string // alice's device token ids
@@ -29,7 +29,7 @@ type rollbackVolume struct {
 	webID, approvedWebID              string // alice's web session ids
 	rawWeb                            string
 	rawAgent, agentID                 string // an AI app's connection the phone allowed
-	tablet, rawTabletAgent            string // a device and the AI app's connection it allowed, which the previous release signs out
+	tablet, rawTabletAgent            string // a device and the AI app's connection it allowed, which the older release signs out
 	bobPhone                          string
 	linkID, linkSecret                string // a device link the studio minted
 	shareID, slugA, slugC             string
@@ -37,7 +37,7 @@ type rollbackVolume struct {
 	tokenCount                        int
 	recovery                          []string // the owner's recovery codes
 
-	// The owner's direct links: a share the previous release deletes, and a
+	// The owner's direct links: a share the older release deletes, and a
 	// share whose first file it deletes and whose second it replaces.
 	doomedID, keysID                   string
 	doomedKey, deletedKey, replacedKey string
@@ -67,7 +67,7 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 		}
 	}
 	// The web fetch's record of the server version it last fetched for is
-	// a settings row the previous release never names.
+	// a settings row the older release never names.
 	if err := db.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -212,186 +212,186 @@ func writeReleaseVolume(t *testing.T, dataDir string, now time.Time) rollbackVol
 	return v
 }
 
-// prevToken is alice's token with id in the previous release's reading.
-func prevToken(t *testing.T, u prevrelease.User, id string) prevrelease.Token {
+// olderToken is alice's token with id in the older release's reading.
+func olderToken(t *testing.T, u olderrelease.User, id string) olderrelease.Token {
 	t.Helper()
 	for _, tok := range u.Tokens {
 		if tok.ID == id {
 			return tok
 		}
 	}
-	t.Fatalf("%s holds no token %s in the previous release's reading", u.Username, id)
-	return prevrelease.Token{}
+	t.Fatalf("%s holds no token %s in the older release's reading", u.Username, id)
+	return olderrelease.Token{}
 }
 
 // Every update path restarts the previous binary when the new one does not
-// come healthy, so the previous server release (prevrelease, frozen from its
+// come healthy, so the previous server release (olderrelease, frozen from its
 // commit by freeze.sh) must open, serve and edit a volume this tree wrote,
 // and this tree must read the volume back whole afterwards: the additive
-// columns and the sign_in_events rows kept, every row the previous release
+// columns and the sign_in_events rows kept, every row the older release
 // wrote read as it wrote it.
-func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
-	if prevrelease.Version == "" || prevrelease.Commit == "" {
-		t.Fatal("prevrelease carries no frozen release")
+func TestTheOlderReleaseServesAVolumeThisTreeWrote(t *testing.T) {
+	if olderrelease.Version == "" || olderrelease.Commit == "" {
+		t.Fatal("olderrelease carries no frozen release")
 	}
 	dir := t.TempDir()
 	now := time.Now()
 	v := writeReleaseVolume(t, dir, now)
 
 	// The provisioner's operator subcommands open the volume as it is.
-	asIs, err := prevrelease.OpenAsIs(dir)
+	asIs, err := olderrelease.OpenAsIs(dir)
 	if err != nil {
-		t.Fatalf("server %s OpenAsIs: %v", prevrelease.Version, err)
+		t.Fatalf("server %s OpenAsIs: %v", olderrelease.Version, err)
 	}
 	if admins, err := asIs.AdminNames(); err != nil || !slices.Equal(admins, []string{"owner"}) {
-		t.Fatalf("server %s admins: %v, %v", prevrelease.Version, admins, err)
+		t.Fatalf("server %s admins: %v, %v", olderrelease.Version, admins, err)
 	}
 	if err := asIs.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	client := prevrelease.ClientInfo{Version: prevrelease.Version, Platform: "macos"}
+	client := olderrelease.ClientInfo{Version: olderrelease.Version, Platform: "macos"}
 
 	u, err := prev.User("alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(u.Tokens) != v.tokenCount {
-		t.Fatalf("server %s reads %d tokens of alice, want %d", prevrelease.Version, len(u.Tokens), v.tokenCount)
+		t.Fatalf("server %s reads %d tokens of alice, want %d", olderrelease.Version, len(u.Tokens), v.tokenCount)
 	}
-	if tok := prevToken(t, u, v.desktop); tok.Label != "MacBook" || tok.ViaToken != v.phone || tok.Kind != "" {
-		t.Fatalf("server %s reads the computer the phone signed in as %+v", prevrelease.Version, tok)
+	if tok := olderToken(t, u, v.desktop); tok.Label != "MacBook" || tok.ViaToken != v.phone || tok.Kind != "" {
+		t.Fatalf("server %s reads the computer the phone signed in as %+v", olderrelease.Version, tok)
 	}
-	if tok := prevToken(t, u, v.webID); tok.Kind != prevrelease.TokenKindWeb {
-		t.Fatalf("server %s reads the web session as %+v", prevrelease.Version, tok)
+	if tok := olderToken(t, u, v.webID); tok.Kind != olderrelease.TokenKindWeb {
+		t.Fatalf("server %s reads the web session as %+v", olderrelease.Version, tok)
 	}
-	if tok := prevToken(t, u, v.approvedWebID); tok.Kind != prevrelease.TokenKindWeb || tok.ViaToken != v.phone {
-		t.Fatalf("server %s reads the approved web session as %+v", prevrelease.Version, tok)
+	if tok := olderToken(t, u, v.approvedWebID); tok.Kind != olderrelease.TokenKindWeb || tok.ViaToken != v.phone {
+		t.Fatalf("server %s reads the approved web session as %+v", olderrelease.Version, tok)
 	}
 
-	// An AI app's connection is a row the previous release lists with the
+	// An AI app's connection is a row the older release lists with the
 	// devices and never accepts as a bearer.
-	if tok := prevToken(t, u, v.agentID); tok.Kind != TokenKindAgent || tok.ViaToken != v.phone {
-		t.Fatalf("server %s reads the AI app's connection as %+v", prevrelease.Version, tok)
+	if tok := olderToken(t, u, v.agentID); tok.Kind != TokenKindAgent || tok.ViaToken != v.phone {
+		t.Fatalf("server %s reads the AI app's connection as %+v", olderrelease.Version, tok)
 	}
-	if _, err := prev.UserByToken(v.rawAgent, client); !errors.Is(err, prevrelease.ErrBadCredentials) {
-		t.Fatalf("server %s accepts an AI app's connection as a token: %v", prevrelease.Version, err)
+	if _, err := prev.UserByToken(v.rawAgent, client); !errors.Is(err, olderrelease.ErrBadCredentials) {
+		t.Fatalf("server %s accepts an AI app's connection as a token: %v", olderrelease.Version, err)
 	}
 	for _, raw := range []string{v.rawDesktop, v.rawPhone} {
 		if got, err := prev.UserByToken(raw, client); err != nil || got.Username != "alice" {
-			t.Fatalf("server %s authenticates a token as %q: %v", prevrelease.Version, got.Username, err)
+			t.Fatalf("server %s authenticates a token as %q: %v", olderrelease.Version, got.Username, err)
 		}
 	}
 	if got, _, err := prev.UserByWebSession(v.rawWeb, client, time.Now(), true); err != nil || got.Username != "alice" {
-		t.Fatalf("server %s authenticates the web session as %q: %v", prevrelease.Version, got.Username, err)
+		t.Fatalf("server %s authenticates the web session as %q: %v", olderrelease.Version, got.Username, err)
 	}
 
 	if err := prev.RevokeToken("alice", v.desktop2); err != nil {
-		t.Fatalf("server %s signs out a computer the phone signed in: %v", prevrelease.Version, err)
+		t.Fatalf("server %s signs out a computer the phone signed in: %v", olderrelease.Version, err)
 	}
 	if err := prev.RevokeToken("alice", v.tablet); err != nil {
-		t.Fatalf("server %s signs out the device that allowed an AI app: %v", prevrelease.Version, err)
+		t.Fatalf("server %s signs out the device that allowed an AI app: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.UserByToken(v.rawDesktop2, client); !errors.Is(err, prevrelease.ErrBadCredentials) {
-		t.Fatalf("server %s still accepts the signed-out computer: %v", prevrelease.Version, err)
+	if _, err := prev.UserByToken(v.rawDesktop2, client); !errors.Is(err, olderrelease.ErrBadCredentials) {
+		t.Fatalf("server %s still accepts the signed-out computer: %v", olderrelease.Version, err)
 	}
 	rawLaptop, err := prev.MintToken("alice", "Linux laptop")
 	if err != nil {
-		t.Fatalf("server %s mints a token: %v", prevrelease.Version, err)
+		t.Fatalf("server %s mints a token: %v", olderrelease.Version, err)
 	}
 	if got, err := prev.UserByToken(rawLaptop, client); err != nil || got.Username != "alice" {
-		t.Fatalf("server %s authenticates the token it minted as %q: %v", prevrelease.Version, got.Username, err)
+		t.Fatalf("server %s authenticates the token it minted as %q: %v", olderrelease.Version, got.Username, err)
 	}
 
 	claim, err := prev.ClaimDeviceLink(v.linkSecret, "Pixel 9", "android", "198.51.100.2", now.Add(time.Second))
 	if err != nil {
-		t.Fatalf("server %s claims the device link: %v", prevrelease.Version, err)
+		t.Fatalf("server %s claims the device link: %v", olderrelease.Version, err)
 	}
 	if err := prev.ApproveDeviceLink("alice", v.studio, v.linkID, claim.Number, now.Add(2*time.Second)); err != nil {
-		t.Fatalf("server %s approves the device link: %v", prevrelease.Version, err)
+		t.Fatalf("server %s approves the device link: %v", olderrelease.Version, err)
 	}
 	_, rawPixel, pending, err := prev.SpendDeviceLink(claim.ClaimID, claim.PollSecret, now.Add(3*time.Second))
 	if err != nil || pending || rawPixel == "" {
-		t.Fatalf("server %s spends the device link: pending %v, %v", prevrelease.Version, pending, err)
+		t.Fatalf("server %s spends the device link: pending %v, %v", olderrelease.Version, pending, err)
 	}
 
-	page, err := prev.List(prevrelease.ListQuery{Owner: "alice"})
+	page, err := prev.List(olderrelease.ListQuery{Owner: "alice"})
 	if err != nil {
-		t.Fatalf("server %s lists shares: %v", prevrelease.Version, err)
+		t.Fatalf("server %s lists shares: %v", olderrelease.Version, err)
 	}
 	if len(page.Shares) != 1 || page.Shares[0].ID != v.shareID || len(page.Shares[0].Files) != 2 || page.TotalBytes != 8 {
-		t.Fatalf("server %s lists %+v", prevrelease.Version, page)
+		t.Fatalf("server %s lists %+v", olderrelease.Version, page)
 	}
 	if f, err := prev.ResolveSlug(v.shareID, v.slugC); err != nil || f.Path != "b/c.txt" {
-		t.Fatalf("server %s resolves a slug to %+v: %v", prevrelease.Version, f, err)
+		t.Fatalf("server %s resolves a slug to %+v: %v", olderrelease.Version, f, err)
 	}
-	sites, err := prev.List(prevrelease.ListQuery{Owner: "owner"})
+	sites, err := prev.List(olderrelease.ListQuery{Owner: "owner"})
 	if err != nil {
-		t.Fatalf("server %s lists the administrator's shares: %v", prevrelease.Version, err)
+		t.Fatalf("server %s lists the administrator's shares: %v", olderrelease.Version, err)
 	}
 	// The volume holds other shares of this owner; the published site is
 	// found by its id.
-	var published *prevrelease.Share
+	var published *olderrelease.Share
 	for i := range sites.Shares {
 		if sites.Shares[i].ID == v.siteID {
 			published = &sites.Shares[i]
 		}
 	}
 	if published == nil || len(published.Files) != 2 || published.Bytes != 14 {
-		t.Fatalf("server %s lists the published site as %+v", prevrelease.Version, sites)
+		t.Fatalf("server %s lists the published site as %+v", olderrelease.Version, sites)
 	}
 	if f, err := prev.ResolveSlug(v.siteID, v.slugIndex); err != nil || f.Path != "index.html" || f.Size != 9 || f.SHA256 != strings.Repeat("a", 64) {
-		t.Fatalf("server %s resolves the replaced page to %+v: %v", prevrelease.Version, f, err)
+		t.Fatalf("server %s resolves the replaced page to %+v: %v", olderrelease.Version, f, err)
 	}
 	if f, err := prev.ResolveSlug(v.siteID, v.slugPicture); err != nil || f.Path != "img/new.png" || f.Pending {
-		t.Fatalf("server %s resolves the published picture to %+v: %v", prevrelease.Version, f, err)
+		t.Fatalf("server %s resolves the published picture to %+v: %v", olderrelease.Version, f, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: v.siteID, Path: "img/more.png", Size: 3, Mime: "image/png"}); err != nil {
-		t.Fatalf("server %s commits into the published site: %v", prevrelease.Version, err)
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: v.siteID, Path: "img/more.png", Size: 3, Mime: "image/png"}); err != nil {
+		t.Fatalf("server %s commits into the published site: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.UpdateShare(v.shareID, prevrelease.UpdateOptions{SetName: true, Name: "Holiday 2026"}); err != nil {
-		t.Fatalf("server %s renames the share: %v", prevrelease.Version, err)
+	if _, err := prev.UpdateShare(v.shareID, olderrelease.UpdateOptions{SetName: true, Name: "Holiday 2026"}); err != nil {
+		t.Fatalf("server %s renames the share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: v.shareID, Path: "b/d.txt", Size: 4, Mime: "text/plain"}); err != nil {
-		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: v.shareID, Path: "b/d.txt", Size: 4, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", olderrelease.Version, err)
 	}
-	notes, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
+	notes, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
 	if err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
-	// The file keys the previous release never reads: it deletes a share
+	// The file keys the older release never reads: it deletes a share
 	// (the keys cascade), deletes a file (its key stays) and replaces one
 	// (its key follows the donated slug).
 	if err := prev.DeleteShare(v.doomedID); err != nil {
-		t.Fatalf("server %s deletes a share holding file keys: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes a share holding file keys: %v", olderrelease.Version, err)
 	}
 	if _, _, err := prev.RemoveFiles(v.keysID, []string{"k1.txt"}); err != nil {
-		t.Fatalf("server %s deletes a file holding a key: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes a file holding a key: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: v.keysID, Path: "k3.txt", Size: 1, Mime: "text/plain"}); err != nil {
-		t.Fatalf("server %s commits the replacement: %v", prevrelease.Version, err)
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: v.keysID, Path: "k3.txt", Size: 1, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits the replacement: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.ReplaceEntry(v.keysID, "k3.txt", "k2.txt"); err != nil {
-		t.Fatalf("server %s replaces a file holding a key: %v", prevrelease.Version, err)
+		t.Fatalf("server %s replaces a file holding a key: %v", olderrelease.Version, err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
-		t.Fatalf("server %s deletes an account a phone signed a computer in for: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes an account a phone signed a computer in for: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.PruneWebSessions(time.Now()); err != nil {
-		t.Fatalf("server %s prunes web sessions: %v", prevrelease.Version, err)
+		t.Fatalf("server %s prunes web sessions: %v", olderrelease.Version, err)
 	}
-	// The previous release checks a recovery code against the keyed hash and
+	// The older release checks a recovery code against the keyed hash and
 	// spends it.
 	if err := prev.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); err != nil {
-		t.Fatalf("server %s checks a keyed recovery code: %v", prevrelease.Version, err)
+		t.Fatalf("server %s checks a keyed recovery code: %v", olderrelease.Version, err)
 	}
 	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery)-1 {
-		t.Fatalf("server %s reads the owner's codes left as %d: %v", prevrelease.Version, owner.RecoveryCodesLeft, err)
+		t.Fatalf("server %s reads the owner's codes left as %d: %v", olderrelease.Version, owner.RecoveryCodesLeft, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 
 	db, err := Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	err = db.read(func(tx *sql.Tx) error {
@@ -425,10 +425,10 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	}
 
 	if _, _, err := db.ResolveFileKey(v.doomedKey); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("the key of the share server %s deleted resolves: %v", prevrelease.Version, err)
+		t.Fatalf("the key of the share server %s deleted resolves: %v", olderrelease.Version, err)
 	}
 	if _, slug, err := db.ResolveFileKey(v.deletedKey); err != nil || slug != v.deletedSlug {
-		t.Fatalf("the key of the file server %s deleted reads back as %s, %v", prevrelease.Version, slug, err)
+		t.Fatalf("the key of the file server %s deleted reads back as %s, %v", olderrelease.Version, slug, err)
 	}
 	if _, err := db.ResolveSlug(v.keysID, v.deletedSlug); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the deleted file's slug resolves: %v", err)
@@ -448,12 +448,12 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 
 	desktop := tokenOf(t, db, "alice", TokenHash(v.rawDesktop))
 	if desktop.SignInMethod != SignInMethodPhone || desktop.ApprovedByLabel != "iPhone" || desktop.ViaToken != v.phone ||
-		desktop.ClientVersion != prevrelease.Version {
+		desktop.ClientVersion != olderrelease.Version {
 		t.Fatalf("the computer the phone signed in reads back as %+v", desktop)
 	}
 	laptop := tokenOf(t, db, "alice", TokenHash(rawLaptop))
 	if laptop.SignInMethod != "" || laptop.ApprovedByLabel != "" || laptop.ViaToken != "" {
-		t.Fatalf("the token server %s minted reads back as %+v", prevrelease.Version, laptop)
+		t.Fatalf("the token server %s minted reads back as %+v", olderrelease.Version, laptop)
 	}
 	if pixel := tokenOf(t, db, "alice", TokenHash(rawPixel)); pixel.ViaToken != v.studio || pixel.SignInMethod != SignInMethodApproved {
 		t.Fatalf("the phone the device link signed in reads back as %+v", pixel)
@@ -463,7 +463,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("alice's tokens read back as %v (%d before, two revoked, two minted)", ids, v.tokenCount)
 	}
 	// The AI app the phone allowed still calls; the one the tablet allowed,
-	// whose device the previous release signed out alone, is ended and
+	// whose device the older release signed out alone, is ended and
 	// pruned.
 	if u, _, err := db.UserByAgentToken(v.rawAgent, time.Now()); err != nil || u.Username != "alice" {
 		t.Fatalf("this tree authenticates the AI app's connection as %q: %v", u.Username, err)
@@ -506,7 +506,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("the phone's fourth sign-in of the day: %v, want ErrSignInLimit", err)
 	}
 	if _, err := db.User("bob"); !errors.Is(err, ErrUserNotFound) {
-		t.Fatalf("bob after server %s deleted him: %v", prevrelease.Version, err)
+		t.Fatalf("bob after server %s deleted him: %v", olderrelease.Version, err)
 	}
 	if events := signInEvents(t, db, "bob"); len(events) != 0 {
 		t.Fatalf("bob's sign-in events outlive his account: %+v", events)
@@ -528,7 +528,7 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("the share reads back as %+v", d)
 	}
 	if !d.LinksOff() {
-		t.Fatalf("the share whose links were off reads back with them on after server %s edited it", prevrelease.Version)
+		t.Fatalf("the share whose links were off reads back with them on after server %s edited it", olderrelease.Version)
 	}
 	site, err := db.Share(v.siteID)
 	if err != nil {
@@ -538,20 +538,20 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 		t.Fatalf("the published site reads back as %+v", site)
 	}
 	if f, err := db.File(notes.ID, "notes.txt"); err != nil || !f.Pending {
-		t.Fatalf("the pending file server %s declared reads back as %+v: %v", prevrelease.Version, f, err)
+		t.Fatalf("the pending file server %s declared reads back as %+v: %v", olderrelease.Version, f, err)
 	}
 	if err := db.VerifySecondFactor("owner", v.recovery[0], now.Add(time.Minute)); !errors.Is(err, ErrTOTPInvalid) {
-		t.Fatalf("the recovery code server %s spent is accepted again on this tree: %v", prevrelease.Version, err)
+		t.Fatalf("the recovery code server %s spent is accepted again on this tree: %v", olderrelease.Version, err)
 	}
 	if err := db.VerifySecondFactor("owner", v.recovery[1], now.Add(time.Minute)); err != nil {
-		t.Fatalf("the recovery code server %s left unspent is refused, back on this tree: %v", prevrelease.Version, err)
+		t.Fatalf("the recovery code server %s left unspent is refused, back on this tree: %v", olderrelease.Version, err)
 	}
 }
 
-// A copy this tree's backup wrote is one the previous release restores: its
+// A copy this tree's backup wrote is one the older release restores: its
 // boot check fails on the damaged live file, it picks the copy, and the
 // share the copy holds serves.
-func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
+func TestTheOlderReleaseRestoresACopyThisTreeWrote(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -573,17 +573,17 @@ func TestThePreviousReleaseRestoresACopyThisTreeWrote(t *testing.T) {
 	}
 	corrupt(t, filepath.Join(dir, FileName))
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open over a damaged file: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open over a damaged file: %v", olderrelease.Version, err)
 	}
 	defer prev.Close()
-	if rec, ok := prevrelease.ReadRecovered(dir); !ok || rec.Backup != copyPath {
-		t.Fatalf("server %s restored %+v (%v), want %s", prevrelease.Version, rec, ok, copyPath)
+	if rec, ok := olderrelease.ReadRecovered(dir); !ok || rec.Backup != copyPath {
+		t.Fatalf("server %s restored %+v (%v), want %s", olderrelease.Version, rec, ok, copyPath)
 	}
 	got, err := prev.Share(share.ID)
 	if err != nil || got.Name != "kept" {
-		t.Fatalf("server %s reads the restored share as %q: %v", prevrelease.Version, got.Name, err)
+		t.Fatalf("server %s reads the restored share as %q: %v", olderrelease.Version, got.Name, err)
 	}
 }
 
@@ -608,12 +608,12 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
-		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+		t.Fatalf("server %s edits a setting: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -630,7 +630,7 @@ func TestTheSettingRollsBackUnread(t *testing.T) {
 	}
 }
 
-// The last integrity scan is one meta row the previous release never
+// The last integrity scan is one meta row the older release never
 // names. It opens, serves and edits a setting of a volume holding it, and
 // this tree reads the record back unchanged.
 func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
@@ -650,15 +650,15 @@ func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.User("owner"); err != nil {
-		t.Fatalf("server %s reads the account: %v", prevrelease.Version, err)
+		t.Fatalf("server %s reads the account: %v", olderrelease.Version, err)
 	}
 	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
-		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+		t.Fatalf("server %s edits a setting: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -674,11 +674,11 @@ func TestTheRollbackReleaseIgnoresTheIntegrityRecord(t *testing.T) {
 		t.Fatalf("the record reads back as %+v, %v, %v; want %+v", got, ok, err, scan)
 	}
 	if v, ok, err := db.Setting("webapp.fetchedFor"); err != nil || !ok || v != "1.4.0" {
-		t.Fatalf("the previous release's setting reads back as %q, %v, %v", v, ok, err)
+		t.Fatalf("the older release's setting reads back as %q, %v, %v", v, ok, err)
 	}
 }
 
-// A clean close's record never outlives a write by the previous release: a
+// A clean close's record never outlives a write by the older release: a
 // rollback to it serves the volume, and either its open takes the record
 // away or the rename it makes moves the file's size or modification time
 // under a record it ignores. The next open of this tree then checks the file
@@ -699,12 +699,12 @@ func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.MoveEntries(sh.ID, "Plans", "Pläne"); err != nil {
-		t.Fatalf("server %s renames a folder: %v", prevrelease.Version, err)
+		t.Fatalf("server %s renames a folder: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -727,7 +727,7 @@ func TestARollbackWriteDefeatsTheRecord(t *testing.T) {
 }
 
 // The share store's part of this tree's clean-close record never outlives
-// a run of the previous release: its serving open takes the record, its
+// a run of the older release: its serving open takes the record, its
 // reader ignores the field, and the record it writes at its own clean close
 // holds none, so this tree's next open hands no volume on.
 func TestTheRollbackReleaseDropsTheVolumeRecord(t *testing.T) {
@@ -740,15 +740,15 @@ func TestTheRollbackReleaseDropsTheVolumeRecord(t *testing.T) {
 	if recorded, err := db.CloseClean(json.RawMessage(`{"v":1,"stageShares":["abcdefghjk"]}`)); err != nil || !recorded {
 		t.Fatalf("CloseClean = %v, %v, want a record", recorded, err)
 	}
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open of a record holding a volume: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open of a record holding a volume: %v", olderrelease.Version, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("server %s left the record in place while serving: %v", prevrelease.Version, err)
+		t.Fatalf("server %s left the record in place while serving: %v", olderrelease.Version, err)
 	}
 	if recorded, err := prev.CloseClean(); err != nil || !recorded {
-		t.Fatalf("server %s CloseClean = %v, %v, want a record", prevrelease.Version, recorded, err)
+		t.Fatalf("server %s CloseClean = %v, %v, want a record", olderrelease.Version, recorded, err)
 	}
 	db, err = Open(dir)
 	if err != nil {
@@ -756,11 +756,11 @@ func TestTheRollbackReleaseDropsTheVolumeRecord(t *testing.T) {
 	}
 	defer db.Close()
 	if st := db.OpenStats(); st.Volume != nil {
-		t.Fatalf("OpenStats = %+v, want no volume after the previous release served", st)
+		t.Fatalf("OpenStats = %+v, want no volume after the older release served", st)
 	}
 }
 
-// The activity spans are a table the previous release never names. It
+// The activity spans are a table the older release never names. It
 // opens, serves and edits a volume holding them, signing out a computer
 // that has spans and deleting an account whose computer has some, and this
 // tree reads back the spans of the computers still signed in, with the
@@ -804,35 +804,35 @@ func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	asIs, err := prevrelease.OpenAsIs(dir)
+	asIs, err := olderrelease.OpenAsIs(dir)
 	if err != nil {
-		t.Fatalf("server %s OpenAsIs: %v", prevrelease.Version, err)
+		t.Fatalf("server %s OpenAsIs: %v", olderrelease.Version, err)
 	}
 	if admins, err := asIs.AdminNames(); err != nil || !slices.Equal(admins, []string{"owner"}) {
-		t.Fatalf("server %s admins: %v, %v", prevrelease.Version, admins, err)
+		t.Fatalf("server %s admins: %v, %v", olderrelease.Version, admins, err)
 	}
 	if err := asIs.Close(); err != nil {
 		t.Fatal(err)
 	}
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	client := prevrelease.ClientInfo{Version: prevrelease.Version, Platform: "macos"}
+	client := olderrelease.ClientInfo{Version: olderrelease.Version, Platform: "macos"}
 	if got, err := prev.UserByToken(rawMac, client); err != nil || got.Username != "alice" {
-		t.Fatalf("server %s authenticates the Mac as %q: %v", prevrelease.Version, got.Username, err)
+		t.Fatalf("server %s authenticates the Mac as %q: %v", olderrelease.Version, got.Username, err)
 	}
 	if err := prev.SetConsoleActivity(TokenHash(rawMac), &now); err != nil {
-		t.Fatalf("server %s records the Mac's console activity: %v", prevrelease.Version, err)
+		t.Fatalf("server %s records the Mac's console activity: %v", olderrelease.Version, err)
 	}
 	if err := prev.RevokeToken("alice", pc); err != nil {
-		t.Fatalf("server %s signs out a computer holding spans: %v", prevrelease.Version, err)
+		t.Fatalf("server %s signs out a computer holding spans: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.MintToken("alice", "Linux laptop"); err != nil {
-		t.Fatalf("server %s mints a token: %v", prevrelease.Version, err)
+		t.Fatalf("server %s mints a token: %v", olderrelease.Version, err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
-		t.Fatalf("server %s deletes an account whose computer holds spans: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes an account whose computer holds spans: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -840,7 +840,7 @@ func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	var dangling int
@@ -862,7 +862,7 @@ func TestTheRollbackReleaseServesAVolumeWithSpans(t *testing.T) {
 }
 
 // A replace started before a rollback is bound to the secret it replaces:
-// the previous release turning the factor off and enrolling a new one
+// the older release turning the factor off and enrolling a new one
 // leaves the pending value in a column it never names, and this tree's
 // confirm then refuses it, so a stale pending secret never becomes the
 // account's factor.
@@ -885,19 +885,19 @@ func TestAStalePendingReplaceCannotConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if err := prev.DisableTOTP("alice"); err != nil {
-		t.Fatalf("server %s turns the factor off: %v", prevrelease.Version, err)
+		t.Fatalf("server %s turns the factor off: %v", olderrelease.Version, err)
 	}
 	enrolled, err := prev.StartTOTP("alice")
 	if err != nil {
-		t.Fatalf("server %s starts an enrolment: %v", prevrelease.Version, err)
+		t.Fatalf("server %s starts an enrolment: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.ConfirmTOTP("alice", codeAt(t, enrolled, now), now); err != nil {
-		t.Fatalf("server %s confirms it: %v", prevrelease.Version, err)
+		t.Fatalf("server %s confirms it: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -913,11 +913,11 @@ func TestAStalePendingReplaceCannotConfirm(t *testing.T) {
 		t.Fatalf("confirming the stale pending secret: %v, want ErrTOTPNotPending", err)
 	}
 	if err := db.VerifySecondFactor("alice", codeAt(t, enrolled, later), later); err != nil {
-		t.Fatalf("the factor the previous release enrolled: %v", err)
+		t.Fatalf("the factor the older release enrolled: %v", err)
 	}
 }
 
-// The previous release signs in, and checks a step-up, on a row holding a
+// The older release signs in, and checks a step-up, on a row holding a
 // pending replace, by the factor the account has; and a replace it only
 // signed in across still confirms here.
 func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
@@ -943,22 +943,22 @@ func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	u, err := prev.User("alice")
 	if err != nil || !u.TwoFactorEnabled() {
-		t.Fatalf("server %s reads alice: enabled=%v, %v", prevrelease.Version, u.TwoFactorEnabled(), err)
+		t.Fatalf("server %s reads alice: enabled=%v, %v", olderrelease.Version, u.TwoFactorEnabled(), err)
 	}
-	if _, err := prev.MintTokenIfPasswordIs("alice", "Mac", u.PasswordHash, codeAt(t, pending, now), now); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
-		t.Fatalf("server %s signs in with the pending secret's code: %v, want ErrTOTPInvalid", prevrelease.Version, err)
+	if _, err := prev.MintTokenIfPasswordIs("alice", "Mac", u.PasswordHash, codeAt(t, pending, now), now); !errors.Is(err, olderrelease.ErrTOTPInvalid) {
+		t.Fatalf("server %s signs in with the pending secret's code: %v, want ErrTOTPInvalid", olderrelease.Version, err)
 	}
 	if _, err := prev.MintTokenIfPasswordIs("alice", "Mac", u.PasswordHash, codeAt(t, old, now), now); err != nil {
-		t.Fatalf("server %s signs in with the account's factor: %v", prevrelease.Version, err)
+		t.Fatalf("server %s signs in with the account's factor: %v", olderrelease.Version, err)
 	}
 	if err := prev.VerifySecondFactor("alice", codes[0], now); err != nil {
-		t.Fatalf("server %s takes a recovery code: %v", prevrelease.Version, err)
+		t.Fatalf("server %s takes a recovery code: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -975,10 +975,10 @@ func TestTheRollbackReleaseSignsInWithAPendingRowPresent(t *testing.T) {
 	}
 }
 
-// The search index is current when the previous release creates, renames and
+// The search index is current when the older release creates, renames and
 // fills a share on a volume holding it: it does not name the index, SQLite
 // maintains it, and this tree's search reads the new name and bytes from it.
-func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
+func TestTheOlderReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -992,20 +992,20 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 		t.Fatal("the volume lacks the search index")
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	made, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "a.txt", Size: 5}}})
 	if err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.UpdateShare(made.ID, prevrelease.UpdateOptions{SetName: true, Name: "Sunset Harbor"}); err != nil {
-		t.Fatalf("server %s renames the share: %v", prevrelease.Version, err)
+	if _, err := prev.UpdateShare(made.ID, olderrelease.UpdateOptions{SetName: true, Name: "Sunset Harbor"}); err != nil {
+		t.Fatalf("server %s renames the share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5, Mime: "text/plain"}); err != nil {
-		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5, Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a file: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1013,7 +1013,7 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	page, err := db.List(ListQuery{Owner: "alice", Name: "sunset"})
@@ -1021,7 +1021,7 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if page.Total != 1 || page.TotalBytes != 5 || len(page.Shares) != 1 || page.Shares[0].ID != made.ID {
-		t.Fatalf("search after server %s wrote: %+v", prevrelease.Version, page)
+		t.Fatalf("search after server %s wrote: %+v", olderrelease.Version, page)
 	}
 	if page, _ := db.List(ListQuery{Owner: "alice", Name: "harbor"}); page.Total != 1 {
 		t.Fatalf("the old name still matches or the new one is lost: %+v", page)
@@ -1039,9 +1039,9 @@ func TestThePreviousReleaseKeepsTheSearchIndexCurrent(t *testing.T) {
 // hash, and the volume checks clean.
 func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1077,29 +1077,29 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err = prevrelease.Open(dir)
+	prev, err = olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open after the drop: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open after the drop: %v", olderrelease.Version, err)
 	}
-	made, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Harbor", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "a.txt", Size: 5}}})
+	made, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Harbor", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "a.txt", Size: 5}}})
 	if err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5,
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: made.ID, Path: "a.txt", Size: 5,
 		SHA256: strings.Repeat("ab", 32), Mime: "text/plain"}); err != nil {
-		t.Fatalf("server %s commits a file: %v", prevrelease.Version, err)
+		t.Fatalf("server %s commits a file: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if hasObject(t, dir, "index", "files_sha") {
-		t.Fatalf("server %s re-created files_sha", prevrelease.Version)
+		t.Fatalf("server %s re-created files_sha", olderrelease.Version)
 	}
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	var integrity string
@@ -1108,14 +1108,14 @@ func TestDropRetiredDropsTheUnreadHashIndex(t *testing.T) {
 	}
 }
 
-// A volume holding company-login rows is served by the previous release: it
+// A volume holding company-login rows is served by the older release: it
 // lists the accounts, refuses a password against a provider-only account's
 // hash, serves a kept web session an active directory took the limits off,
 // creates a share, and this tree reads every row back unchanged, the login's
 // SCIM token, its userName match and its pushed users and group included,
 // and reads the saml login with its metadata, its SCIM match and the details
 // waiting in its pending slot.
-func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
+func TestTheOlderReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1254,23 +1254,23 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	users, err := prev.Users()
 	if err != nil || len(users) != 3 {
-		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
+		t.Fatalf("server %s lists %d accounts: %v", olderrelease.Version, len(users), err)
 	}
-	if _, err := prev.Authenticate("carol", "any password"); !errors.Is(err, prevrelease.ErrBadCredentials) {
-		t.Fatalf("server %s authenticates the provider-only account: %v", prevrelease.Version, err)
+	if _, err := prev.Authenticate("carol", "any password"); !errors.Is(err, olderrelease.ErrBadCredentials) {
+		t.Fatalf("server %s authenticates the provider-only account: %v", olderrelease.Version, err)
 	}
-	if u, _, err := prev.UserByWebSession(session, prevrelease.ClientInfo{}, now, true); err != nil || u.Username != "dora" {
-		t.Fatalf("server %s serves the session the directory unlimited = %q, %v", prevrelease.Version, u.Username, err)
+	if u, _, err := prev.UserByWebSession(session, olderrelease.ClientInfo{}, now, true); err != nil || u.Username != "dora" {
+		t.Fatalf("server %s serves the session the directory unlimited = %q, %v", olderrelease.Version, u.Username, err)
 	}
-	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}}); err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	if _, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "notes.txt", Size: 2}}}); err != nil {
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1278,7 +1278,7 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	if after := rows(db); !slices.Equal(before, after) {
@@ -1303,10 +1303,10 @@ func TestThePreviousReleaseServesAVolumeWithLoginTables(t *testing.T) {
 	}
 }
 
-// A volume holding sharing rows is served by the previous release: it lists
+// A volume holding sharing rows is served by the older release: it lists
 // the owner's share and none for the other account, and deleting an account
 // or a share cascades its grant, membership, notice and event rows.
-func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
+func TestTheOlderReleaseServesAVolumeWithSharingTables(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1349,25 +1349,25 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	if page, err := prev.List(prevrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 0 {
-		t.Fatalf("server %s lists %d shares for the grantee: %v", prevrelease.Version, len(page.Shares), err)
+	if page, err := prev.List(olderrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 0 {
+		t.Fatalf("server %s lists %d shares for the grantee: %v", olderrelease.Version, len(page.Shares), err)
 	}
-	if page, err := prev.List(prevrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 2 {
-		t.Fatalf("server %s lists %d shares for the owner: %v", prevrelease.Version, len(page.Shares), err)
+	if page, err := prev.List(olderrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 2 {
+		t.Fatalf("server %s lists %d shares for the owner: %v", olderrelease.Version, len(page.Shares), err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
-		t.Fatalf("server %s deletes the grantee: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes the grantee: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	// alice's memberships of g1 and of Everyone stay. The journal holds the
 	// grant row and the marker of this open (restartGrantFeed).
@@ -1377,25 +1377,25 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		}
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE actor = 'alice'`); n != 1 {
-		t.Fatalf("the grant row's actor after server %s served the volume: %d rows name alice, want 1", prevrelease.Version, n)
+		t.Fatalf("the grant row's actor after server %s served the volume: %d rows name alice, want 1", olderrelease.Version, n)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	prev, err = prevrelease.Open(dir)
+	prev, err = olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := prev.DeleteShare(share.ID); err != nil {
-		t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes the share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.UpdateShare(kept.ID, prevrelease.UpdateOptions{SetName: true, Name: "Kept, renamed"}); err != nil {
-		t.Fatalf("server %s edits a share: %v", prevrelease.Version, err)
+	if _, err := prev.UpdateShare(kept.ID, olderrelease.UpdateOptions{SetName: true, Name: "Kept, renamed"}); err != nil {
+		t.Fatalf("server %s edits a share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Written", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "w.txt", Size: 2}}}); err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	if _, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Written", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "w.txt", Size: 2}}}); err != nil {
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1417,10 +1417,10 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 		t.Fatalf("the group is gone")
 	}
 	if n := countRows(t, db, `SELECT grant_gen FROM shares WHERE id = ?`, kept.ID); n != 5 {
-		t.Fatalf("grant_gen of a share server %s kept = %d, want 5", prevrelease.Version, n)
+		t.Fatalf("grant_gen of a share server %s kept = %d, want 5", olderrelease.Version, n)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM shares WHERE name = 'Written' AND COALESCE(grant_gen, 0) = 0`); n != 1 {
-		t.Fatalf("a share server %s wrote does not read grant_gen 0", prevrelease.Version)
+		t.Fatalf("a share server %s wrote does not read grant_gen 0", olderrelease.Version)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
 		t.Fatalf("foreign_key_check: %d dangling", n)
@@ -1428,10 +1428,10 @@ func TestThePreviousReleaseServesAVolumeWithSharingTables(t *testing.T) {
 }
 
 // A device token a company login signed in, and a device start parked with
-// the app's request, are served by the previous release: it authenticates
+// the app's request, are served by the older release: it authenticates
 // the token as a device token, lists it among the account's devices and
 // revokes another of them, and this tree reads both rows back unchanged.
-func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
+func TestTheOlderReleaseServesProviderSignIns(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1518,24 +1518,24 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	got, err := prev.UserByToken(raw, prevrelease.ClientInfo{})
+	got, err := prev.UserByToken(raw, olderrelease.ClientInfo{})
 	if err != nil || got.Username != "anna" {
-		t.Fatalf("server %s authenticates the provider token as %q: %v", prevrelease.Version, got.Username, err)
+		t.Fatalf("server %s authenticates the provider token as %q: %v", olderrelease.Version, got.Username, err)
 	}
-	if tok := prevToken(t, got, providerID); tok.Kind != "" || tok.SignInMethod != "provider" || tok.ClientPlatform != "macos" {
-		t.Fatalf("server %s reads the provider token as %+v", prevrelease.Version, tok)
+	if tok := olderToken(t, got, providerID); tok.Kind != "" || tok.SignInMethod != "provider" || tok.ClientPlatform != "macos" {
+		t.Fatalf("server %s reads the provider token as %+v", olderrelease.Version, tok)
 	}
 	listed, err := prev.User("anna")
 	if err != nil || len(listed.Tokens) != 2 {
-		t.Fatalf("server %s lists %d devices: %v", prevrelease.Version, len(listed.Tokens), err)
+		t.Fatalf("server %s lists %d devices: %v", olderrelease.Version, len(listed.Tokens), err)
 	}
-	prevToken(t, listed, providerID)
+	olderToken(t, listed, providerID)
 	if err := prev.RevokeToken("anna", phoneID); err != nil {
-		t.Fatalf("server %s revokes the other device: %v", prevrelease.Version, err)
+		t.Fatalf("server %s revokes the other device: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1543,7 +1543,7 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	if after := rows(db); !slices.Equal(before, after) {
@@ -1564,7 +1564,7 @@ func TestThePreviousReleaseServesProviderSignIns(t *testing.T) {
 // end, a kept web session marked limited) is served by the previous
 // release: it authenticates and lists both, and this tree reads their ends
 // back unchanged.
-func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
+func TestTheOlderReleaseListsLimitedSignIns(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1623,19 +1623,19 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	if got, err := prev.UserByToken(rawDevice, prevrelease.ClientInfo{}); err != nil || got.Username != "anna" {
-		t.Fatalf("server %s authenticates the limited device token as %q: %v", prevrelease.Version, got.Username, err)
+	if got, err := prev.UserByToken(rawDevice, olderrelease.ClientInfo{}); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s authenticates the limited device token as %q: %v", olderrelease.Version, got.Username, err)
 	}
-	if got, _, err := prev.UserByWebSession(rawWeb, prevrelease.ClientInfo{}, now.Add(time.Minute), false); err != nil || got.Username != "anna" {
-		t.Fatalf("server %s reads the limited session as %q: %v", prevrelease.Version, got.Username, err)
+	if got, _, err := prev.UserByWebSession(rawWeb, olderrelease.ClientInfo{}, now.Add(time.Minute), false); err != nil || got.Username != "anna" {
+		t.Fatalf("server %s reads the limited session as %q: %v", olderrelease.Version, got.Username, err)
 	}
 	listed, err := prev.User("anna")
 	if err != nil || len(listed.Tokens) != 2 {
-		t.Fatalf("server %s lists %d sign-ins: %v", prevrelease.Version, len(listed.Tokens), err)
+		t.Fatalf("server %s lists %d sign-ins: %v", olderrelease.Version, len(listed.Tokens), err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1643,7 +1643,7 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	if after := ends(db); !slices.Equal(before, after) {
@@ -1654,11 +1654,11 @@ func TestThePreviousReleaseListsLimitedSignIns(t *testing.T) {
 // A volume holding the daily sync's state (runs in login_syncs, a pick
 // marked left, a group following a user group with its last sync and error)
 // and a web session the company login signed in (sign_in_method 'provider')
-// is served by the previous release: it lists the accounts, authenticates
+// is served by the older release: it lists the accounts, authenticates
 // and lists that session, creates and renames a share and deletes a member
 // of the following group, and this tree reads every sync row and the
 // session's row back unchanged and syncs the group again.
-func TestThePreviousReleaseServesSyncState(t *testing.T) {
+func TestTheOlderReleaseServesSyncState(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1753,30 +1753,30 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if users, err := prev.Users(); err != nil || len(users) != 3 {
-		t.Fatalf("server %s lists %d accounts: %v", prevrelease.Version, len(users), err)
+		t.Fatalf("server %s lists %d accounts: %v", olderrelease.Version, len(users), err)
 	}
-	got, tok, err := prev.UserByWebSession(rawWeb, prevrelease.ClientInfo{}, signedIn.Add(time.Minute), false)
-	if err != nil || got.Username != "alice" || tok.Kind != prevrelease.TokenKindWeb || tok.SignInMethod != "provider" {
-		t.Fatalf("server %s authenticates the company login's web session as %q, %+v: %v", prevrelease.Version, got.Username, tok, err)
+	got, tok, err := prev.UserByWebSession(rawWeb, olderrelease.ClientInfo{}, signedIn.Add(time.Minute), false)
+	if err != nil || got.Username != "alice" || tok.Kind != olderrelease.TokenKindWeb || tok.SignInMethod != "provider" {
+		t.Fatalf("server %s authenticates the company login's web session as %q, %+v: %v", olderrelease.Version, got.Username, tok, err)
 	}
 	if listed, err := prev.User("alice"); err != nil || len(listed.Tokens) != 1 || listed.Tokens[0].SignInMethod != "provider" {
-		t.Fatalf("server %s lists alice's sessions as %+v: %v", prevrelease.Version, listed.Tokens, err)
+		t.Fatalf("server %s lists alice's sessions as %+v: %v", olderrelease.Version, listed.Tokens, err)
 	}
-	share, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice",
-		Files: []prevrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
+	share, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Notes", Owner: "alice",
+		Files: []olderrelease.PendingFile{{Path: "notes.txt", Size: 2}}})
 	if err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.UpdateShare(share.ID, prevrelease.UpdateOptions{SetName: true, Name: "Notes, renamed"}); err != nil {
-		t.Fatalf("server %s edits a share: %v", prevrelease.Version, err)
+	if _, err := prev.UpdateShare(share.ID, olderrelease.UpdateOptions{SetName: true, Name: "Notes, renamed"}); err != nil {
+		t.Fatalf("server %s edits a share: %v", olderrelease.Version, err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
-		t.Fatalf("server %s deletes a member of the following group: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes a member of the following group: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1784,7 +1784,7 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	defer db.Close()
 	if after := rows(db); !slices.Equal(before, after) {
@@ -1817,12 +1817,12 @@ func TestThePreviousReleaseServesSyncState(t *testing.T) {
 	}
 }
 
-// A pending row's declarer survives the previous release: it declares and
+// A pending row's declarer survives the older release: it declares and
 // commits rows beside one this tree recorded a grantee's declarer on, and
 // afterwards a row it declared names nobody, so a grantee holding Add takes
 // neither it nor the row it committed, while the declarer's own pending row
 // is still theirs to fill.
-func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
+func TestTheOlderReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -1847,15 +1847,15 @@ func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: s.ID, Path: "committed.txt", Size: 1, SHA256: "x", Mime: "text/plain"}); err != nil {
-		t.Fatalf("server %s commits a row this tree declared for a grantee: %v", prevrelease.Version, err)
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: s.ID, Path: "committed.txt", Size: 1, SHA256: "x", Mime: "text/plain"}); err != nil {
+		t.Fatalf("server %s commits a row this tree declared for a grantee: %v", olderrelease.Version, err)
 	}
 	if _, err := prev.DeclareFile(s.ID, "prev.txt", 1); err != nil {
-		t.Fatalf("server %s declares a row: %v", prevrelease.Version, err)
+		t.Fatalf("server %s declares a row: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -1867,15 +1867,15 @@ func TestThePreviousReleaseWritesPendingRowsBesideADeclarer(t *testing.T) {
 	}
 	defer db.Close()
 	if n := countRows(t, db, `SELECT count(*) FROM files WHERE share_id = ? AND path = 'prev.txt' AND pending = 1 AND declared_by IS NULL`, s.ID); n != 1 {
-		t.Fatalf("the row server %s declared names a declarer", prevrelease.Version)
+		t.Fatalf("the row server %s declared names a declarer", olderrelease.Version)
 	}
 	for _, p := range []string{"prev.txt", "committed.txt"} {
 		if _, err := db.DeclareFileAs(s.ID, p, 1, &bob); !errors.Is(err, ErrNotAllowed) {
-			t.Fatalf("bob with Add declaring %s after server %s wrote it: %v, want ErrNotAllowed", p, prevrelease.Version, err)
+			t.Fatalf("bob with Add declaring %s after server %s wrote it: %v, want ErrNotAllowed", p, olderrelease.Version, err)
 		}
 	}
 	if _, _, err := db.CommitUpload(CommitInput{ShareID: s.ID, Path: "bobs.txt", Size: 1, SHA256: "x", Mime: "text/plain", Rights: &bob}); err != nil {
-		t.Fatalf("bob committing his own pending row after server %s served the volume: %v", prevrelease.Version, err)
+		t.Fatalf("bob committing his own pending row after server %s served the volume: %v", olderrelease.Version, err)
 	}
 }
 
@@ -1922,14 +1922,14 @@ func closeFor(t *testing.T, clean bool, closeClean func() (bool, error), closeDB
 	}
 }
 
-// The previous release deletes a share this tree shared: its cascade takes
+// The older release deletes a share this tree shared: its cascade takes
 // the grants and it writes no row to the grantee journal, which it does not
 // know. When this tree serves the volume again, a grantee's cursor from
-// before answers a reset, whether the previous release closed cleanly (its
+// before answers a reset, whether the older release closed cleanly (its
 // record is of an older repair generation) or not, and the walk that
 // follows no longer lists the share, which the count no longer counts. A
 // close and open of this tree alone ends no cursor.
-func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
+func TestAShareTheOlderReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 	for _, clean := range []bool{false, true} {
 		dir, db, share := sharedVolume(t)
 		first := grantSince(t, db, "", "bob")
@@ -1945,12 +1945,12 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 		}
 		closeFor(t, clean, func() (bool, error) { return db.CloseClean(nil) }, db.Close)
 
-		prev, err := prevrelease.Open(dir)
+		prev, err := olderrelease.Open(dir)
 		if err != nil {
-			t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+			t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 		}
 		if err := prev.DeleteShare(share.ID); err != nil {
-			t.Fatalf("server %s deletes the share: %v", prevrelease.Version, err)
+			t.Fatalf("server %s deletes the share: %v", olderrelease.Version, err)
 		}
 		closeFor(t, clean, prev.CloseClean, prev.Close)
 
@@ -1958,8 +1958,8 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("this tree reopens the volume: %v", err)
 		}
-		if st := db.OpenStats(); st.Trusted || (clean && st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", prevrelease.RepairGeneration, RepairGeneration)) {
-			t.Fatalf("clean %v: OpenStats = %+v, want the previous release's close not trusted", clean, st)
+		if st := db.OpenStats(); st.Trusted || (clean && st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", olderrelease.RepairGeneration, RepairGeneration)) {
+			t.Fatalf("clean %v: OpenStats = %+v, want the older release's close not trusted", clean, st)
 		}
 		after := grantSince(t, db, cursor, "bob")
 		if !after.Reset || len(after.Changes) != 0 {
@@ -2002,12 +2002,12 @@ func TestAShareThePreviousReleaseDeletedLeavesItsGranteesFeeds(t *testing.T) {
 	}
 }
 
-// The previous release deletes bob, whose rows in the grantee journal it
+// The older release deletes bob, whose rows in the grantee journal it
 // does not retag, and an account named bob is created again. When this tree
 // serves the volume again the new bob's feed holds none of the first bob's
 // rows, from the first bob's cursor or from the start, and his walk lists
 // nothing.
-func TestAnAccountThePreviousReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T) {
+func TestAnAccountTheOlderReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T) {
 	dir, db, share := sharedVolume(t)
 	cursor := grantSince(t, db, "", "bob").Next
 	// A row after the first bob's cursor: carol's grant, which he made,
@@ -2024,15 +2024,15 @@ func TestAnAccountThePreviousReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T)
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	if err := prev.DeleteUser("bob"); err != nil {
-		t.Fatalf("server %s deletes bob: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes bob: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CreateUser("bob", "another-person", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
-		t.Fatalf("server %s creates bob again: %v", prevrelease.Version, err)
+	if _, err := prev.CreateUser("bob", "another-person", olderrelease.RoleUser, olderrelease.Settings{}); err != nil {
+		t.Fatalf("server %s creates bob again: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -2077,7 +2077,7 @@ func TestAnAccountThePreviousReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T)
 	}
 }
 
-// The record this tree leaves while it serves is, to the previous release,
+// The record this tree leaves while it serves is, to the older release,
 // a clean-close record of a generation that is not its own: a rollback
 // after this tree's process was killed takes it, checks the file and runs
 // its own repairs, serves and edits beside the run token it never reads,
@@ -2105,21 +2105,21 @@ func TestTheRollbackReleaseTakesTheOpenRecord(t *testing.T) {
 		t.Fatalf("record %+v, want this tree's open record", rec)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open over an open record: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open over an open record: %v", olderrelease.Version, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("server %s left the open record in place while serving: %v", prevrelease.Version, err)
+		t.Fatalf("server %s left the open record in place while serving: %v", olderrelease.Version, err)
 	}
 	if st := prev.OpenStats(); st.Trusted || !st.Checked {
-		t.Fatalf("server %s OpenStats = %+v, want the file checked", prevrelease.Version, st)
+		t.Fatalf("server %s OpenStats = %+v, want the file checked", olderrelease.Version, st)
 	}
 	if _, err := prev.MoveEntries(sh.ID, "Plans", "Pläne"); err != nil {
-		t.Fatalf("server %s renames a folder: %v", prevrelease.Version, err)
+		t.Fatalf("server %s renames a folder: %v", olderrelease.Version, err)
 	}
 	if recorded, err := prev.CloseClean(); err != nil || !recorded {
-		t.Fatalf("server %s CloseClean = %v, %v, want a record", prevrelease.Version, recorded, err)
+		t.Fatalf("server %s CloseClean = %v, %v, want a record", olderrelease.Version, recorded, err)
 	}
 
 	db, err = Open(dir)
@@ -2129,8 +2129,8 @@ func TestTheRollbackReleaseTakesTheOpenRecord(t *testing.T) {
 	defer db.Close()
 	st := db.OpenStats()
 	if st.Trusted || st.Checked || st.Skipped != skipCleanClose || st.PriorRun != "" ||
-		st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", prevrelease.RepairGeneration, RepairGeneration) {
-		t.Fatalf("OpenStats = %+v, want the check alone skipped after server %s closed cleanly", st, prevrelease.Version)
+		st.Distrust != fmt.Sprintf("generation %d, this build repairs to %d", olderrelease.RepairGeneration, RepairGeneration) {
+		t.Fatalf("OpenStats = %+v, want the check alone skipped after server %s closed cleanly", st, olderrelease.Version)
 	}
 	var restarts int
 	if err := db.r.QueryRow(`SELECT count(*) FROM grant_changes WHERE grantee = '' AND kind = ?`, grantChangeReset).Scan(&restarts); err != nil {
@@ -2145,7 +2145,7 @@ func TestTheRollbackReleaseTakesTheOpenRecord(t *testing.T) {
 	}
 }
 
-// Once the previous release has served the volume and stopped without a
+// Once the older release has served the volume and stopped without a
 // clean close, nothing of this tree's earlier open record is left to
 // trust: the next open checks the file and runs every repair, which keys
 // a row written without a fold key.
@@ -2161,9 +2161,9 @@ func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
 	raw := rawDB(t, dir)
 	if _, err := raw.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, 'Notes.TXT', 'slug-a', 1, 1, 0)`, sh.ID); err != nil {
@@ -2195,12 +2195,12 @@ func TestAfterTheRollbackReleaseCrashedNothingIsSkipped(t *testing.T) {
 // settings rows (api's auditLogKey, "audit_log", auditRetentionKey,
 // "audit_retention_days", the retention in effect, and
 // auditRetentionPendingKey, "audit_retention_pending", a lowered retention
-// waiting to take effect). The previous release opens, serves and edits a
+// waiting to take effect). The older release opens, serves and edits a
 // volume holding them, reads the switch and the retention in effect back,
 // leaves the pending row as it is, and never touches the file; back on
 // this tree, the log's heartbeat is older than auditlog.HeartbeatStale, so
 // starting it writes the audit-gap from that heartbeat to the start.
-func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
+func TestTheOlderReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
 	dir := t.TempDir()
 	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	db, err := Open(dir)
@@ -2236,39 +2236,39 @@ func TestThePreviousReleaseServesAVolumeWithAnAuditLog(t *testing.T) {
 		t.Fatalf("this tree wrote no %s: %v", auditlog.FileName, err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CreateUser("alice", "pw-alice", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
-		t.Fatalf("server %s creates an account: %v", prevrelease.Version, err)
+	if _, err := prev.CreateUser("alice", "pw-alice", olderrelease.RoleUser, olderrelease.Settings{}); err != nil {
+		t.Fatalf("server %s creates an account: %v", olderrelease.Version, err)
 	}
-	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "Notes", Owner: "alice"}); err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	if _, err := prev.CreateShare(olderrelease.CreateOptions{Name: "Notes", Owner: "alice"}); err != nil {
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
 	if err := prev.SetSetting("webapp.fetchedFor", "1.4.0"); err != nil {
-		t.Fatalf("server %s edits a setting: %v", prevrelease.Version, err)
+		t.Fatalf("server %s edits a setting: %v", olderrelease.Version, err)
 	}
 	if v, ok, err := prev.Setting("audit_log"); err != nil || !ok || v != fmt.Sprint(t0.UnixNano()) {
-		t.Fatalf("server %s reads the switch as %q, %v: %v", prevrelease.Version, v, ok, err)
+		t.Fatalf("server %s reads the switch as %q, %v: %v", olderrelease.Version, v, ok, err)
 	}
 	if v, ok, err := prev.Setting("audit_retention_days"); err != nil || !ok || v != "120" {
-		t.Fatalf("server %s reads the retention as %q, %v: %v", prevrelease.Version, v, ok, err)
+		t.Fatalf("server %s reads the retention as %q, %v: %v", olderrelease.Version, v, ok, err)
 	}
 	if v, ok, err := prev.Setting("audit_retention_pending"); err != nil || !ok || v != pending {
-		t.Fatalf("server %s reads the pending retention as %q, %v: %v", prevrelease.Version, v, ok, err)
+		t.Fatalf("server %s reads the pending retention as %q, %v: %v", olderrelease.Version, v, ok, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(auditPath)
 	if err != nil || !slices.Equal(before, after) {
-		t.Fatalf("server %s changed %s (%d bytes, was %d): %v", prevrelease.Version, auditlog.FileName, len(after), len(before), err)
+		t.Fatalf("server %s changed %s (%d bytes, was %d): %v", olderrelease.Version, auditlog.FileName, len(after), len(before), err)
 	}
 
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("this tree reopens the volume server %s served: %v", prevrelease.Version, err)
+		t.Fatalf("this tree reopens the volume server %s served: %v", olderrelease.Version, err)
 	}
 	v, ok, err := db.Setting("audit_log")
 	pv, pok, perr := db.Setting("audit_retention_pending")
