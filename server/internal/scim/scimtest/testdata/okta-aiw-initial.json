@@ -1,0 +1,42 @@
+{
+  "name": "okta-aiw-initial",
+  "source": "A person assigned and pushed. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Create users\": \"Determine if the user already exists\" (a GET with filter=userName eq, startIndex=1 and count=100; no match is 200 with totalResults 0, or 404) and \"Create the user\" (the sample body, password included: \"Okta sends the password parameter in a create user request, even if password sync isn't enabled\"; 201 with the created user, an empty answer failing the create). externalId is Okta's user id. The username, email and display name are the person's; the name parts are the sample's. The requests Okta sends when the provisioning settings are saved are the scene okta-aiw-settings-save.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "each": "person"
+    },
+    {
+      "method": "POST",
+      "path": "/Users",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "userName": "{{person:each.userName}}",
+        "name": {
+          "givenName": "Test",
+          "familyName": "User"
+        },
+        "emails": [
+          {
+            "primary": true,
+            "value": "{{person:each.email}}",
+            "type": "work"
+          }
+        ],
+        "displayName": "{{person:each.displayName}}",
+        "locale": "en-US",
+        "externalId": "{{person:each.externalId}}",
+        "groups": [],
+        "password": "1mz050nq",
+        "active": true
+      },
+      "want": 201,
+      "capture": "id:each",
+      "each": "person"
+    }
+  ]
+}

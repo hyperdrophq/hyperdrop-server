@@ -1,0 +1,31 @@
+{
+  "name": "entra-disable-tutorial",
+  "source": "A disable as the tutorial's sample shows it (op \"Replace\", active the boolean false). Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Disable User\": the sample request, answered with the user (active false), and \"Validations performed by SCIM Validator\", \"Update Active Attribute to False\" (a PATCH setting active to false, then HTTP 2xx). The user lookup that opens the scene is the matching query the service sends for a user in scope (Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\", initial and incremental cycles, steps 3 to 5: it queries the matching attribute and caches the target id); the scene sends it because it replays on its own and keeps no id from an earlier replay. A cycle that already holds the id sends the later requests alone. Whether a query precedes a disable sent because the user left scope is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "Operations": [
+          {
+            "op": "Replace",
+            "path": "active",
+            "value": false
+          }
+        ],
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}

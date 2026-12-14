@@ -1,0 +1,2 @@
+go test fuzz v1
+string("hdcl1.aHlwZXJkcm9wIGNvbXBhbnkgbG9naW4gdW5sb2NrCnZlcnNpb24gMQpkb21haW4gZGVtby5leGFtcGxlLmNvbQppc3N1ZWQgMjAyNi0xMS0yOAo.ZzHxl-uhw_-y2IyeawrwKn5rPWyAzpq6v9sXAw0itsbwIftTKtH8aqBCsGNCHBz6ha-\nA_UrZXf8kU2zXZ9bGCg")
