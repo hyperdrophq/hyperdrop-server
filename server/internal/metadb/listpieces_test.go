@@ -3,6 +3,7 @@ package metadb
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,5 +162,15 @@ func TestASearchInRangesAnswersTheOnePassSearch(t *testing.T) {
 		if !reflect.DeepEqual(walked, want) {
 			t.Fatalf("%q: the walk in ranges reached %d shares, the one pass %d, or in another order", name, len(walked), len(want))
 		}
+	}
+}
+
+// The boot's read of the duplicates still copying walks the partial index
+// that holds only those, never the shares table.
+func TestCopyingSharesReadsItsPartialIndex(t *testing.T) {
+	db := openTest(t)
+	plan := planOf(t, db, copyingSharesSQL)
+	if !strings.Contains(plan, "shares_copying") {
+		t.Fatalf("the plan does not use shares_copying:\n%s", plan)
 	}
 }

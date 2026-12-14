@@ -222,7 +222,7 @@ func (db *DB) listOnePass(q ListQuery, name string, inbox int, afterCreated int6
 // A name search of a large account is read in ranges of the name, several
 // at once. The search matches a substring anywhere in the name, which no
 // index order answers, so it reads the account's whole range of the search
-// index: split by name into searchRangeCount ranges, pieceReaders of them
+// index: split by name into searchRangeCount ranges, searchReaders of them
 // are read at a time, each on a read connection of its own, so a search
 // whose index pages are not in memory reads the disk several pages at once.
 const (
@@ -230,6 +230,10 @@ const (
 	// and searchSamples how many names the cuts are chosen among.
 	searchRangeCount = 16
 	searchSamples    = 64
+	// searchReaders is how many ranges are read at once: every pooled read
+	// connection, each held for one range, so a short read that arrives
+	// meanwhile waits for one range to end and never for the search.
+	searchReaders = 8
 	// searchWindowMax is the offset plus limit up to which a search is read
 	// in ranges: every range answers its own first offset+limit matches.
 	searchWindowMax = 4000
@@ -313,7 +317,7 @@ type searchAfter struct {
 
 // searchRanges answers a name search's page ids, the creation time of the
 // last, and the totals over every match, reading the ranges splits cut the
-// account's names into pieceReaders at a time. Each range answers its own
+// account's names into searchReaders at a time. Each range answers its own
 // newest q.Offset+q.Limit matches after the cursor, with their bytes, and
 // its count and bytes over every match: from those rows when they are all
 // the range holds (no cursor, and fewer than it was asked for), so a range
@@ -336,7 +340,7 @@ func (db *DB) searchRanges(q ListQuery, name string, splits []string, after sear
 		window = q.Limit
 	}
 	answers := make([]answer, len(splits)+1)
-	err = db.readPieces(len(answers), func(tx *sql.Tx, p int) error {
+	err = db.readPieces(len(answers), searchReaders, func(tx *sql.Tx, p int) error {
 		cond := "inbox = 0 AND owner = ?"
 		args := []any{q.Owner}
 		if p > 0 {
@@ -676,7 +680,7 @@ func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, e
 	bounds := func(p int) (lo, hi int) { return p * pieceRows, min((p+1)*pieceRows, len(ids)) }
 	rows := make([][]*Share, pieces)
 	if maxFiles <= 0 || len(ids)*maxFiles <= pageFiles {
-		err := db.readPieces(pieces, func(tx *sql.Tx, p int) error {
+		err := db.readPieces(pieces, pieceReaders, func(tx *sql.Tx, p int) error {
 			lo, hi := bounds(p)
 			order, err := fetchRows(tx, ids[lo:hi])
 			if err != nil {
@@ -690,7 +694,7 @@ func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, e
 		}
 		return sharesOut(slices.Concat(rows...), maxFiles), nil
 	}
-	err := db.readPieces(pieces, func(tx *sql.Tx, p int) (err error) {
+	err := db.readPieces(pieces, pieceReaders, func(tx *sql.Tx, p int) (err error) {
 		lo, hi := bounds(p)
 		rows[p], err = fetchRows(tx, ids[lo:hi])
 		return err
@@ -701,7 +705,7 @@ func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, e
 	order := slices.Concat(rows...)
 	windows := planWindows(order, maxFiles, pageFiles)
 	pieces = (len(order) + pieceRows - 1) / pieceRows
-	err = db.readPieces(pieces, func(tx *sql.Tx, p int) error {
+	err = db.readPieces(pieces, pieceReaders, func(tx *sql.Tx, p int) error {
 		lo, hi := p*pieceRows, min((p+1)*pieceRows, len(order))
 		return fetchChildren(tx, order[lo:hi], windows[lo:hi], true)
 	})
@@ -712,9 +716,9 @@ func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, e
 }
 
 // readPieces runs fn for each piece 0..pieces-1, each in a read transaction
-// of its own, pieceReaders at a time, and answers the first error; a piece
-// not yet started when one fails is not run.
-func (db *DB) readPieces(pieces int, fn func(tx *sql.Tx, piece int) error) error {
+// of its own, readers at a time, and answers the first error; a piece not
+// yet started when one fails is not run.
+func (db *DB) readPieces(pieces, readers int, fn func(tx *sql.Tx, piece int) error) error {
 	if pieces == 1 {
 		return db.read(func(tx *sql.Tx) error { return fn(tx, 0) })
 	}
@@ -725,7 +729,7 @@ func (db *DB) readPieces(pieces int, fn func(tx *sql.Tx, piece int) error) error
 		mu     sync.Mutex
 		first  error
 	)
-	for range min(pieceReaders, pieces) {
+	for range min(readers, pieces) {
 		wg.Go(func() {
 			for !failed.Load() {
 				p := int(next.Add(1)) - 1
