@@ -119,6 +119,20 @@ html.lbopen,html.lbopen body{overflow:hidden}
 .lb{position:fixed;inset:0;z-index:50;background:#000;color:#fff;
     display:flex;flex-direction:column;transition:background-color .24s ease;
     touch-action:none;overscroll-behavior:contain}
+/* The viewer is pinned inside a box that scrolls sideways under it and shows
+   nothing of its own: half a width of room either way, with a stop at each
+   end and one in the middle. Two fingers on a trackpad scroll it, the script
+   moves the item by as much, and the browser, which alone knows when the
+   fingers lift, carries it to a stop only then. */
+.lb .swipe{position:absolute;inset:0;overflow-x:scroll;overflow-y:hidden;
+           scroll-snap-type:x mandatory;overscroll-behavior:contain;scrollbar-width:none}
+.lb .swipe::-webkit-scrollbar{display:none}
+.lb .way{position:relative;width:200%;height:100%}
+.lb .pin{position:sticky;left:0;width:50%;height:100%;display:flex;flex-direction:column}
+.lb .stop{position:absolute;top:0;left:0;width:50%;height:1px;scroll-snap-align:start}
+.lb .stop.mid{left:25%}
+.lb .stop.next{left:50%}
+.lb .stop.off{display:none}
 /* Veiled is the state at both ends of the flight, when the item is travelling
    between its tile and the screen: no backdrop and no chrome, so what moves is
    the picture and the grid stays where the reader left it. */
@@ -273,6 +287,9 @@ html.lbopen,html.lbopen body{overflow:hidden}
 </div>
 
 <div id="lb" class="lb hide" role="dialog" aria-modal="true" aria-label="Media viewer" tabindex="-1">
+ <div class="swipe" id="lbswipe"><div class="way">
+  <i class="stop" id="lbstopprev"></i><i class="stop mid"></i><i class="stop next" id="lbstopnext"></i>
+ <div class="pin">
   <div class="top" id="lbtop">
     <span class="name" id="lbname"></span>
     <div class="strip" id="lbstrip"><div class="reel" id="lbreel"></div></div>
@@ -294,6 +311,8 @@ html.lbopen,html.lbopen body{overflow:hidden}
     </div>
   </div>
   <div class="flash" id="lbflash"></div>
+ </div>
+ </div></div>
 </div>
 
 <script type="application/json" id="data" data-share="{{.ID}}">{{.Items}}</script>
@@ -567,6 +586,9 @@ groupsEl.addEventListener("error", function(ev){
 
 var lb = document.getElementById("lb");
 var stage = document.getElementById("lbstage");
+var swipe = document.getElementById("lbswipe");
+var stopPrev = document.getElementById("lbstopprev");
+var stopNext = document.getElementById("lbstopnext");
 var lbName = document.getElementById("lbname");
 var lbMeta = document.getElementById("lbmeta");
 var lbCount = document.getElementById("lbcount");
@@ -1040,38 +1062,56 @@ function panBegin(){
   if (shownEl) shownEl.style.transition = "none";
   lbReel.style.transition = "none";
   pan = {w: slideBy(), base: x, dx: x, prev: sideOf(current - 1), next: sideOf(current + 1)};
+  var mine = shownEl ? shownEl.getBoundingClientRect().width : 0;
+  pan.wPrev = sideAway(pan.prev, pan.w, mine);
+  pan.wNext = sideAway(pan.next, pan.w, mine);
   panMove(0);
+}
+
+// How far from the centre a neighbour waits: its near edge on the stage's,
+// so the first pixels of a drag bring it into view however narrow it is, or
+// the gap clear of the item on stage (mine wide) when that reaches further,
+// and never more than a whole slide.
+function sideAway(box, w, mine){
+  var el = box ? box.firstChild : null;
+  var own = el ? el.getBoundingClientRect().width : 0;
+  if (!(own > 0)) return w;
+  return Math.min(w, Math.max(stage.clientWidth + own, mine + own + 2 * SLIDE_GAP) / 2);
 }
 
 function panMove(d){
   var x = pan.base + d;
   if ((x > 0 && !pan.prev) || (x < 0 && !pan.next)) x = rubber(x, pan.w);
+  // A neighbour stops in the centre however far the hand goes on.
+  if (pan.next && x < -pan.wNext) x = -pan.wNext;
+  if (pan.prev && x > pan.wPrev) x = pan.wPrev;
   pan.dx = x;
   if (shownEl) shift(shownEl, x);
-  if (pan.prev) shift(pan.prev, x - pan.w);
-  if (pan.next) shift(pan.next, x + pan.w);
+  if (pan.prev) shift(pan.prev, x - pan.wPrev);
+  if (pan.next) shift(pan.next, x + pan.wNext);
   // The strip travels with the stage, a slot for a stage width.
   if (stripAt === current) shift(lbReel, Math.max(-1, Math.min(1, x / pan.w)) * STRIP_SLOT);
 }
 
-// Let go at speed v (px a second, rightward positive). dir, when given, is a
-// decision already made.
-function panEnd(v, dir){
+// The neighbour under the hand takes the stage from where it stands.
+function panTurn(dir, v){
+  var p = pan, from = p.dx + dir * (dir > 0 ? p.wNext : p.wPrev);
+  lb.classList.remove("held");
+  show(current + dir, "replace", {box: dir > 0 ? p.next : p.prev, x: from,
+                                  ms: glideMs(Math.abs(from), v)});
+}
+
+// Let go at speed v (px a second, rightward positive). far is how many px
+// from its place the item turns the page when let go at rest.
+function panEnd(v, far){
   if (!pan) return;
   lb.classList.remove("held");
-  var p = pan, x = p.dx;
-  if (!dir) {
-    dir = 0;
-    var away = v * x > 0, fast = Math.abs(v) >= PAN_FLICK;
-    if (Math.abs(x) >= stage.clientWidth * PAN_COMMIT) dir = fast && !away ? 0 : (x < 0 ? 1 : -1);
-    else if (Math.abs(x) >= PAN_FLICK_MIN && fast && away) dir = x < 0 ? 1 : -1;
-  }
+  var p = pan, x = p.dx, dir = 0;
+  var away = v * x > 0, fast = Math.abs(v) >= PAN_FLICK;
+  if (Math.abs(x) >= far) dir = fast && !away ? 0 : (x < 0 ? 1 : -1);
+  else if (Math.abs(x) >= PAN_FLICK_MIN && fast && away) dir = x < 0 ? 1 : -1;
   if ((dir > 0 && !p.next) || (dir < 0 && !p.prev)) dir = 0;
-  if (dir !== 0) {
-    show(current + dir, "replace", {box: dir > 0 ? p.next : p.prev, x: x + dir * p.w,
-                                    ms: glideMs(p.w - Math.abs(x), v)});
-    return;
-  }
+  if (dir !== 0) { panTurn(dir, v); return; }
   pan = null;
   var ms = glideMs(Math.abs(x), v);
   var seq = ++motionSeq;
@@ -1081,8 +1121,8 @@ function panEnd(v, dir){
     if (to === 0) el.style.transform = "none"; else shift(el, to);
   };
   glide(shownEl, 0);
-  glide(p.prev, -p.w);
-  glide(p.next, p.w);
+  glide(p.prev, -p.wPrev);
+  glide(p.next, p.wNext);
   glide(lbReel, 0);
   setTimeout(function(){ if (seq === motionSeq) dropSides(); }, ms);
   settleHud(ms);
@@ -1357,6 +1397,9 @@ function show(i, hashMode, hand){
   lb.style.setProperty("--step", ms + "ms");
   if (dir === 0) clearStage(); else leaveStage(shownEl, dir, ms, ease);
   current = i;
+  // The box under the viewer stops only where there is an item to stop at.
+  stopPrev.classList.toggle("off", i === 0);
+  stopNext.classList.toggle("off", i === state.shown.length - 1);
   var it = state.shown[i];
   if (held) { delete ahead[it.s]; shownEl = held; } else shownEl = stageMedia(it);
   stage.appendChild(shownEl);
@@ -1532,7 +1575,7 @@ function handsOff(){
   touch = null;
   mouse = null;
   wheel.on = false;
-  wheel.coast = false;
+  swipeRest();
   clearTap();
   var held = pan !== null || pull !== null || zoom !== null;
   if (pull) pullRelease();
@@ -1579,6 +1622,7 @@ function openAt(i, hashMode, tile){
   var from = already || !tile ? null : tileRect(parseInt(tile.getAttribute("data-i"), 10));
   if (from) lb.classList.add("veil");
   lb.classList.remove("hide");
+  swipeRest();
   show(i, hashMode);
   if (!flyOut(shownEl, from)) lb.classList.remove("veil");
   lb.focus();
@@ -1799,6 +1843,7 @@ window.addEventListener("resize", function(){
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(function(){
     refitStage();
+    if (!wheel.on) swipeRest();
     if (zoom) zoomSettle(0);
     placeHud();
     var narrow = window.innerWidth < NARROW_AT;
@@ -1950,7 +1995,7 @@ function steer(g, x, y){
 
 function letGo(g){
   var v = speedOf(g);
-  if (g.mode === "pan") panEnd(v[0]);
+  if (g.mode === "pan") panEnd(v[0], stage.clientWidth * PAN_COMMIT);
   else if (g.mode === "pull") pullEnd(v[1]);
 }
 
@@ -2138,57 +2183,94 @@ window.addEventListener("mousemove", function(ev){
 window.addEventListener("mouseup", mouseDone);
 
 /* Two fingers across a trackpad carry the item as far as they travel, and
-   past WHEEL_COMMIT the page turns. A trackpad goes on sending the swipe's
-   momentum after the fingers lift: that tail is the swipe that already
-   turned the page (coast), and is let run out unless it picks up again,
-   which is a new swipe. Up and down is left alone: a mouse wheel sends the
-   same events, and a wheel notch is not a hand holding the picture. */
-var WHEEL_IDLE_MS = 140;
-var wheel = {on: false, coast: false, acc: 0, last: 0, timer: null};
+   what it does is decided when they lift, never while they rest on it. A
+   wheel event does not say whether fingers are on the trackpad, so the page
+   does not read wheel events at all: the fingers scroll the box the viewer is
+   pinned in (.swipe), and scrolling is the browser's, which knows. While the
+   fingers are down the box stays where they hold it and the item stands as
+   far from its place; when they lift, the browser carries the box to the
+   nearest stop, or the one a flick was heading for, and the item goes with
+   it. The box travels half a stage each way, so half of that, let go at
+   rest, turns the page. A box that has come to rest at an end stop has the
+   neighbour in the centre, which then takes the stage, and the box goes back
+   to its middle for the next swipe; at rest in the middle, nothing turned.
+   What is left of the swipe that turned the page (its momentum, or fingers
+   that push on) turns no second one, while fingers that come back carry the
+   item they just left. Up and down is left alone: the box has nowhere to go
+   that way. */
+var SWIPE_IDLE_MS = 140;
+// spent is the way the last page turned (1 forward) until the box falls still.
+var wheel = {on: false, spent: 0, restAt: 0, timer: null};
 
-function wheelCommit(){
-  return Math.min(stage.clientWidth * 0.2, 160);
+function swipeBusy(){
+  return current < 0 || shutTimer !== null || !!(touch || mouse || pull || zoom);
 }
 
-function wheelIdle(){
-  wheel.timer = null;
-  wheel.coast = false;
-  if (!wheel.on) return;
+// The box back at its middle stop, where every swipe begins.
+function swipeRest(){
+  var half = swipe.clientWidth / 2;
+  if (Math.abs(swipe.scrollLeft - half) < 1) return;
+  swipe.scrollLeft = half;
+  wheel.restAt = performance.now();
+}
+
+// Which neighbour the box has brought to the centre, if it is at an end stop.
+function swipeArrived(half, off){
+  if (!pan) return 0;
+  return off <= 1 - half && pan.next ? 1 : (off >= half - 1 && pan.prev ? -1 : 0);
+}
+
+// The box has stopped moving: at an end stop the page turns, in the middle
+// what was carried is put down, and anywhere else the fingers are holding it.
+function swipeStill(){
+  if (wheel.timer !== null) { clearTimeout(wheel.timer); wheel.timer = null; }
+  wheel.spent = 0;
+  if (!wheel.on || !pan) { wheel.on = false; swipeRest(); return; }
+  var half = swipe.clientWidth / 2, off = half - swipe.scrollLeft;
+  var dir = swipeArrived(half, off);
+  if (dir !== 0) {
+    wheel.on = false;
+    wheel.spent = dir;
+    panTurn(dir, 0);
+    swipeRest();
+    return;
+  }
+  if (Math.abs(off) >= 1) return;
   wheel.on = false;
-  panEnd(0);
+  panEnd(0, Infinity);
 }
 
+swipe.addEventListener("scroll", function(){
+  var half = swipe.clientWidth / 2, off = half - swipe.scrollLeft;
+  if (wheel.timer !== null) clearTimeout(wheel.timer);
+  wheel.timer = setTimeout(swipeStill, SWIPE_IDLE_MS);
+  if (wheel.on && !pan) wheel.on = false;
+  if (swipeBusy()) { swipeRest(); return; }
+  if (wheel.spent !== 0) {
+    if (Math.abs(off) < 1) return;
+    if (off * wheel.spent < 0) { swipeRest(); return; }
+    wheel.spent = 0;
+  }
+  if (!wheel.on) {
+    if (Math.abs(off) < 1) return;
+    panBegin();
+    if (!pan) return;
+    wheel.on = true;
+  }
+  // A whole way of the box is the neighbour's whole way to the centre.
+  panMove(off * (off < 0 ? pan.wNext : pan.wPrev) / half);
+});
+// The browser says so itself when a swipe has ended, except that putting the
+// box back says the same thing.
+swipe.addEventListener("scrollend", function(){
+  if (performance.now() - wheel.restAt >= 50) swipeStill();
+});
+
+// A wheel turned while something else has the item moves nothing.
 lb.addEventListener("wheel", function(ev){
   // With the Control key it is the browser's zoom.
   if (ev.ctrlKey) return;
-  ev.preventDefault();
-  if (current < 0 || shutTimer !== null || touch || mouse || pull || zoom) return;
-  var unit = ev.deltaMode === 1 ? 16 : (ev.deltaMode === 2 ? stage.clientWidth : 1);
-  var dx = ev.deltaX * unit, dy = ev.deltaY * unit, mag = Math.abs(dx);
-  if (wheel.timer !== null) clearTimeout(wheel.timer);
-  wheel.timer = setTimeout(wheelIdle, WHEEL_IDLE_MS);
-  if (wheel.coast) {
-    var again = mag > wheel.last * 1.6 + 3;
-    wheel.last = mag;
-    if (!again) return;
-    wheel.coast = false;
-  }
-  if (!wheel.on) {
-    if (mag < 1 || mag <= Math.abs(dy)) return;
-    wheel.on = true;
-    wheel.acc = 0;
-    panBegin();
-  }
-  if (!pan) { wheel.on = false; return; }
-  wheel.acc -= dx;
-  panMove(wheel.acc);
-  var far = wheelCommit();
-  var dir = pan.dx <= -far && pan.next ? 1 : (pan.dx >= far && pan.prev ? -1 : 0);
-  if (dir === 0) return;
-  wheel.on = false;
-  wheel.coast = true;
-  wheel.last = mag;
-  panEnd(0, dir);
+  if (ev.cancelable && swipeBusy()) ev.preventDefault();
 }, {passive: false});
 
 groupsEl.addEventListener("focusout", function(ev){

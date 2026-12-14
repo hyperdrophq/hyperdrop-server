@@ -324,7 +324,15 @@ func TestTheViewerFollowsTheHand(t *testing.T) {
 		`pan = {w: slideBy(), base: x, dx: x, prev: sideOf(current - 1), next: sideOf(current + 1)};`,
 		`if (pullCloses(pull.dy, v)) { close(false); return; }`,
 		// The page that turns is the neighbour already under the finger.
-		`show(current + dir, "replace", {box: dir > 0 ? p.next : p.prev, x: x + dir * p.w,`,
+		`show(current + dir, "replace", {box: dir > 0 ? p.next : p.prev, x: from,`,
+		// A neighbour waits at the stage's edge, so a drag shows it at once.
+		`return Math.min(w, Math.max(stage.clientWidth + own, mine + own + 2 * SLIDE_GAP) / 2);`,
+		// A trackpad scrolls the box the viewer is pinned in, and the browser
+		// carries it to a stop only when the fingers lift.
+		`scroll-snap-type:x mandatory;overscroll-behavior:contain;scrollbar-width:none}`,
+		`<div class="swipe" id="lbswipe"><div class="way">`,
+		`swipe.addEventListener("scroll", function(){`,
+		`panMove(off * (off < 0 ? pan.wNext : pan.wPrev) / half);`,
 		// A photo magnifies under two fingers and on a second tap.
 		`function pinchMove(a, b){`,
 		`if (again) { zoomToggle(g.x0, g.y0); return; }`,
