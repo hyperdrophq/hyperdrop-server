@@ -538,8 +538,8 @@ func (db *DB) execCount(query string, args ...any) (n int, err error) {
 // daily copy, the integrity scan), never behind the listings that wait for
 // their pieces.
 const (
-	readConns  = 8
-	pieceConns = readConns - 2
+	readConns  = 16
+	pieceConns = readConns - 4
 )
 
 // read runs fn in one deferred (read) transaction so several statements see
