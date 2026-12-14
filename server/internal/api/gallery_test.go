@@ -334,6 +334,13 @@ func TestTheViewerFollowsTheHand(t *testing.T) {
 		`<div class="swipe" id="lbswipe"><div class="way">`,
 		`swipe.addEventListener("scroll", function(){`,
 		`panMove(off * (off < 0 ? pan.wNext : pan.wPrev) / half);`,
+		// A wheel of notches turned sideways turns a page a notch: only an
+		// event no trackpad sends, its delta mode read before its deltas.
+		"  var lines = ev.deltaMode !== 0;\n" +
+			"  var dx = ev.deltaX, dy = ev.deltaY, old = ev.wheelDeltaX || 0;\n",
+		`var whole = lines || (old !== 0 && old % 120 === 0 && Math.abs(old + 3 * dx) >= 3);`,
+		`notch.on = whole && (fresh || notch.on);`,
+		`if (next >= 0 && next < state.shown.length) show(next, "replace");`,
 		// A photo magnifies under two fingers and on a second tap.
 		`function pinchMove(a, b){`,
 		`if (again) { zoomToggle(g.x0, g.y0); return; }`,
