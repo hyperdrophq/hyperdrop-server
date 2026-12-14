@@ -13,7 +13,7 @@ func TestCleanDisplayName(t *testing.T) {
 	}{
 		{"  Anna Petrova ", "Anna Petrova", false},
 		{"", "", false},
-		{"​‮", "", false},
+		{"\u200b\u202e", "", false},
 		{"Anna\nPetrova", "AnnaPetrova", false},
 		{strings.Repeat("a", 120), strings.Repeat("a", 120), false},
 		{strings.Repeat("a", 121), "", true},
