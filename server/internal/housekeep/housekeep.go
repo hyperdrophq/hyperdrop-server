@@ -64,6 +64,10 @@ type Pass struct {
 	FS *sharefs.FS
 	// DataDir holds backups/ and the recovered marker; empty skips both.
 	DataDir string
+	// BackupApart leaves the backup step out of Run: the caller runs it in
+	// a loop of its own (RunBackup), so a copy that takes hours on a large
+	// database does not hold the pass's other steps for as long.
+	BackupApart bool
 	Now     func() time.Time
 	// Alive answers whether a share's sender has reported preparing one of
 	// its files after since (the api's preparing tracker). A share so
@@ -361,23 +365,50 @@ func (p *Pass) Run(ctx context.Context) Result {
 		}
 	})
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
-	if p.DataDir != "" {
-		step("backup", func() {
-			r.BackedUp, r.BackupErr = p.backup(ctx, now)
-			if r.BackupErr != nil && ctx.Err() != nil && !errors.Is(r.BackupErr, metadb.ErrCopyDamaged) {
-				// A copy stopped by ctx is no failure to report: Backup
-				// removed its part file and the older copies stand.
-				r.BackupErr = nil
-				return
-			}
-			p.expireRecovered(now)
-		})
+	if p.DataDir != "" && !p.BackupApart {
+		step("backup", func() { p.backupStep(ctx, now, &r) })
 	}
 	if ctx.Err() != nil {
 		r.Cancelled = true
 	}
 	r.Took = time.Since(start)
 	return r
+}
+
+// RunBackup is the backup step alone, for the loop of a pass whose
+// BackupApart is set: the daily copy when one is due, and the recovered
+// marker's expiry. Its Result carries the backup's fields, its one step and
+// how long it took; a call that copied nothing takes one directory read.
+func (p *Pass) RunBackup(ctx context.Context) Result {
+	var r Result
+	if p.DataDir == "" {
+		return r
+	}
+	if ctx.Err() != nil {
+		r.Cancelled = true
+		return r
+	}
+	start := time.Now()
+	p.backupStep(ctx, p.now(), &r)
+	r.Took = time.Since(start)
+	r.Steps = []Step{{Name: "backup", Took: r.Took}}
+	if ctx.Err() != nil {
+		r.Cancelled = true
+	}
+	return r
+}
+
+// backupStep makes the daily copy when one is due and records it in r, then
+// lets the recovered marker expire.
+func (p *Pass) backupStep(ctx context.Context, now time.Time, r *Result) {
+	r.BackedUp, r.BackupErr = p.backup(ctx, now)
+	if r.BackupErr != nil && ctx.Err() != nil && !errors.Is(r.BackupErr, metadb.ErrCopyDamaged) {
+		// A copy stopped by ctx is no failure to report: Backup
+		// removed its part file and the older copies stand.
+		r.BackupErr = nil
+		return
+	}
+	p.expireRecovered(now)
 }
 
 // partsSwept reports whether the boot sweep has cleaned every share's stale
@@ -422,24 +453,46 @@ func (p *Pass) expireRecovered(now time.Time) {
 // in one write transaction, each share under its own expiry re-check and
 // with its own journal row (metadb.DeleteExpiredShares, bounded by
 // metadb.ExpiredBatchBudget and ExpiredBatchMax), and only then do that
-// batch's directories go, expiryDirWorkers at a time. A batch that fails
+// batch's directories go, expiryDirWorkers at a time, while the next
+// batch's rows are deleted: the directories of one batch are being removed
+// and those of one more wait, so the rows never run more than two batches
+// ahead of the directories. A batch that fails
 // rolls back whole, so its shares are judged again one transaction each
 // (expireOneByOne): a share whose delete always fails then keeps only
 // itself, not the shares batched with it, as the ids and so the batches are
-// the same on every pass. ctx is checked only before a batch's rows, so
+// the same on every pass. ctx is checked only before a batch's rows, and
+// the sweep returns only once every handed batch's directories went, so
 // every share of a batch whose rows went loses its directory too. A crash
 // between a batch's rows and its directories leaves
 // rowless directories, which the boot pass removes once nothing has written
 // to them for the abandoned-upload window. rows and dirs receive how long
-// the batches' row deletions and their directory removals took.
+// the batches' row deletions and their directory removals took; the two
+// overlap, so the step takes less than their sum.
 func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time.Duration) (int, error) {
 	ids, err := p.DB.Expired(now)
 	if err != nil {
 		return 0, err
 	}
 	slices.Sort(ids)
-	n := 0
-	var errs []error
+	var (
+		n       int
+		dirErrs []error
+		errs    []error
+		batches = make(chan []string, 1)
+		done    = make(chan struct{})
+	)
+	go func() {
+		defer close(done)
+		for batch := range batches {
+			t := time.Now()
+			removed, err := p.removeDirs(batch)
+			*dirs += time.Since(t)
+			n += removed
+			if err != nil {
+				dirErrs = append(dirErrs, err)
+			}
+		}
+	}()
 	for i := 0; i < len(ids) && ctx.Err() == nil; {
 		t := time.Now()
 		deleted, judged, err := p.DB.DeleteExpiredShares(ids[i:], now)
@@ -467,15 +520,11 @@ func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time
 		if p.beforeExpiredDirs != nil {
 			p.beforeExpiredDirs(deleted)
 		}
-		t = time.Now()
-		removed, err := p.removeDirs(deleted)
-		*dirs += time.Since(t)
-		n += removed
-		if err != nil {
-			errs = append(errs, err)
-		}
+		batches <- deleted
 	}
-	return n, errors.Join(errs...)
+	close(batches)
+	<-done
+	return n, errors.Join(append(errs, dirErrs...)...)
 }
 
 // expireOneByOne judges the shares of a batch that failed one write

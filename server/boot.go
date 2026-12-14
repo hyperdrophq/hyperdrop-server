@@ -287,7 +287,8 @@ func bootScanAll(db *metadb.DB, store *sharefs.FS) sharefs.BootWork {
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record,
 // the housekeeping pass, which startUpkeep builds and the API phase starts
-// (startHousekeeping, and the integrity scan's own loop, startIntegrity),
+// (startHousekeeping, the daily backup's own loop, startBackup, and the
+// integrity scan's, startIntegrity),
 // what a damaged daily copy does (owed), and the count of the background
 // work that holds a database connection (background), which closeVolume
 // waits for.
@@ -435,7 +436,7 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 			proxyHeaders.Tick()
 		}
 	}()
-	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
+	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, BackupApart: true, MissingFiles: missingFiles}
 	// The last integrity scan's count reaches the health verdict and the
 	// status file before the listener opens, so a restart does not hide a
 	// warning until the next scan.
@@ -546,9 +547,8 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 // blocking the listener on it costs a minute of downtime per restart on a big
 // volume. A pass logs a line for each thing it did or failed, and its timing
 // only on the process's first pass or when it took a second or longer, so an
-// idle server's later passes stay silent in the journal. A damaged daily
-// copy exits a supervised server (owedCheck) with no clean-close record, so
-// the start systemd makes next checks the file. The first pass runs at once:
+// idle server's later passes stay silent in the journal. The daily backup
+// is not one of its steps (startBackup). The first pass runs at once:
 // until partsSwept closes (the boot sweep's parts, startBootSweep) a pass
 // leaves out the two steps that read a share's parts
 // (housekeep.Pass.PartsSwept), and a due scheduled change, an expiry and the
@@ -564,6 +564,35 @@ func (u upkeep) startHousekeeping(ctx context.Context, partsSwept <-chan struct{
 			}
 			if t := res.Timing(); t != "" {
 				log.Print(t)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(housekeep.Interval):
+			}
+		}
+	})
+}
+
+// startBackup runs the daily backup in its own background loop, apart from
+// the housekeeping pass: the copy reads the whole database under one read
+// snapshot, hours on a database of hundreds of gigabytes, and a due
+// scheduled change or an expiry must not wait for it. Every
+// housekeep.Interval it asks whether a copy is due (one directory read) and
+// makes it when one is, logging the pass's backup line and, for a copy of a
+// second or longer, `backup: <took>`. A damaged daily copy exits a
+// supervised server (owedCheck) with no clean-close record, so the start
+// systemd makes next checks the file. When ctx ends the copy under way
+// stops at its next page step and the loop returns.
+func (u upkeep) startBackup(ctx context.Context) {
+	u.background(func() {
+		for {
+			res := u.pass.RunBackup(ctx)
+			for _, line := range res.Lines() {
+				log.Print(line)
+			}
+			if res.BackedUp && res.Took >= time.Second {
+				log.Printf("backup: %s", bootDuration(res.Took))
 			}
 			exit := u.owed.exits(res)
 			if errors.Is(res.BackupErr, metadb.ErrCopyDamaged) {
@@ -877,6 +906,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.
 	up.startHousekeeping(ctx, partsSwept)
+	up.startBackup(ctx)
 	up.startIntegrity(ctx)
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came
