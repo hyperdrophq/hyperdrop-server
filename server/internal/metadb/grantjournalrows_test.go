@@ -780,3 +780,91 @@ func TestRemovingAPersonsLastWayToViewWritesTheirRemoveRowAndKeepsTheContentRow(
 		t.Fatalf("%d content rows with the team still granted, want 1", n)
 	}
 }
+
+// deletionWorld is sharingServer with dave, erin and frank, and three shares
+// of three owners: alice's report, bob's plans and carol's notes.
+type deletionWorld struct {
+	db                   *DB
+	report, plans, notes string
+}
+
+func newDeletionWorld(t *testing.T) deletionWorld {
+	t.Helper()
+	db, s := sharingServer(t)
+	for _, n := range []string{"dave", "erin", "frank"} {
+		mustUser(t, db, n)
+	}
+	return deletionWorld{db: db, report: s.ID,
+		plans: mustShare(t, db, CreateOptions{Name: "plans", Owner: "bob"}).ID,
+		notes: mustShare(t, db, CreateOptions{Name: "notes", Owner: "carol"}).ID}
+}
+
+// wantDeletionRows holds the journals above the cursors ch and gr to one
+// owner row for each share of w, and a content row for the report and the
+// plans, which are still shared, and none for the notes, whose last grant
+// went with the deletion.
+func (w deletionWorld) wantDeletionRows(t *testing.T, what string, ch, gr int) {
+	t.Helper()
+	for _, x := range []struct{ owner, id string }{{"alice", w.report}, {"bob", w.plans}, {"carol", w.notes}} {
+		if n := ownerRowsAbove(t, w.db, x.owner, x.id, ch); n != 1 {
+			t.Errorf("%s: %d owner rows of %s for %s, want 1", what, n, x.owner, x.id)
+		}
+	}
+	for _, x := range []struct {
+		id   string
+		want int
+	}{{w.report, 1}, {w.plans, 1}, {w.notes, 0}} {
+		if n := contentRowsAbove(t, w.db, x.id, gr); n != x.want {
+			t.Errorf("%s: %d content rows for %s, want %d", what, n, x.id, x.want)
+		}
+	}
+}
+
+func TestDeletingAGroupJournalsEveryShareItWasSharedOn(t *testing.T) {
+	w := newDeletionWorld(t)
+	team := mustGroup(t, w.db, "team", "alice", "bob", "carol", "dave")
+	for _, res := range [][]GrantResult{
+		put(t, w.db, w.report, by("alice"), toGroup(team.ID, Rights{}), person("bob", Rights{})),
+		put(t, w.db, w.plans, by("bob"), toGroup(team.ID, Rights{}), person("erin", Rights{})),
+		put(t, w.db, w.notes, by("carol"), toGroup(team.ID, Rights{})),
+	} {
+		if res[0].Outcome != GrantAdded {
+			t.Fatalf("sharing with the team: %+v", res)
+		}
+	}
+	// The members are told by their reset rows; erin, who is not one, by the
+	// plans' content row.
+	subs := subscribed(t, w.db, "alice", "bob", "carol", "dave", "erin", "frank")
+	ch, gr := changeSeqs(t, w.db), journalHead(t, w.db)
+	if err := w.db.DeleteGroup(team.ID, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	w.wantDeletionRows(t, "the team deleted", ch, gr)
+	wantWoken(t, "the team deleted", subs, "alice", "bob", "carol", "dave", "erin")
+}
+
+func TestDeletingAGroupSharedWithNothingWritesNoJournalRow(t *testing.T) {
+	w := newDeletionWorld(t)
+	idle := mustGroup(t, w.db, "idle", "dave")
+	ch, gr := changeSeqs(t, w.db), journalHead(t, w.db)
+	if err := w.db.DeleteGroup(idle.ID, "root", at); err != nil {
+		t.Fatal(err)
+	}
+	if changeSeqs(t, w.db) != ch || journalHead(t, w.db) != gr {
+		t.Fatal("deleting a group shared with nothing wrote a journal row")
+	}
+}
+
+func TestDeletingAGranteesAccountJournalsEveryShareItWasSharedOn(t *testing.T) {
+	w := newDeletionWorld(t)
+	put(t, w.db, w.report, by("alice"), person("dave", Rights{}), person("bob", Rights{}))
+	put(t, w.db, w.plans, by("bob"), person("dave", Rights{}), person("erin", Rights{}))
+	put(t, w.db, w.notes, by("carol"), person("dave", Rights{}))
+	subs := subscribed(t, w.db, "alice", "bob", "carol", "erin", "frank")
+	ch, gr := changeSeqs(t, w.db), journalHead(t, w.db)
+	if err := w.db.DeleteUser("dave"); err != nil {
+		t.Fatal(err)
+	}
+	w.wantDeletionRows(t, "dave deleted", ch, gr)
+	wantWoken(t, "dave deleted", subs, "alice", "bob", "carol", "erin")
+}

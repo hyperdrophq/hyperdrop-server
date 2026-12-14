@@ -46,6 +46,41 @@ func recordOwnerChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time
 	return err
 }
 
+// ownedShare is one share and its owner.
+type ownedShare struct{ id, owner string }
+
+// ownedShares reads the shares (id, owner) the query's rows name, inside
+// tx, before a write takes away what names them.
+func ownedShares(tx *sql.Tx, query string, args ...any) ([]ownedShare, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []ownedShare
+	err = eachRow(rows, func() error {
+		var s ownedShare
+		if err := rows.Scan(&s.id, &s.owner); err != nil {
+			return err
+		}
+		out = append(out, s)
+		return nil
+	})
+	return out, err
+}
+
+// recordSharesChanged writes each share's journal rows (recordChange), for
+// a write that took grants off them by deleting what they named: run after
+// the delete, so a content row is written only for a share someone is still
+// shared with.
+func recordSharesChanged(tx *sql.Tx, shares []ownedShare, now time.Time) error {
+	for _, s := range shares {
+		if err := recordChange(tx, s.owner, s.id, false, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commit runs a mutation and wakes subscribers once it is durable.
 func (db *DB) commit(fn func(tx *sql.Tx) error) error {
 	if err := db.write(fn); err != nil {

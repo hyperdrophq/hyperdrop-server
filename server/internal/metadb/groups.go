@@ -229,7 +229,8 @@ func refuseManaged(tx *sql.Tx, id string) error {
 // DeleteGroup deletes a group with its memberships and grants, and takes it
 // out of every list of default groups. Every member leaves first, as
 // RemoveGroupMember leaves (leaveGroup), and every share it was granted
-// records the group's removal by by in its history. The Everyone group
+// records the group's removal by by in its history and writes its journal
+// rows, as removing the grant would (recordChange). The Everyone group
 // is refused with ErrBuiltinGroup, a group a SCIM directory manages
 // (IsSCIMGroup) with ErrGroupManaged, an unknown id with ErrNotFound.
 func (db *DB) DeleteGroup(id, by string, now time.Time) error {
@@ -261,17 +262,20 @@ func deleteGroupTx(tx *sql.Tx, id, by string, now time.Time) error {
 	if err := dropDefaultGroup(tx, id); err != nil {
 		return err
 	}
-	shares, err := queryStrings(tx, `SELECT share_id FROM share_group_grants WHERE group_id = ? ORDER BY share_id`, id)
+	shares, err := ownedShares(tx, `SELECT gg.share_id, s.owner FROM share_group_grants gg
+		JOIN shares s ON s.id = gg.share_id WHERE gg.group_id = ? ORDER BY gg.share_id`, id)
 	if err != nil {
 		return err
 	}
 	for _, s := range shares {
-		if err := recordEvent(tx, s, by, ShareEventRemove, g.Name, now); err != nil {
+		if err := recordEvent(tx, s.id, by, ShareEventRemove, g.Name, now); err != nil {
 			return err
 		}
 	}
-	_, err = tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
-	return err
+	if _, err := tx.Exec(`DELETE FROM groups WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return recordSharesChanged(tx, shares, now)
 }
 
 // dropDefaultGroup removes the group id from the server's default groups

@@ -1688,7 +1688,7 @@ lists nothing; the owner's people list and `people` count still show every grant
 company-login message is not sent (`not-sent`). Grants are kept, and Resume gives each its access
 back. `GET /api/me` carries `sharingPaused` for every account meanwhile.
 
-A grant added, changed or removed (a call that stores a different level, never one that stores nothing) moves two journals in the same transaction: the owner's change feed gets a row for the share, so the owner's other devices wake and `GET /api/shares/changes` names the share, and the grantee feed gets a `content` row for everyone the share is shared with, so each of their rows learns its people changed. Neither moves `modifiedAt`. Removing the last grant writes the owner's row only, since nobody is left for a content row to reach. A change of owner, a group's membership and a share's deletion write their own rows.
+A grant added, changed or removed (a call that stores a different level, never one that stores nothing) moves two journals in the same transaction: the owner's change feed gets a row for the share, so the owner's other devices wake and `GET /api/shares/changes` names the share, and the grantee feed gets a `content` row for everyone the share is shared with, so each of their rows learns its people changed. Neither moves `modifiedAt`. Removing the last grant writes the owner's row only, since nobody is left for a content row to reach. Deleting a group, or the account of a person a share is shared with, writes for every share it was shared with the rows removing that grant writes. A change of owner, a group's membership and a share's deletion write their own rows.
 
 | Call | Behaviour |
 |---|---|

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -1009,6 +1010,28 @@ func TestAFailingPeopleCountDoesNotFailTheShareRead(t *testing.T) {
 	if got, ok := out["people"]; ok || out["id"] != p.share {
 		t.Fatalf("the owner's read with no count = %v (people %v)", out, got)
 	}
+}
+
+// An administrator deleting an account a share is shared with moves the
+// share's people count, and the owner's change feed carries the share again
+// with the lower count.
+func TestDeletingAGranteeBringsTheShareBackToItsOwnersFeed(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"user","name":"erin"}]}`)
+	since := ownerCursor(t, p, "alice")
+	if rec := p.do(t, "DELETE", "/api/users/erin", "admin", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("deleting erin = %d %s", rec.Code, rec.Body)
+	}
+	feed := p.shareRead(t, "/api/shares/changes?since="+url.QueryEscape(since), "alice")["changes"].([]any)
+	for _, c := range feed {
+		if sh, ok := c.(map[string]any)["share"].(map[string]any); ok && sh["id"] == p.share {
+			if sh["people"] != float64(1) {
+				t.Fatalf("the share in alice's feed answers people = %v, want 1", sh["people"])
+			}
+			return
+		}
+	}
+	t.Fatalf("alice's feed after erin was deleted = %v, want the share", feed)
 }
 
 // A people count a page cannot be given leaves the counts out of the

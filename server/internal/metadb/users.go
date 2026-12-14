@@ -629,7 +629,9 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 // every group member it added as added by "" (no account), every file it
 // committed into another person's share as the owner's and every row it
 // declared as declared by nobody, so the account leaves no standing an
-// account later made under its name could take up. The share histories keep naming it as the actor of what it did.
+// account later made under its name could take up. The share histories keep
+// naming it as the actor of what it did. Every share it was shared with
+// writes its journal rows, as removing the grant would (recordChange).
 // Subscribers are woken, so a watch following that journal learns of it.
 func (db *DB) DeleteUser(name string) error {
 	return db.commit(func(tx *sql.Tx) error {
@@ -642,6 +644,11 @@ func (db *DB) DeleteUser(name string) error {
 		}
 		if n > 0 {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
+		}
+		granted, err := ownedShares(tx, `SELECT ug.share_id, s.owner FROM share_user_grants ug
+			JOIN shares s ON s.id = ug.share_id WHERE ug.username = ? ORDER BY ug.share_id`, name)
+		if err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`UPDATE grant_changes SET grantee = '' WHERE grantee = ?`, name); err != nil {
 			return err
@@ -665,10 +672,13 @@ func (db *DB) DeleteUser(name string) error {
 		if _, err := tx.Exec(`UPDATE files SET declared_by = NULL WHERE declared_by = ?`, name); err != nil {
 			return err
 		}
-		return keepsAnAdmin(tx, func() error {
+		if err := keepsAnAdmin(tx, func() error {
 			_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
 			return err
-		})
+		}); err != nil {
+			return err
+		}
+		return recordSharesChanged(tx, granted, time.Now())
 	})
 }
 
