@@ -21,6 +21,13 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
+// The tests here run the older release's statements (olderrelease, server
+// 1.8.7: the newest release that knows neither the volume record nor the
+// sharing tables, which a box updating from before contract 1.10 restarts
+// when the update does not come healthy) against a volume this tree wrote.
+// rollback_test.go does the same with prevrelease, the release before this
+// tree's.
+
 // rollbackVolume is what this tree wrote before the older release opens
 // the volume: the raw credentials and ids the later steps check against.
 type rollbackVolume struct {
