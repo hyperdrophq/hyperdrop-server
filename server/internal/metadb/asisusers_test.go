@@ -32,3 +32,29 @@ func TestAnAsIsOpenOfAnOlderVolumeReadsItsAccounts(t *testing.T) {
 		t.Fatalf("ResetAdmin on an as-is volume: %v", err)
 	}
 }
+
+// A volume that has sign_in_off_at but not display_name (an earlier build of
+// stamp 1) reads every account with its sign-in state kept and no name.
+func TestAnAsIsOpenOfAVolumeWithSignInOffButNoNameReadsItsAccounts(t *testing.T) {
+	dir, _ := olderVolume(t)
+	raw := rawDB(t, dir)
+	if _, err := raw.Exec(`ALTER TABLE users ADD COLUMN sign_in_off_at INTEGER`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE users SET sign_in_off_at = 1700000000000000000 WHERE username = 'alice'`); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenAsIs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	alice, err := db.User("alice")
+	if err != nil || alice.SignInOffAt == nil || alice.DisplayName != "" {
+		t.Fatalf("alice = off %v, name %q, %v", alice.SignInOffAt, alice.DisplayName, err)
+	}
+	root, err := db.User("root")
+	if err != nil || root.SignInOffAt != nil || root.DisplayName != "" {
+		t.Fatalf("root = off %v, name %q, %v", root.SignInOffAt, root.DisplayName, err)
+	}
+}
