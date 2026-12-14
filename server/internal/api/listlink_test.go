@@ -2,6 +2,9 @@ package api
 
 import (
 	"testing"
+	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // A listing searched for a share's link, or for the link of one of its
@@ -17,8 +20,9 @@ func TestAListingSearchedForALinkAnswersItsShare(t *testing.T) {
 
 	type listing struct {
 		Shares []struct {
-			ID    string `json:"id"`
-			Files []struct {
+			ID     string `json:"id"`
+			People int    `json:"people"`
+			Files  []struct {
 				Slug    string `json:"slug"`
 				FileKey string `json:"fileKey"`
 			} `json:"files"`
@@ -71,6 +75,20 @@ func TestAListingSearchedForALinkAnswersItsShare(t *testing.T) {
 	fileLink := "q=https%3A%2F%2Fshare.example.com%2Ff%2F" + made.FileKey
 	only("the file's own link", list(alice, fileLink), wanted)
 	only("the file's own link, someone else", list(bob, fileLink), "")
+
+	// The row carries the share's people count like every listing row.
+	if err := um.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, res, err := um.PutGrants(wanted, []metadb.GrantInput{{Kind: metadb.GrantUser, Name: "bob"}},
+		metadb.GrantOpts{By: "alice", Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	} else if len(res) != 1 || res[0].Outcome != "added" {
+		t.Fatalf("grant results: %+v", res)
+	}
+	if got := list(alice, link).Shares[0].People; got != 1 {
+		t.Fatalf("the link search row of a share with one person answers people = %d, want 1", got)
+	}
 
 	// Words still search by name.
 	only("a name", list(alice, "q=quarter"), wanted)

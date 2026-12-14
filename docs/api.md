@@ -1190,7 +1190,7 @@ other field is *omitted when empty*:
 | `receive`, `note`, `closed`, `maxBytes`, `maxFiles`, `notify`, `seenAt`, `incoming` | A Receive Inbox ([§ Receive Inboxes](#receive-inboxes)). |
 | `source`, `sources`, `sourceMissing`, `linked` | A linked share ([§ Linked shares](#linked-shares)). |
 | `owner`, `ownerName`, `rights` | (1.9): on a share as someone it is shared with reads it, never on the owner's own answers: the owner's username, their name at a company login (absent when they have none), and the switches the reader holds beyond View, `{"add","edit","delete","share"}`, all four always written. Such a read leaves out `hasPassword`, `password`, `pending`, `pinnedAt`, the inbox fields, `source`, `sources`, `sourceMissing`, `linked`, each file's `fileKey` and `visitors`. |
-| `people` | (1.9): how many people and groups the share is shared with, every grant counted whether or not it reaches anyone now, a group one; on every row of the owner's listing, change feed and `GET /api/shares/{id}` and of the same three for someone the share is shared with (the same total), also while sharing with people is paused; absent when none. |
+| `people` | (1.9): how many people and groups the share is shared with, every grant counted whether or not it reaches anyone now, a group one; on every row of the owner's listing, change feed and `GET /api/shares/{id}` and of the same three for someone the share is shared with (the same total), also while sharing with people is paused, and on the answers of an edit, a file or folder change and a publish commit; absent when none. |
 
 `visitors` counts the distinct visitors who read the share ([§ Who visited](#who-visited)).
 `totalSize` sums every file the share lists; on a truncated row it is the committed bytes plus the

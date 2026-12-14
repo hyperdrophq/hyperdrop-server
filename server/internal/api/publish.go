@@ -433,7 +433,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The password is the owner's alone, as on GET /api/shares/{id}.
-	out := h.rowFor(full, a)
+	out := h.answeredRow(full, a)
 	if a.Owner {
 		if pw := h.readablePassword(full.Share); pw != "" {
 			out.Password = pw

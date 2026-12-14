@@ -1011,6 +1011,27 @@ func TestAFailingPeopleCountDoesNotFailTheShareRead(t *testing.T) {
 	}
 }
 
+// A people count a page cannot be given leaves the counts out of the
+// owner's listing and change feed, never the pages themselves.
+func TestAFailingPeopleCountDoesNotFailAListing(t *testing.T) {
+	p := newPeopleFix(t)
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"}]}`)
+	if _, err := groupsRaw(t, p.f.dir).Exec(`DROP TABLE share_group_grants`); err != nil {
+		t.Fatal(err)
+	}
+	list := p.shareRead(t, "/api/shares", "alice")["shares"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["id"] != p.share {
+		t.Fatalf("the owner's listing with no count = %v", list)
+	}
+	if got, ok := list[0].(map[string]any)["people"]; ok {
+		t.Fatalf("the listing row answers people = %v with no count", got)
+	}
+	feed := p.shareRead(t, "/api/shares/changes?since=0", "alice")["changes"].([]any)
+	if len(feed) == 0 {
+		t.Fatalf("the owner's feed with no count is empty")
+	}
+}
+
 // A grant is one of three levels and the Share switch: Edit includes Add,
 // so an add asking Edit stores Add with it, a change that would leave Edit
 // without Add is 400 invalid with nothing written, and taking Edit away

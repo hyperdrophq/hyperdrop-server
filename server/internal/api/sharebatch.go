@@ -153,7 +153,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := reqUser(r)
-	updated := make([]any, 0, len(ids))
+	updated := make([]shareOut, 0, len(ids))
 	failed := make([]batchFail, 0)
 	pinAt := time.Now().UTC()
 	for _, id := range ids {
@@ -164,24 +164,34 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 		}
 		updated = append(updated, row)
 	}
+	if len(updated) > 0 {
+		done := make([]string, len(updated))
+		for i, row := range updated {
+			done[i] = row.ID
+		}
+		people := h.peopleCounts(done)
+		for i := range updated {
+			updated[i].People = people[updated[i].ID]
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
 }
 
 // editOwned applies one batch row's change through the shared edit, so a
 // bulk pane and a single PATCH refuse the same things in the same words.
 // What it changed is recorded as the caller's (r).
-func (h *handler) editOwned(r *http.Request, id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
+func (h *handler) editOwned(r *http.Request, id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (shareOut, *batchFail) {
 	v, a, err := h.shareFor(id, u, rightOwner, h.viewCapped)
 	if err != nil {
 		fail := failErr(id, err)
-		return nil, &fail
+		return shareOut{}, &fail
 	}
 	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned,
 		LinksOff: req.LinksOff, pinAt: pinAt}
 	edited, err := h.applyEdit(r, v, a.OwnerUser, edit, hash)
 	if err != nil {
 		fail := failErr(id, err)
-		return nil, &fail
+		return shareOut{}, &fail
 	}
 	return h.resolvedRow(edited), nil
 }

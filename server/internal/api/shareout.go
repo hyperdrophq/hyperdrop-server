@@ -224,6 +224,15 @@ func (h *handler) rowFor(v shareView, a shareAccess) shareOut {
 	return h.granteeRow(v, a)
 }
 
+// answeredRow is rowFor with the share's people count, for a route that
+// answers ONE share. A route that builds several rows in one answer sets
+// the counts from peopleCounts instead, once.
+func (h *handler) answeredRow(v shareView, a shareAccess) shareOut {
+	so := h.rowFor(v, a)
+	so.People = h.peopleOf(v.ID)
+	return so
+}
+
 // granteeRow is a share as someone it is shared with reads it: the files,
 // folders and how the share opens (contentRow, which carries no file's
 // direct-link key: a key opens its file on the public /f/ route), with its

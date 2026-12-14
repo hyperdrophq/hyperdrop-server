@@ -592,3 +592,75 @@ func TestEveryShareRowCarriesItsPeopleCount(t *testing.T) {
 		t.Fatalf("grantee feed after the removal names no s1: %+v", ch)
 	}
 }
+
+// Every signed-in answer that is a share's row carries the same people
+// count: a rename, a file delete or move, a folder created or removed and a
+// publish on a share with people, a bulk edit row by row (a share with none
+// has no key), and the same answers when someone the share is shared with
+// makes them. A duplicate is a new share and carries no grants, so its
+// answer has no people.
+func TestAShareRowAnsweredByAMutationCarriesItsPeopleCount(t *testing.T) {
+	p := newPeopleFix(t)
+	s1 := p.share
+	s2 := p.newShare(t, "alice", "Roadmap")
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob","edit":true},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if rec := p.do(t, "PUT", "/api/shares/"+s1+"/files/"+name, "alice", "hello"); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("upload %s = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	answer := func(t *testing.T, what, method, path, who, body string, code int) map[string]any {
+		t.Helper()
+		rec := p.do(t, method, path, who, body)
+		if rec.Code != code {
+			t.Fatalf("%s = %d %s", what, rec.Code, rec.Body)
+		}
+		var out map[string]any
+		unmarshal(t, rec, &out)
+		return out
+	}
+	want := func(t *testing.T, what string, row map[string]any, n any) {
+		t.Helper()
+		got, ok := row["people"]
+		if n == nil {
+			if ok {
+				t.Fatalf("%s answers people = %v, want no key", what, got)
+			}
+			return
+		}
+		if got != n {
+			t.Fatalf("%s: people = %v, want %v (row %v)", what, got, n, row)
+		}
+	}
+
+	want(t, "rename", answer(t, "rename", "PATCH", "/api/shares/"+s1, "alice", `{"name":"Q3 final"}`, 200), float64(2))
+	want(t, "delete a file", answer(t, "delete", "DELETE", "/api/shares/"+s1+"/files/a.txt", "alice", "", 200), float64(2))
+	want(t, "move a file", answer(t, "move", "POST", "/api/shares/"+s1+"/move", "alice", `{"from":"b.txt","to":"moved.txt"}`, 200), float64(2))
+	want(t, "create a folder", answer(t, "folder", "POST", "/api/shares/"+s1+"/folders", "alice", `{"path":"docs"}`, 200), float64(2))
+	want(t, "remove a folder", answer(t, "folder removal", "DELETE", "/api/shares/"+s1+"/folders/docs", "alice", "", 200), float64(2))
+	want(t, "a grantee's move", answer(t, "bob's move", "POST", "/api/shares/"+s1+"/move", "bob", `{"from":"moved.txt","to":"again.txt"}`, 200), float64(2))
+
+	pid := answer(t, "open publish", "POST", "/api/shares/"+s1+"/publishes", "alice", `{}`, 201)["publish"].(string)
+	if rec := p.do(t, "PUT", "/api/shares/"+s1+"/files/p.txt?publish="+pid, "alice", "staged"); rec.Code != http.StatusCreated {
+		t.Fatalf("stage = %d %s", rec.Code, rec.Body)
+	}
+	pub := answer(t, "commit", "POST", "/api/shares/"+s1+"/publishes/"+pid+"/commit", "alice", `{"files":["p.txt"]}`, 200)
+	row, _ := pub["share"].(map[string]any)
+	if row == nil {
+		row = pub
+	}
+	want(t, "publish commit", row, float64(2))
+
+	bulk := answer(t, "bulk edit", "POST", "/api/shares/edit", "alice", `{"ids":["`+s1+`","`+s2+`"],"pinned":true}`, 200)
+	for _, r := range bulk["updated"].([]any) {
+		m := r.(map[string]any)
+		if m["id"] == s1 {
+			want(t, "bulk edit s1", m, float64(2))
+		} else {
+			want(t, "bulk edit s2", m, nil)
+		}
+	}
+
+	dup := answer(t, "duplicate", "POST", "/api/shares/"+s1+"/duplicate", "alice", `{}`, 201)
+	want(t, "duplicate", dup, nil)
+}

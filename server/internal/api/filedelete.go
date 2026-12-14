@@ -13,7 +13,7 @@ import (
 // dies with it (its links answer 404), the share's other links keep working,
 // and when the removed entry was the share's entry page the link falls back
 // to the file listing. Responds with the updated sanitized share as the
-// caller reads it (rowFor).
+// caller reads it (answeredRow).
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
@@ -49,5 +49,5 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		h.auditFile(r, auditlog.ActFileRemoved, v, gone.File)
 	}
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
-	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
+	writeJSON(w, http.StatusOK, h.answeredRow(h.viewFrom(out), a))
 }

@@ -11,7 +11,7 @@ import (
 // createFolder records one explicit folder in a share: POST
 // /api/shares/{id}/folders {"path"}, by the share's owner or a grantee
 // holding Add. Responds with the updated sanitized share as the caller
-// reads it (rowFor). A name the share's source lists is refused exactly as
+// reads it (answeredRow). A name the share's source lists is refused exactly as
 // an upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightAdd, h.viewCapped)
@@ -50,14 +50,14 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditFile(r, auditlog.ActFileAdded, v, metadb.File{Path: rel})
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventUpload, rel)
-	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
+	writeJSON(w, http.StatusOK, h.answeredRow(h.viewFrom(out), a))
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath
 // it: DELETE /api/shares/{id}/folders/{path...}, by the share's owner or a
 // grantee holding Edit. Refused while a stored file sits inside; nothing
 // here deletes files. Responds with the updated sanitized share as the
-// caller reads it (rowFor).
+// caller reads it (answeredRow).
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightEdit, h.viewCapped)
 	if !ok {
@@ -79,5 +79,5 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditFile(r, auditlog.ActFileRemoved, v, metadb.File{Path: rel})
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventDelete, rel)
-	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
+	writeJSON(w, http.StatusOK, h.answeredRow(h.viewFrom(out), a))
 }

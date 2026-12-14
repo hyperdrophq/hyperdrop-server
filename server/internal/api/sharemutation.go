@@ -793,5 +793,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	// The full resolved row, not the bare DTO: clients persist this response
 	// into their replicas as a whole-row overwrite, so a missing hasPoster or
 	// incoming here would erase state the listing had already delivered.
-	writeJSON(w, http.StatusOK, h.resolvedRow(edited))
+	row := h.resolvedRow(edited)
+	row.People = h.peopleOf(edited.ID)
+	writeJSON(w, http.StatusOK, row)
 }

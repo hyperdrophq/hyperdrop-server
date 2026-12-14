@@ -18,7 +18,7 @@ import (
 // folder, within a share: POST /api/shares/{id}/move {"from","to"}, by its
 // owner or a grantee holding Edit. Every moved entry keeps its slug, so the
 // links already sent keep working; only the listing changes. Responds with
-// the updated sanitized share as the caller reads it (rowFor).
+// the updated sanitized share as the caller reads it (answeredRow).
 //
 // A linked entry (served live from a server folder) is the folder's, not
 // the share's, so it neither moves nor gets moved onto; a destination the
@@ -113,7 +113,7 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 			Detail: auditlog.FieldChanged{Field: "path", Old: from, New: to}})
 	}
 	h.noteGranteeEvent(a, v.ID, metadb.ShareEventEdit, from+" → "+to)
-	writeJSON(w, http.StatusOK, h.rowFor(h.viewFrom(out), a))
+	writeJSON(w, http.StatusOK, h.answeredRow(h.viewFrom(out), a))
 }
 
 // movedTooDeep reports whether a move would leave any moved entry (a file or
