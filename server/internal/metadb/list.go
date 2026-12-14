@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,31 +111,47 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	}
 	name := searchKey(q.Name)
 
+	// The page's ids and its rows are read in transactions of their own, so
+	// every share of a page can be deleted between the two. A page that
+	// names shares and holds none is read again: an empty page means there
+	// is nothing after the cursor, to every caller that walks the listing.
 	var ids []string
 	var lastCreated int64
-	whole := false
-	ranged := false
-	if name != "" && inbox == 0 && q.Offset+q.Limit <= searchWindowMax {
-		splits, err := db.searchSplits(q.Owner)
+	var whole bool
+	for try := 0; ; try++ {
+		page, ids, lastCreated, whole = ListPage{}, nil, 0, false
+		ranged := false
+		if name != "" && inbox == 0 && inSearchWindow(q.Offset, q.Limit) {
+			splits, err := db.searchSplits(q.Owner)
+			if err != nil {
+				return ListPage{}, err
+			}
+			if len(splits) > 0 {
+				ranged = true
+				after := searchAfter{set: q.After != "", created: afterCreated, id: afterID}
+				if ids, lastCreated, page.Total, page.TotalBytes, err = db.searchRanges(q, name, splits, after); err != nil {
+					return ListPage{}, err
+				}
+			}
+		}
+		if !ranged {
+			err = db.listOnePass(q, name, inbox, afterCreated, afterID, &page, &ids, &lastCreated, &whole)
+		}
 		if err != nil {
 			return ListPage{}, err
 		}
-		if len(splits) > 0 {
-			ranged = true
-			after := searchAfter{set: q.After != "", created: afterCreated, id: afterID}
-			if ids, lastCreated, page.Total, page.TotalBytes, err = db.searchRanges(q, name, splits, after); err != nil {
-				return ListPage{}, err
-			}
+		if db.afterPageIDs != nil {
+			db.afterPageIDs()
 		}
-	}
-	if !ranged {
-		err = db.listOnePass(q, name, inbox, afterCreated, afterID, &page, &ids, &lastCreated, &whole)
-	}
-	if err != nil {
-		return ListPage{}, err
-	}
-	if page.Shares, err = db.fetchPagePieces(ids, q.MaxFiles, q.MaxPageFiles); err != nil {
-		return ListPage{}, err
+		if page.Shares, err = db.fetchPagePieces(ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+			return ListPage{}, err
+		}
+		if len(page.Shares) > 0 || len(ids) == 0 {
+			break
+		}
+		if try == listRereads {
+			return ListPage{}, errors.New("list: every share of the page was deleted while it was read")
+		}
 	}
 	if whole {
 		page.Total = len(page.Shares)
@@ -230,9 +247,9 @@ const (
 	// and searchSamples how many names the cuts are chosen among.
 	searchRangeCount = 16
 	searchSamples    = 64
-	// searchReaders is how many ranges are read at once: every pooled read
-	// connection, each held for one range, so a short read that arrives
-	// meanwhile waits for one range to end and never for the search.
+	// searchReaders is how many ranges one search reads at once, each a
+	// piece (readPieces), so every search together with every listing holds
+	// pieceConns read connections at most.
 	searchReaders = 8
 	// searchWindowMax is the offset plus limit up to which a search is read
 	// in ranges: every range answers its own first offset+limit matches.
@@ -315,6 +332,16 @@ type searchAfter struct {
 	id      string
 }
 
+// listRereads is how many times List reads again a page whose every share
+// was deleted between its ids and its rows.
+const listRereads = 8
+
+// inSearchWindow reports whether a search's offset and limit are within what
+// is read in ranges.
+func inSearchWindow(offset, limit int) bool {
+	return offset >= 0 && limit >= 0 && offset <= searchWindowMax && limit <= searchWindowMax && offset+limit <= searchWindowMax
+}
+
 // searchRanges answers a name search's page ids, the creation time of the
 // last, and the totals over every match, reading the ranges splits cut the
 // account's names into searchReaders at a time. Each range answers its own
@@ -324,7 +351,8 @@ type searchAfter struct {
 // with few matches is read once, and from one more pass otherwise. The
 // ranges' rows are merged newest first and the page cut from them. Each
 // range is a read transaction of its own, so the totals can be a write
-// apart from the rows.
+// apart from the rows, and a share renamed from a range already read into
+// one not yet read is found in both: it is answered once.
 func (db *DB) searchRanges(q ListQuery, name string, splits []string, after searchAfter) (ids []string, lastCreated int64, total int, totalBytes int64, err error) {
 	type row struct {
 		id      string
@@ -395,6 +423,7 @@ func (db *DB) searchRanges(q ListQuery, name string, splits []string, after sear
 		}
 		return cmp.Compare(b.id, a.id)
 	})
+	merged = slices.CompactFunc(merged, func(a, b row) bool { return a.id == b.id })
 	if !after.set {
 		merged = merged[min(q.Offset, len(merged)):]
 	}
@@ -479,6 +508,7 @@ func fetchRows(tx *sql.Tx, ids []string) ([]*Share, error) {
 	for _, id := range ids {
 		if d := byID[id]; d != nil {
 			order = append(order, d)
+			delete(byID, id)
 		}
 	}
 	return order, nil
@@ -655,8 +685,9 @@ func sharesOut(order []*Share, maxFiles int) []Share {
 // pieceRows is how many shares one piece of a page read in pieces holds, and
 // pieceReaders how many pieces of one page are read at once. A piece is a
 // read transaction of its own on a pooled read connection, so a page's cold
-// disk reads run several at a time, and a short read (an /api/me, a sign-in)
-// waits behind one piece at most, never behind a whole page.
+// disk reads run several at a time; every piece waits for one of the
+// pieceConns slots first (readPieces), never in the pool's own queue, where
+// the short reads wait.
 const (
 	pieceRows    = 64
 	pieceReaders = 4
@@ -670,8 +701,9 @@ const (
 // write between two pages. A page of one piece is one transaction. When the
 // page's file budget can run out before its last share (ids times maxFiles is
 // over pageFiles), the windows need every share's files counter first, so the
-// rows are read in pieces, the windows planned, and then what hangs off the
-// rows is read in pieces.
+// rows are read in pieces and the windows planned from their counters; each
+// piece then reads its rows again with what hangs off them, so a row and its
+// files are still one moment's, and a share deleted since is left out.
 func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -702,41 +734,73 @@ func (db *DB) fetchPagePieces(ids []string, maxFiles, pageFiles int) ([]Share, e
 	if err != nil {
 		return nil, err
 	}
-	order := slices.Concat(rows...)
-	windows := planWindows(order, maxFiles, pageFiles)
-	pieces = (len(order) + pieceRows - 1) / pieceRows
+	planned := slices.Concat(rows...)
+	windows := planWindows(planned, maxFiles, pageFiles)
+	pieces = (len(planned) + pieceRows - 1) / pieceRows
+	rows = make([][]*Share, pieces)
 	err = db.readPieces(pieces, pieceReaders, func(tx *sql.Tx, p int) error {
-		lo, hi := p*pieceRows, min((p+1)*pieceRows, len(order))
-		return fetchChildren(tx, order[lo:hi], windows[lo:hi], true)
+		lo, hi := p*pieceRows, min((p+1)*pieceRows, len(planned))
+		ids := make([]string, 0, hi-lo)
+		window := make(map[string]int, hi-lo)
+		for i, d := range planned[lo:hi] {
+			ids = append(ids, d.ID)
+			window[d.ID] = windows[lo+i]
+		}
+		order, err := fetchRows(tx, ids)
+		if err != nil {
+			return err
+		}
+		held := make([]int, len(order))
+		for i, d := range order {
+			held[i] = window[d.ID]
+		}
+		rows[p] = order
+		return fetchChildren(tx, order, held, true)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return sharesOut(order, maxFiles), nil
+	return sharesOut(slices.Concat(rows...), maxFiles), nil
 }
 
 // readPieces runs fn for each piece 0..pieces-1, each in a read transaction
 // of its own, readers at a time, and answers the first error; a piece not
-// yet started when one fails is not run.
+// yet started when one fails is not run. Each piece holds one of the
+// database's pieceConns slots while it reads.
 func (db *DB) readPieces(pieces, readers int, fn func(tx *sql.Tx, piece int) error) error {
 	if pieces == 1 {
 		return db.read(func(tx *sql.Tx) error { return fn(tx, 0) })
 	}
 	var (
-		next   atomic.Int64
-		failed atomic.Bool
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		first  error
+		next     atomic.Int64
+		failed   atomic.Bool
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		first    error
+		panicked any
 	)
 	for range min(readers, pieces) {
 		wg.Go(func() {
+			// A panic in a piece is raised again on the caller's goroutine,
+			// where a request's recovery answers it; left here it would end
+			// the process.
+			defer func() {
+				if r := recover(); r != nil {
+					failed.Store(true)
+					mu.Lock()
+					if panicked == nil {
+						panicked = fmt.Sprintf("%v\n%s", r, debug.Stack())
+					}
+					mu.Unlock()
+				}
+			}()
 			for !failed.Load() {
 				p := int(next.Add(1)) - 1
 				if p >= pieces {
 					return
 				}
-				if err := db.read(func(tx *sql.Tx) error { return fn(tx, p) }); err != nil {
+				err := db.readPiece(func(tx *sql.Tx) error { return fn(tx, p) })
+				if err != nil {
 					failed.Store(true)
 					mu.Lock()
 					if first == nil {
@@ -749,5 +813,16 @@ func (db *DB) readPieces(pieces, readers int, fn func(tx *sql.Tx, piece int) err
 		})
 	}
 	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
 	return first
+}
+
+// readPiece is read holding one of the piece slots, which it gives back
+// however fn ends.
+func (db *DB) readPiece(fn func(tx *sql.Tx) error) error {
+	db.pieceSlots <- struct{}{}
+	defer func() { <-db.pieceSlots }()
+	return db.read(fn)
 }

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"fmt"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -224,8 +226,19 @@ func (h *handler) resolvedRows(shares []metadb.Share) []shareOut {
 	}
 	var next atomic.Int64
 	var wg sync.WaitGroup
+	var panicked atomic.Pointer[string]
 	for range rowWorkers {
 		wg.Go(func() {
+			// A panic in a row is raised again on the request's goroutine,
+			// where recoverPanics answers it; left here it would end the
+			// process.
+			defer func() {
+				if r := recover(); r != nil {
+					next.Store(int64(len(shares)))
+					msg := fmt.Sprintf("%v\n%s", r, debug.Stack())
+					panicked.CompareAndSwap(nil, &msg)
+				}
+			}()
 			for {
 				i := int(next.Add(1)) - 1
 				if i >= len(shares) {
@@ -236,6 +249,9 @@ func (h *handler) resolvedRows(shares []metadb.Share) []shareOut {
 		})
 	}
 	wg.Wait()
+	if msg := panicked.Load(); msg != nil {
+		panic(*msg)
+	}
 	return out
 }
 

@@ -79,6 +79,17 @@ var retiredObjects = []struct{ typ, name string }{
 	{"index", "files_sha"},
 }
 
+// deferredObjects are additive indexes whose build reads a whole table of an
+// existing volume. The base schema holds each, so a fresh volume is born
+// with it; an existing volume gains it from BuildDeferred, which the server
+// runs in the background once its listener is open, so the updater's health
+// wait never includes the build. Every statement that an index here serves
+// answers the same without it, by a longer read. shares_copying is the index
+// of the shares whose duplication is unfinished, which every boot reads.
+var deferredObjects = []struct{ name, create string }{
+	{"shares_copying", `CREATE INDEX IF NOT EXISTS shares_copying ON shares(copying_from) WHERE copying_from IS NOT NULL`},
+}
+
 // additiveObjects run after additiveColumns; each is idempotent.
 var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS shares_owner_search ON shares(owner, inbox, name_lower, created_at DESC, id DESC, bytes)`,
@@ -87,7 +98,6 @@ var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS tokens_client ON tokens(client_version, username)`,
 	`CREATE INDEX IF NOT EXISTS tokens_via ON tokens(via_token)`,
 	`CREATE INDEX IF NOT EXISTS shares_pending ON shares(owner) WHERE files > committed`,
-	`CREATE INDEX IF NOT EXISTS shares_copying ON shares(copying_from) WHERE copying_from IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS files_committed ON files(share_id, committed_at) WHERE pending = 0`,
 	`CREATE TABLE IF NOT EXISTS push_state (owner TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (owner, kind)) STRICT, WITHOUT ROWID`,
@@ -294,6 +304,51 @@ func ensureAdditive(tx *sql.Tx) error {
 		}
 	}
 	return ensureEveryone(tx, time.Now())
+}
+
+// BuildDeferred builds each deferred index the volume lacks, in one write,
+// and answers how many it built; a volume holding them all costs one read.
+// Every write waits for the build meanwhile. Never run on an OpenAsIs
+// volume.
+func (db *DB) BuildDeferred() (int, error) {
+	missing := func(tx *sql.Tx) ([]string, error) {
+		var creates []string
+		for _, o := range deferredObjects {
+			var n int
+			if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, o.name).Scan(&n); err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				creates = append(creates, o.create)
+			}
+		}
+		return creates, nil
+	}
+	var creates []string
+	if err := db.read(func(tx *sql.Tx) (err error) {
+		creates, err = missing(tx)
+		return err
+	}); err != nil || len(creates) == 0 {
+		return 0, err
+	}
+	built := 0
+	err := db.write(func(tx *sql.Tx) error {
+		creates, err := missing(tx)
+		if err != nil {
+			return err
+		}
+		for _, q := range creates {
+			if _, err := tx.Exec(q); err != nil {
+				return fmt.Errorf("build deferred index: %w", err)
+			}
+		}
+		built = len(creates)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return built, nil
 }
 
 // DropRetired drops each retired object the volume still holds, in one

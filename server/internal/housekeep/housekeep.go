@@ -68,7 +68,7 @@ type Pass struct {
 	// a loop of its own (RunBackup), so a copy that takes hours on a large
 	// database does not hold the pass's other steps for as long.
 	BackupApart bool
-	Now     func() time.Time
+	Now         func() time.Time
 	// Alive answers whether a share's sender has reported preparing one of
 	// its files after since (the api's preparing tracker). A share so
 	// reported on is as alive to the empty sweep as one whose part grew: the
@@ -454,8 +454,8 @@ func (p *Pass) expireRecovered(now time.Time) {
 // with its own journal row (metadb.DeleteExpiredShares, bounded by
 // metadb.ExpiredBatchBudget and ExpiredBatchMax), and only then do that
 // batch's directories go, expiryDirWorkers at a time, while the next
-// batch's rows are deleted: the directories of one batch are being removed
-// and those of one more wait, so the rows never run more than two batches
+// batch's rows are deleted: the sweep hands a batch over only once the
+// batch before it is done, so the rows never run more than two batches
 // ahead of the directories. A batch that fails
 // rolls back whole, so its shares are judged again one transaction each
 // (expireOneByOne): a share whose delete always fails then keeps only
@@ -478,7 +478,7 @@ func (p *Pass) sweepExpired(ctx context.Context, now time.Time, rows, dirs *time
 		n       int
 		dirErrs []error
 		errs    []error
-		batches = make(chan []string, 1)
+		batches = make(chan []string)
 		done    = make(chan struct{})
 	)
 	go func() {

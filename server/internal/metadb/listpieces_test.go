@@ -1,9 +1,12 @@
 package metadb
 
 import (
+	"database/sql"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -172,5 +175,130 @@ func TestCopyingSharesReadsItsPartialIndex(t *testing.T) {
 	plan := planOf(t, db, copyingSharesSQL)
 	if !strings.Contains(plan, "shares_copying") {
 		t.Fatalf("the plan does not use shares_copying:\n%s", plan)
+	}
+}
+
+// TestPiecesLeaveReadConnectionsForShortReads holds every piece slot and
+// expects a page's pieces to wait for one, without taking a read
+// connection, while a short read still gets its own at once.
+func TestPiecesLeaveReadConnectionsForShortReads(t *testing.T) {
+	db := openTest(t)
+	if pieceConns >= readConns {
+		t.Fatalf("pieceConns = %d leaves no read connection of the %d free", pieceConns, readConns)
+	}
+	for range pieceConns {
+		db.pieceSlots <- struct{}{}
+	}
+	var ran atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- db.readPieces(3, 3, func(*sql.Tx, int) error { ran.Add(1); return nil })
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if n := ran.Load(); n != 0 {
+		t.Fatalf("%d pieces ran with every slot held", n)
+	}
+	if got := db.r.Stats().InUse; got != 0 {
+		t.Fatalf("%d read connections in use by pieces that wait for a slot", got)
+	}
+	if err := db.read(func(tx *sql.Tx) error { var n int; return tx.QueryRow(`SELECT 1`).Scan(&n) }); err != nil {
+		t.Fatalf("a short read beside waiting pieces: %v", err)
+	}
+	for range pieceConns {
+		<-db.pieceSlots
+	}
+	if err := <-done; err != nil || ran.Load() != 3 {
+		t.Fatalf("pieces after the slots freed: ran %d, err %v", ran.Load(), err)
+	}
+}
+
+// TestAPageWhoseSharesWereAllDeletedIsReadAgain deletes every share of a
+// page between the read of its ids and the read of its rows, and expects the
+// shares after them, never an empty page: an empty page ends a walk.
+func TestAPageWhoseSharesWereAllDeletedIsReadAgain(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	var ids []string
+	for i := range 3 {
+		d := mustShare(t, db, CreateOptions{Name: fmt.Sprintf("share %d", i), Owner: "alice", CreatedAt: at.Add(time.Duration(i) * time.Second)})
+		ids = append(ids, d.ID)
+	}
+	reads := 0
+	db.afterPageIDs = func() {
+		if reads++; reads > 1 {
+			return
+		}
+		for _, id := range ids[1:] {
+			if err := db.DeleteShare(id); err != nil {
+				t.Errorf("delete %s: %v", id, err)
+			}
+		}
+	}
+	page, err := db.List(ListQuery{Owner: "alice", Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Shares) != 1 || page.Shares[0].ID != ids[0] || page.NextCursor != "" {
+		t.Fatalf("page = %d shares, cursor %q; want the one share left and no cursor", len(page.Shares), page.NextCursor)
+	}
+	if reads != 2 {
+		t.Fatalf("the ids were read %d times, want 2", reads)
+	}
+}
+
+func TestASearchWindowCannotOverflow(t *testing.T) {
+	for _, c := range []struct {
+		offset, limit int
+		want          bool
+	}{{0, 100, true}, {searchWindowMax - 100, 100, true}, {searchWindowMax, 1, false}, {math.MaxInt, 100, false}, {100, math.MaxInt, false}, {-1, 100, false}} {
+		if got := inSearchWindow(c.offset, c.limit); got != c.want {
+			t.Errorf("inSearchWindow(%d, %d) = %v, want %v", c.offset, c.limit, got, c.want)
+		}
+	}
+}
+
+// TestAnIDNamedTwiceIsFetchedOnce expects a row once however often its id is
+// asked for: a row listed twice would be handed its files twice.
+func TestAnIDNamedTwiceIsFetchedOnce(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "one", Owner: "alice", CreatedAt: at})
+	commit(t, db, d.ID, "a.txt", 1)
+	err := db.read(func(tx *sql.Tx) error {
+		order, err := fetchRows(tx, []string{d.ID, d.ID})
+		if err != nil {
+			return err
+		}
+		if len(order) != 1 {
+			t.Fatalf("fetchRows answered %d rows for one share named twice", len(order))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAPanicInAPieceReachesTheCaller expects a piece's panic on the calling
+// goroutine, where a request's recovery answers it, with every slot given
+// back.
+func TestAPanicInAPieceReachesTheCaller(t *testing.T) {
+	db := openTest(t)
+	func() {
+		defer func() {
+			if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), "piece 1 broke") {
+				t.Fatalf("recovered %v, want the piece's panic", r)
+			}
+		}()
+		_ = db.readPieces(4, 2, func(_ *sql.Tx, p int) error {
+			if p == 1 {
+				panic("piece 1 broke")
+			}
+			return nil
+		})
+		t.Fatal("readPieces returned")
+	}()
+	if n := len(db.pieceSlots); n != 0 {
+		t.Fatalf("%d piece slots still held", n)
 	}
 }

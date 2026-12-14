@@ -520,13 +520,14 @@ func bootListShares(db *metadb.DB, store *sharefs.FS) (sharefs.BootWork, bool) {
 	return work, true
 }
 
-// dropRetired drops the objects metadb retires (metadb.DropRetired) in the
-// background once the listener is open, so the updater's health wait never
-// includes it, and logs what it dropped and how long it took. A shutdown
+// dropRetired drops the objects metadb retires (metadb.DropRetired) and
+// builds the indexes it defers (metadb.BuildDeferred) in the background once
+// the listener is open, so the updater's health wait never includes either,
+// and logs what it dropped or built and how long it took. A shutdown
 // waits housekeepStopLimit for it as for the rest of the background work
-// (closeVolume). A drop still running then is cut off with the process: the
-// volume stays as it was, no clean close is recorded, and the next boot
-// drops it again.
+// (closeVolume). A drop or a build still running then is cut off with the
+// process: the volume stays as it was, no clean close is recorded, and the
+// next boot does it again.
 func (u upkeep) dropRetired(db *metadb.DB) {
 	u.background(func() {
 		start := time.Now()
@@ -537,6 +538,14 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 		}
 		if n > 0 {
 			log.Printf("retired objects: dropped %d in %s", n, bootDuration(time.Since(start)))
+		}
+		start = time.Now()
+		if n, err = db.BuildDeferred(); err != nil {
+			log.Printf("deferred indexes: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Printf("deferred indexes: built %d in %s", n, bootDuration(time.Since(start)))
 		}
 	})
 }
@@ -589,7 +598,12 @@ func (u upkeep) startBackup(ctx context.Context) {
 		for {
 			res := u.pass.RunBackup(ctx)
 			for _, line := range res.Lines() {
-				log.Print(line)
+				if !res.Cancelled || strings.HasPrefix(line, "backup:") {
+					log.Print(line)
+				}
+			}
+			if res.Cancelled {
+				log.Print("backup: stopped for shutdown")
 			}
 			if res.BackedUp && res.Took >= time.Second {
 				log.Printf("backup: %s", bootDuration(res.Took))
