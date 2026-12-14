@@ -197,9 +197,9 @@ func (p *pusher) shareAddedMessage(n metadb.Notice, now time.Time) (m pushseal.M
 }
 
 // noticeActor is how n names the person who acted, as recipient may be
-// told: their name (the company login's, else the administrator's), else their username, when recipient sees them
-// (an administrator sees anyone; the owner of the share is always named to
-// a grantee), and "" otherwise. The push and the Shared with me feed's
+// told: their name (the company login's, else the administrator's), else
+// their username, when recipient sees them (an administrator sees anyone;
+// the owner of the share is always named to a grantee), and "" otherwise. The push and the Shared with me feed's
 // notify entries both name the person through it.
 func noticeActor(db *metadb.DB, recipient metadb.User, n metadb.Notice, owner string) (string, error) {
 	if n.Actor == "" {

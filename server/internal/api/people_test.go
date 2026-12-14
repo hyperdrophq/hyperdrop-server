@@ -1178,3 +1178,44 @@ func TestEveryListNamesAnAccountByItsAdminSetName(t *testing.T) {
 		t.Fatalf("the notice names its actor %q, %v; want Alice Lane", actor, err)
 	}
 }
+
+// An identity whose provider gave no name does not hide the administrator's:
+// the people search, a share's people and a group's members all name the
+// account by the administrator's name.
+func TestAnIdentityWithoutANameShowsTheAdminSetName(t *testing.T) {
+	p := newPeopleFix(t)
+	if err := p.f.db.BindIdentity(metadb.Identity{ProviderID: p.login, Subject: "U-erin", Username: "erin"}, false, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	display := "Erin Admin"
+	if _, err := p.f.db.UpdateUser("erin", metadb.Settings{DisplayName: &display}); err != nil {
+		t.Fatal(err)
+	}
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"erin"}]}`)
+
+	rec := p.do(t, "GET", "/api/people?q=eri", "alice", "")
+	var found struct {
+		People []struct{ Username, DisplayName string }
+	}
+	unmarshal(t, rec, &found)
+	if len(found.People) != 1 || found.People[0].Username != "erin" || found.People[0].DisplayName != display {
+		t.Fatalf("people search = %s", rec.Body)
+	}
+	if got := rowOf(t, p.list(t, "alice"), "erin")["displayName"]; got != display {
+		t.Fatalf("the share's people name erin %v", got)
+	}
+	rec = p.do(t, "GET", "/api/groups/"+p.design.ID, "admin", "")
+	var group struct {
+		Members []struct{ Username, DisplayName string }
+	}
+	unmarshal(t, rec, &group)
+	var ok bool
+	for _, m := range group.Members {
+		if m.Username == "erin" {
+			ok = m.DisplayName == display
+		}
+	}
+	if !ok {
+		t.Fatalf("group members = %s", rec.Body)
+	}
+}

@@ -94,7 +94,7 @@ func (db *DB) DisplayNames(names []string) (out map[string]string, err error) {
 		return out, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT j.value, `+nameOfAccount("j.value", "(SELECT x.display_name FROM users x WHERE x.username = j.value)")+
+		rows, err := tx.Query(`SELECT j.value, `+nameOfAccount("j.value", adminNameOf("j.value"))+
 			` FROM json_each(?) j`, idSet(names))
 		if err != nil {
 			return err

@@ -80,9 +80,14 @@ func nameOfAccount(username, adminName string) string {
 	return `coalesce(nullif(` + identityNameOf(username) + `, ''), ` + adminName + `, '')`
 }
 
+// adminNameOf is users.display_name of the account whose username is the
+// SQL expression username, for a statement whose rows are not users rows.
+func adminNameOf(username string) string {
+	return `(SELECT x.display_name FROM users x WHERE x.username = ` + username + `)`
+}
+
 // displayNameOf is the name of the account u, a row of users, "" for none.
-const displayNameOf = `coalesce(nullif((SELECT i.display_name FROM user_identities i WHERE i.username = u.username
-	ORDER BY i.bound_at, i.provider_id LIMIT 1), ''), u.display_name, '')`
+var displayNameOf = nameOfAccount("u.username", "u.display_name")
 
 // seenOf is seenCond for the viewer and the column or placeholder other.
 func seenOf(other string) string { return strings.Replace(seenCond, "%s", other, 1) }

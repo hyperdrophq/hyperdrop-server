@@ -629,7 +629,7 @@ func (db *DB) Grants(shareID string) (out []Grant, err error) {
 
 // grantsTx reads the share's grants inside tx.
 func grantsTx(tx *sql.Tx, s grantShare) ([]Grant, error) {
-	rows, err := tx.Query(`SELECT 'user', u.username, `+nameOfAccount("u.username", "(SELECT x.display_name FROM users x WHERE x.username = u.username)")+`, u.can_add, u.can_edit, u.can_share,
+	rows, err := tx.Query(`SELECT 'user', u.username, `+nameOfAccount("u.username", adminNameOf("u.username"))+`, u.can_add, u.can_edit, u.can_share,
 			u.granted_by, u.granted_at, 0
 		FROM share_user_grants u WHERE u.share_id = ?
 		UNION ALL
