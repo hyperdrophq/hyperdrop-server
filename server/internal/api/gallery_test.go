@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -333,12 +334,6 @@ func TestTheViewerFollowsTheHand(t *testing.T) {
 		`<div class="swipe" id="lbswipe"><div class="way">`,
 		`swipe.addEventListener("scroll", function(){`,
 		`panMove(off * (off < 0 ? pan.wNext : pan.wPrev) / half);`,
-		// A stop that comes or goes leaves the box on its middle stop: WebKit
-		// keeps a box on the stop it counts to, which would be an end.
-		"stopNext.classList.toggle(\"off\", i === state.shown.length - 1);\n" +
-			"  // A browser may keep the box on the stop it counts to rather than the one\n" +
-			"  // it stands on, so a stop that comes or goes can carry it to an end.\n" +
-			"  swipeRest();\n",
 		// A photo magnifies under two fingers and on a second tap.
 		`function pinchMove(a, b){`,
 		`if (again) { zoomToggle(g.x0, g.y0); return; }`,
@@ -346,6 +341,14 @@ func TestTheViewerFollowsTheHand(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("gallery page misses %q", want)
 		}
+	}
+	// A stop that comes or goes leaves the box on its middle stop: WebKit
+	// keeps a box on the stop it counts to, which would be an end. The page
+	// is served without its script's comments, so only blank lines part the
+	// two statements.
+	rest := regexp.MustCompile(`stopNext\.classList\.toggle\("off", i === state\.shown\.length - 1\);\s*swipeRest\(\);`)
+	if !rest.MatchString(body) {
+		t.Fatalf("gallery page misses %s", rest)
 	}
 }
 
