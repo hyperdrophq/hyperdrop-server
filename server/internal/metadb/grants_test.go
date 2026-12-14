@@ -708,3 +708,66 @@ func TestALargeActsNoticesDoNotHoldBackAnotherAct(t *testing.T) {
 		t.Fatalf("the second notice = %+v, want bob's of the later act", got[1])
 	}
 }
+
+// A page of share ids is counted in one statement and agrees with GrantCount
+// for every id: people and groups both counted, a share with no grant absent,
+// an id naming no share absent, and an empty page asks nothing.
+func TestGrantCountsIsOneStatementForAPage(t *testing.T) {
+	db, s := sharingServer(t)
+	put(t, db, s.ID, by("alice"), person("bob", Rights{}), person("carol", Rights{Add: true}), toGroup(EveryoneID, Rights{}))
+	ids := []string{s.ID}
+	for i := 0; i < 499; i++ {
+		other := mustShare(t, db, CreateOptions{Name: "n", Owner: "alice"})
+		if i%3 == 0 {
+			put(t, db, other.ID, by("alice"), person("bob", Rights{}))
+		}
+		ids = append(ids, other.ID)
+	}
+	ids = append(ids, "0123456789abcdef0123456789abcdef")
+	got, err := db.GrantCounts(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		want, err := db.GrantCount(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[id] != want {
+			t.Fatalf("GrantCounts[%s] = %d, GrantCount = %d", id, got[id], want)
+		}
+		if _, present := got[id]; present == (want == 0) {
+			t.Fatalf("share %s with %d grants: present = %v", id, want, present)
+		}
+	}
+	if got[s.ID] != 3 {
+		t.Fatalf("the first share counts %d, want 3", got[s.ID])
+	}
+	if none, err := db.GrantCounts(nil); err != nil || len(none) != 0 {
+		t.Fatalf("an empty page = %v, %v", none, err)
+	}
+}
+
+// The page's count reads each grants table by its primary key on the share
+// id, never scanning the table.
+func TestGrantCountsReadsTheGrantIndexes(t *testing.T) {
+	db, _ := sharingServer(t)
+	rows, err := db.r.Query(`EXPLAIN QUERY PLAN `+grantCountsQuery(3), "a", "b", "c", "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if strings.Contains(plan, "SCAN share_user_grants") || strings.Contains(plan, "SCAN share_group_grants") {
+		t.Fatalf("the page's count scans a grants table:\n%s", plan)
+	}
+	t.Logf("plan:\n%s", plan)
+}

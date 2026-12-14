@@ -624,7 +624,7 @@ func TestAQuietWaitAnswersHowFarItLooked(t *testing.T) {
 
 // referenceChangeEntries builds the grantee feed's entries one share at a
 // time through the single-share rules (granteeAccess, granteeRow,
-// noticeActor): the batched sharedChangeEntries answers exactly this.
+// peopleOf, noticeActor): the batched sharedChangeEntries answers exactly this.
 func referenceChangeEntries(t *testing.T, h *handler, u metadb.User, changes []metadb.GrantChange) []sharedChange {
 	t.Helper()
 	out := make([]sharedChange, 0, len(changes))
@@ -640,6 +640,7 @@ func referenceChangeEntries(t *testing.T, h *handler, u metadb.User, changes []m
 			continue
 		}
 		so := h.granteeRow(h.viewFrom(d), shareAccess{Access: a, Caller: u})
+		so.People = h.peopleOf(d.ID)
 		entry := sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify}
 		if c.Notify {
 			at := c.At

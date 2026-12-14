@@ -505,3 +505,90 @@ func TestAnUnnamedListingIsTitledByItsFileCount(t *testing.T) {
 		t.Fatalf("the listing of one unnamed file is not titled \"1 file\":\n%s", body)
 	}
 }
+
+// Every share row the server answers carries how many people and groups the
+// share is shared with: the owner's listing, change feed and single read,
+// and the same total on the rows of someone it is shared with. A share
+// shared with nobody has no people key.
+func TestEveryShareRowCarriesItsPeopleCount(t *testing.T) {
+	p := newPeopleFix(t)
+	s1 := p.share
+	s2 := p.newShare(t, "alice", "Roadmap")
+	p.add(t, "alice", `{"people":[{"kind":"user","name":"bob"},{"kind":"group","name":"`+p.design.ID+`"}]}`)
+
+	peopleOf := func(t *testing.T, row map[string]any) (any, bool) {
+		t.Helper()
+		v, ok := row["people"]
+		return v, ok
+	}
+	byID := func(t *testing.T, rows []any, id string) map[string]any {
+		t.Helper()
+		for _, r := range rows {
+			if m := r.(map[string]any); m["id"] == id {
+				return m
+			}
+		}
+		t.Fatalf("no row for %s in %v", id, rows)
+		return nil
+	}
+	want := func(t *testing.T, where string, row map[string]any, n float64) {
+		t.Helper()
+		if got, ok := peopleOf(t, row); !ok || got != n {
+			t.Fatalf("%s: people = %v (present %v), want %v", where, got, ok, n)
+		}
+	}
+
+	list := p.shareRead(t, "/api/shares", "alice")["shares"].([]any)
+	want(t, "owner listing s1", byID(t, list, s1), 2)
+	if got, ok := peopleOf(t, byID(t, list, s2)); ok {
+		t.Fatalf("owner listing s2 answers people = %v", got)
+	}
+
+	feed := p.shareRead(t, "/api/shares/changes?since=0", "alice")["changes"].([]any)
+	var feedRows []any
+	for _, c := range feed {
+		if sh, ok := c.(map[string]any)["share"]; ok {
+			feedRows = append(feedRows, sh)
+		}
+	}
+	want(t, "owner feed s1", byID(t, feedRows, s1), 2)
+	if got, ok := peopleOf(t, byID(t, feedRows, s2)); ok {
+		t.Fatalf("owner feed s2 answers people = %v", got)
+	}
+
+	want(t, "owner read s1", p.shareRead(t, "/api/shares/"+s1, "alice"), 2)
+	want(t, "grantee read s1", p.shareRead(t, "/api/shares/"+s1, "bob"), 2)
+
+	swm := p.swmList(t, "bob", "")
+	want(t, "grantee listing s1", byID(t, swm["shares"].([]any), s1), 2)
+	cursor := swm["cursor"].(string)
+	ch := p.swmChanges(t, "bob", "0", "")
+	if len(ch.Changes) == 0 {
+		t.Fatalf("grantee feed from 0 is empty")
+	}
+	var seen bool
+	for _, c := range ch.Changes {
+		if c.Share != nil && c.Share["id"] == s1 {
+			want(t, "grantee feed s1", c.Share, 2)
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("grantee feed names no s1: %+v", ch)
+	}
+
+	if rec := p.do(t, "DELETE", "/api/shares/"+s1+"/people/group/"+p.design.ID, "alice", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove group = %d %s", rec.Code, rec.Body)
+	}
+	ch = p.swmChanges(t, "bob", cursor, "")
+	seen = false
+	for _, c := range ch.Changes {
+		if c.Share != nil && c.Share["id"] == s1 {
+			want(t, "grantee feed s1 after the group went", c.Share, 1)
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("grantee feed after the removal names no s1: %+v", ch)
+	}
+}

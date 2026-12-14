@@ -621,6 +621,49 @@ func (db *DB) GrantCount(shareID string) (n int, err error) {
 	return n, err
 }
 
+// GrantCounts is GrantCount for a page of shares in one statement: each id's
+// person grants plus group grants, a group one. A share with no grant is
+// absent from the answer, and an empty page runs no statement. Each arm
+// searches its table's primary key on share_id.
+func (db *DB) GrantCounts(shareIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(shareIDs))
+	if len(shareIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, 2*len(shareIDs))
+	for range 2 {
+		for _, id := range shareIDs {
+			args = append(args, id)
+		}
+	}
+	err := db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(grantCountsQuery(len(shareIDs)), args...)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var id string
+			var n int
+			if err := rows.Scan(&id, &n); err != nil {
+				return err
+			}
+			out[id] = n
+			return nil
+		})
+	})
+	return out, err
+}
+
+// grantCountsQuery is GrantCounts' statement for a page of n ids, whose
+// arguments are the ids once for each arm.
+func grantCountsQuery(n int) string {
+	in := "(" + strings.TrimSuffix(strings.Repeat("?,", n), ",") + ")"
+	return `SELECT share_id, count(*) FROM (
+		SELECT share_id FROM share_user_grants WHERE share_id IN ` + in + `
+		UNION ALL
+		SELECT share_id FROM share_group_grants WHERE share_id IN ` + in + `) GROUP BY share_id`
+}
+
 // Grants answers the share's grants, oldest first, or ErrNotFound for an id
 // naming no share. On a linked share every switch answers false.
 func (db *DB) Grants(shareID string) (out []Grant, err error) {

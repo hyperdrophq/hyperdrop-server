@@ -64,6 +64,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	for _, d := range shares {
 		byID[d.ID] = d
 	}
+	people := h.peopleCounts(ids)
 	out := make([]changeOut, 0, len(batch.Changes))
 	for _, c := range batch.Changes {
 		if c.Owner != u.Username {
@@ -78,6 +79,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		so := h.resolvedRow(h.viewFrom(d))
+		so.People = people[d.ID]
 		out = append(out, changeOut{Share: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

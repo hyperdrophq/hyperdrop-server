@@ -1,9 +1,11 @@
 package api
 
 import (
+	"log"
+	"time"
+
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/mimetype"
-	"time"
 )
 
 // shareOut is the sanitized share view for API responses: passwordHash
@@ -109,10 +111,12 @@ type shareOut struct {
 	Owner     string     `json:"owner,omitempty"`
 	OwnerName string     `json:"ownerName,omitempty"`
 	Rights    *rightsOut `json:"rights,omitempty"`
-	// People is how many people and groups the share is shared with, set
-	// by getShare alone, for the owner, paused or not (metadb.GrantCount);
-	// absent when none. Never on a listing, the change feed,
-	// the watch or a grantee's row.
+	// People is how many people and groups the share is shared with, every
+	// grant counted, paused or not, a group one; absent when none. The
+	// owner and anyone it is shared with read the same total. It is set on
+	// the rows of the owner's listing, change feed and single read and of
+	// the same three for a grantee (peopleCounts, peopleOf), never by
+	// toShareOut, and the other answers that carry a share leave it out.
 	People int `json:"people,omitempty"`
 }
 
@@ -253,7 +257,31 @@ func granteeFields(so shareOut) shareOut {
 		Copying: so.Copying, Text: so.Text,
 		Files: so.Files, Folders: so.Folders,
 		FileCount: so.FileCount, FilesTruncated: so.FilesTruncated, TotalSize: so.TotalSize,
+		People: so.People,
 	}
+}
+
+// peopleCounts is the people count of each share of a page, one statement
+// (metadb.GrantCounts); a share with none is absent. A read that fails is
+// logged and leaves every count out, as the rows are still worth answering.
+func (h *handler) peopleCounts(ids []string) map[string]int {
+	counts, err := h.db.GrantCounts(ids)
+	if err != nil {
+		log.Printf("counting the people of %d shares: %v", len(ids), err)
+		return map[string]int{}
+	}
+	return counts
+}
+
+// peopleOf is the people count of one share, 0 when it has none or the read
+// fails (logged).
+func (h *handler) peopleOf(id string) int {
+	n, err := h.db.GrantCount(id)
+	if err != nil {
+		log.Printf("share %s: counting its people: %v", id, err)
+		return 0
+	}
+	return n
 }
 
 // contentRow is toShareOut plus the file-layer lookups of what the share

@@ -8,7 +8,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -402,25 +401,21 @@ func (h *handler) admitCreated(u metadb.User, d metadb.Share, req *createShareRe
 // shareFor refuses everyone else, an admin included. It is the one route
 // that answers `password`, to the owner alone and under no-store; a copy
 // that does not open leaves it out and the share reads as set. The owner's
-// answer also counts the people and groups the share is shared with
-// (people), one indexed statement.
+// answer, and a grantee's, also counts the people and groups the share is
+// shared with (people), one indexed statement.
 func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	v, a, ok := h.shareForReq(w, r, rightView, h.view)
 	if !ok {
 		return
 	}
 	if !a.Owner {
-		writeJSON(w, http.StatusOK, h.granteeRow(v, a))
+		row := h.granteeRow(v, a)
+		row.People = h.peopleOf(v.ID)
+		writeJSON(w, http.StatusOK, row)
 		return
 	}
 	out := h.resolvedRow(v)
-	// The count is decoration on the read: one that fails is logged and
-	// left out, as GET /api/me treats its sharing fields.
-	if n, err := h.db.GrantCount(v.ID); err != nil {
-		log.Printf("share %s: counting its people: %v", v.ID, err)
-	} else {
-		out.People = n
-	}
+	out.People = h.peopleOf(v.ID)
 	if pw := h.readablePassword(v.Share); pw != "" {
 		out.Password = pw
 		w.Header().Set("Cache-Control", "no-store")
@@ -490,9 +485,16 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	ids := make([]string, 0, len(page.Shares))
+	for _, d := range page.Shares {
+		ids = append(ids, d.ID)
+	}
+	people := h.peopleCounts(ids)
 	out := make([]shareOut, 0, len(page.Shares))
 	for _, d := range page.Shares {
-		out = append(out, h.resolvedRow(h.viewFrom(d)))
+		row := h.resolvedRow(h.viewFrom(d))
+		row.People = people[d.ID]
+		out = append(out, row)
 	}
 	resp := map[string]any{
 		"shares": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,
@@ -524,6 +526,7 @@ func (h *handler) listLinked(u metadb.User, link links.ShareLink, q metadb.ListQ
 		return none
 	}
 	row := h.resolvedRow(v)
+	row.People = h.peopleOf(v.ID)
 	return map[string]any{"shares": []shareOut{row}, "total": 1, "offset": 0, "totalBytes": row.TotalSize}
 }
 

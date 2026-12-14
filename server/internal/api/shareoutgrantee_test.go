@@ -13,9 +13,9 @@ import (
 // on exactly the first.
 func TestEveryShareFieldIsTheOwnersOrAGrantees(t *testing.T) {
 	grantees := []string{"ID", "Name", "Folder", "Entry", "CreatedAt", "ModifiedAt", "ExpiresAt", "HasPoster",
-		"Media", "Listing", "LinksOff", "Copying", "Text", "Files", "Folders", "FileCount", "FilesTruncated", "TotalSize"}
+		"Media", "Listing", "LinksOff", "Copying", "Text", "Files", "Folders", "FileCount", "FilesTruncated", "TotalSize", "People"}
 	owners := []string{"HasPassword", "Password", "Inbox", "Note", "Closed", "MaxBytes", "MaxFiles", "Source",
-		"SourceMissing", "Sources", "Linked", "Notify", "SeenAt", "PinnedAt", "Incoming", "Pending", "Visitors", "People"}
+		"SourceMissing", "Sources", "Linked", "Notify", "SeenAt", "PinnedAt", "Incoming", "Pending", "Visitors"}
 	// Set on a grantee's row by granteeRowNamed itself, from the share and
 	// the caller's grant, never copied from the owner's row.
 	written := []string{"Owner", "OwnerName", "Rights"}

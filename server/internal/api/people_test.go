@@ -970,7 +970,8 @@ func (p *peopleFix) shareRead(t *testing.T, path, who string) map[string]any {
 
 // The owner's single-share read counts the share's people and groups, a
 // suspended person's grant included, and keeps the count while sharing with
-// people is paused; nobody else's read, and no list row, carries it.
+// people is paused. A grantee's read carries the same total
+// (TestEveryShareRowCarriesItsPeopleCount).
 func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 	p := newPeopleFix(t)
 	path := "/api/shares/" + p.share
@@ -985,18 +986,8 @@ func TestTheOwnersShareReadCountsItsPeople(t *testing.T) {
 	if got := p.shareRead(t, path, "alice")["people"]; got != float64(3) {
 		t.Fatalf("the owner's read answers people = %v, want 3", got)
 	}
-	if got, ok := p.shareRead(t, path, "bob")["people"]; ok {
-		t.Fatalf("bob's read answers people = %v", got)
-	}
-	list := p.shareRead(t, "/api/shares", "alice")
-	rows, _ := list["shares"].([]any)
-	if len(rows) == 0 {
-		t.Fatalf("alice's list = %v", list)
-	}
-	for _, r := range rows {
-		if got, ok := r.(map[string]any)["people"]; ok {
-			t.Fatalf("a list row answers people = %v", got)
-		}
+	if got := p.shareRead(t, path, "bob")["people"]; got != float64(3) {
+		t.Fatalf("bob's read answers people = %v, want the owner's 3", got)
 	}
 	if err := p.f.db.PauseSharing(time.Now()); err != nil {
 		t.Fatal(err)

@@ -61,11 +61,17 @@ func (h *handler) sharedWithMe(w http.ResponseWriter, r *http.Request) {
 		owners = append(owners, row.Share.Owner)
 	}
 	ownerNames := h.displayNamesOf(owners)
+	shareIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		shareIDs = append(shareIDs, row.Share.ID)
+	}
+	people := h.peopleCounts(shareIDs)
 	out := make([]sharedOut, 0, len(rows))
 	for _, row := range rows {
 		a := shareAccess{Access: row.Access, Caller: u}
 		so := sharedOut{shareOut: h.granteeRowNamed(h.viewFrom(row.Share), a, ownerNames[row.Share.Owner]),
 			GrantedAt: row.GrantedAt}
+		so.People = people[row.Share.ID]
 		if granterNamed(row.GrantedBy, u.Username, row.Share.Owner, seen) {
 			so.GrantedBy = row.GrantedBy
 		}
@@ -189,6 +195,11 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 		}
 	}
 	ownerNames := h.displayNamesOf(owners)
+	viewedIDs := make([]string, 0, len(viewed))
+	for id := range viewed {
+		viewedIDs = append(viewedIDs, id)
+	}
+	people := h.peopleCounts(viewedIDs)
 	actors = slices.Compact(slices.Sorted(slices.Values(actors)))
 	seen := map[string]bool{}
 	if len(actors) > 0 {
@@ -206,6 +217,7 @@ func (h *handler) sharedChangeEntries(u metadb.User, changes []metadb.GrantChang
 			continue
 		}
 		so := h.granteeRowNamed(h.viewFrom(d), shareAccess{Access: a, Caller: u}, ownerNames[d.Owner])
+		so.People = people[d.ID]
 		entry := sharedChange{Share: &so, Seq: c.Seq, Notify: c.Notify}
 		if c.Notify {
 			at := c.At
