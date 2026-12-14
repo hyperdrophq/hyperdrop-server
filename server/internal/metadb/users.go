@@ -72,6 +72,7 @@ type User struct {
 	SourceRoots       []string
 	Tokens            []Token
 	SignInOffAt       *time.Time // when an administrator turned sign-in off; nil = on (CanSignIn)
+	DisplayName       string     // the name an administrator gave the account; "" = none
 	TOTPStored        string     // the secret as the row holds it, sealed (totpseal.go); "" = off
 	TOTPConfirmedAt   *time.Time // nil while enrolment is unfinished
 	TOTPLastStep      int64
@@ -93,6 +94,9 @@ type Settings struct {
 	ClearAccountExpiry bool
 	SourceRoots        *[]string
 	Role               *string
+	// DisplayName sets the account's name; nil leaves it, "" clears it. The
+	// caller cleans the text (accountrule.CleanDisplayName).
+	DisplayName *string
 	// SignInOff turns the account's sign-in off or back on (setSignInOff),
 	// in the transaction that sets Password, so one edit can turn it on and
 	// give the account a password; an administrator holding the marker is
@@ -167,6 +171,24 @@ func asIsTokenCols(tx *sql.Tx) (string, error) {
 	return strings.Join(cols, ", "), nil
 }
 
+// asIsUserCols is the additive users columns scanUser reads after userCols,
+// each one a volume opened as is lacks reading as NULL.
+func asIsUserCols(tx *sql.Tx) (string, error) {
+	have, err := queryStrings(tx, `SELECT name FROM pragma_table_info('users')`)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, c := range []string{"sign_in_off_at", "display_name"} {
+		if slices.Contains(have, c) {
+			b.WriteString(", " + c)
+		} else {
+			b.WriteString(", NULL")
+		}
+	}
+	return b.String(), nil
+}
+
 // scanToken reads one row of scanUser's token query.
 func scanToken(rows *sql.Rows) (Token, error) {
 	var tok Token
@@ -200,15 +222,19 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	var expires, confirmed sql.NullInt64
 	var secret sql.NullString
 	var off sql.NullInt64
-	err := tx.QueryRow(`SELECT `+userCols+`, sign_in_off_at FROM users WHERE username = ?`, name).Scan(
+	var display sql.NullString
+	err := tx.QueryRow(`SELECT `+userCols+`, sign_in_off_at, display_name FROM users WHERE username = ?`, name).Scan(
 		&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
-		&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off)
+		&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off, &display)
 	if noSuchColumn(err) {
-		// A volume opened as is may predate sign_in_off_at, which then
-		// reads as on.
-		err = tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name).Scan(
-			&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
-			&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
+		// A volume opened as is may predate the additive user columns; each
+		// one it lacks reads as NULL (sign-in on, no name).
+		var extra string
+		if extra, err = asIsUserCols(tx); err == nil {
+			err = tx.QueryRow(`SELECT `+userCols+extra+` FROM users WHERE username = ?`, name).Scan(
+				&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
+				&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off, &display)
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrUserNotFound
@@ -221,6 +247,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	u.TOTPStored = secret.String
 	u.TOTPConfirmedAt = fromNSPtr(confirmed)
 	u.SignInOffAt = fromNSPtr(off)
+	u.DisplayName = display.String
 	if u.SourceRoots, err = queryStrings(tx, `SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name); err != nil {
 		return User{}, err
 	}
@@ -396,6 +423,15 @@ func writeFields(tx *sql.Tx, name string, s Settings) error {
 			}
 		}
 		if err := set("role", *s.Role); err != nil {
+			return err
+		}
+	}
+	if s.DisplayName != nil {
+		var v any
+		if *s.DisplayName != "" {
+			v = *s.DisplayName
+		}
+		if err := set("display_name", v); err != nil {
 			return err
 		}
 	}

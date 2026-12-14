@@ -20,7 +20,8 @@ CREATE TABLE users (
   invite_hash        TEXT,                       -- the one-time sign-in's hash; NULL = none
   invite_expires_at  INTEGER,
   totp_pending       TEXT,                       -- a replace in progress: <hex SHA-256 of totp_secret>:<sealed new secret>; NULL = none; ADDITIVE at stamp 1 (additive.go)
-  sign_in_off_at     INTEGER                     -- when an administrator turned this account's sign-in off; NULL = on; ADDITIVE at stamp 1 (additive.go)
+  sign_in_off_at     INTEGER,                    -- when an administrator turned this account's sign-in off; NULL = on; ADDITIVE at stamp 1 (additive.go)
+  display_name       TEXT                        -- the name an administrator gave the account; NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE user_source_roots (                 -- admin-set linked-share allowlist

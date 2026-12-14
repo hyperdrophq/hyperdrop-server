@@ -373,3 +373,37 @@ func TestASignInRehashesACheaperPassword(t *testing.T) {
 		t.Fatalf("a rehash of the old hash overwrote the password set since: %v", err)
 	}
 }
+
+func TestAnAccountKeepsTheNameAnAdminGaveIt(t *testing.T) {
+	db := openTest(t)
+	name := "Anna Petrova"
+	u, _, err := db.CreateUser("anna", "anna-password-1", RoleUser, Settings{DisplayName: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.DisplayName != "Anna Petrova" {
+		t.Fatalf("created account's name = %q", u.DisplayName)
+	}
+	got, err := db.User("anna")
+	if err != nil || got.DisplayName != "Anna Petrova" {
+		t.Fatalf("User = %q, %v", got.DisplayName, err)
+	}
+	other := "Anna P."
+	if u, err = db.UpdateUserAccess("anna", Settings{DisplayName: &other}, nil, false); err != nil || u.DisplayName != "Anna P." {
+		t.Fatalf("rename = %q, %v", u.DisplayName, err)
+	}
+	quota := int64(5)
+	if u, err = db.UpdateUserAccess("anna", Settings{QuotaBytes: &quota}, nil, false); err != nil || u.DisplayName != "Anna P." {
+		t.Fatalf("an edit that names no name changed it: %q, %v", u.DisplayName, err)
+	}
+	empty := ""
+	if u, err = db.UpdateUserAccess("anna", Settings{DisplayName: &empty}, nil, false); err != nil || u.DisplayName != "" {
+		t.Fatalf("clear = %q, %v", u.DisplayName, err)
+	}
+	var null bool
+	if err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT display_name IS NULL FROM users WHERE username = 'anna'`).Scan(&null)
+	}); err != nil || !null {
+		t.Fatalf("a cleared name is stored as NULL: %v, %v", null, err)
+	}
+}

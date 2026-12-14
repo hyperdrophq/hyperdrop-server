@@ -57,17 +57,24 @@ const OneLineMax = 60
 // OneLineMax characters, a longer one cut on a character and
 // ended with an ellipsis.
 func OneLine(label string) string {
-	label = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return -1
-		}
-		return r
-	}, signinannounce.SafeLabel(label)))
+	label = stripUnsafe(label)
 	if utf8.RuneCountInString(label) <= OneLineMax {
 		return label
 	}
 	runes := []rune(label)
 	return strings.TrimSpace(string(runes[:OneLineMax-1])) + "…"
+}
+
+// stripUnsafe is OneLine's cleaning without its cut: double quotation marks
+// turned into apostrophes, control, format, line-separator and
+// paragraph-separator characters dropped, the surrounding spaces trimmed.
+func stripUnsafe(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, signinannounce.SafeLabel(s)))
 }
 
 // CompanyLoginName names the company login an account signs in with in a
