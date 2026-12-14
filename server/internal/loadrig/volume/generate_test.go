@@ -199,7 +199,7 @@ func TestEveryAccountSignsInAndHoldsItsToken(t *testing.T) {
 	rule := tableRule{
 		exact: []string{"password_hash", "role", "disabled", "account_expires_at", "quota_bytes", "no_embed",
 			"totp_secret", "totp_confirmed_at", "totp_last_step", "invite_hash", "invite_expires_at", "totp_pending",
-			"sign_in_off_at"},
+			"sign_in_off_at", "display_name"},
 		norm: map[string]normaliser{"username": present("username"), "created_at": present("created_at")},
 	}
 	checkRuleColumns(t, "users", rule, cols)
