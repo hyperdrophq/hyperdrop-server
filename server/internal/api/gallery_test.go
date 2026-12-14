@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -340,6 +341,14 @@ func TestTheViewerFollowsTheHand(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("gallery page misses %q", want)
 		}
+	}
+	// A stop that comes or goes leaves the box on its middle stop: WebKit
+	// keeps a box on the stop it counts to, which would be an end. The page
+	// is served without its script's comments, so only blank lines part the
+	// two statements.
+	rest := regexp.MustCompile(`stopNext\.classList\.toggle\("off", i === state\.shown\.length - 1\);\s*swipeRest\(\);`)
+	if !rest.MatchString(body) {
+		t.Fatalf("gallery page misses %s", rest)
 	}
 }
 

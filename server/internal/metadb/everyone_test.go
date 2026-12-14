@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 )
 
 func countRows(t *testing.T, db *DB, q string, args ...any) int {
@@ -29,7 +29,7 @@ func TestEveryVolumeHoldsOneEnabledEveryone(t *testing.T) {
 	one(openTest(t), "a fresh volume")
 
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

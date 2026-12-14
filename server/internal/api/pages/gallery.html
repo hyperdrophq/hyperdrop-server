@@ -1400,6 +1400,9 @@ function show(i, hashMode, hand){
   // The box under the viewer stops only where there is an item to stop at.
   stopPrev.classList.toggle("off", i === 0);
   stopNext.classList.toggle("off", i === state.shown.length - 1);
+  // A browser may keep the box on the stop it counts to rather than the one
+  // it stands on, so a stop that comes or goes can carry it to an end.
+  swipeRest();
   var it = state.shown[i];
   if (held) { delete ahead[it.s]; shownEl = held; } else shownEl = stageMedia(it);
   stage.appendChild(shownEl);

@@ -33,7 +33,7 @@ import (
 	"hyperdrop/server/internal/login/slack"
 	"hyperdrop/server/internal/login/slacktest"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/totp"
 
@@ -1021,9 +1021,9 @@ func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
 	}
 }
 
-// totpVolumeShapes are the two volumes a previous release may have left: the
-// previous release's own, with the totp_pending column, and the shape older
-// releases left, without it.
+// totpVolumeShapes are the two volumes a release before this one may have
+// left: the frozen older release's own, with the totp_pending column, and
+// the shape the releases before it left, without it.
 var totpVolumeShapes = []struct {
 	name        string
 	withPending bool
@@ -1032,13 +1032,13 @@ var totpVolumeShapes = []struct {
 	{"without totp_pending", false},
 }
 
-// enrolInPrevRelease creates a volume with the previous release's metadb
-// (prevrelease.Version) holding the admin dana with a confirmed second
+// enrolInOlderRelease creates a volume with the older release's metadb
+// (olderrelease.Version) holding the admin dana with a confirmed second
 // factor. With withPending false the totp_pending column is dropped
-// afterwards, leaving the shape older releases wrote.
-func enrolInPrevRelease(t *testing.T, dir string, withPending bool) {
+// afterwards, leaving the shape the releases before it wrote.
+func enrolInOlderRelease(t *testing.T, dir string, withPending bool) {
 	t.Helper()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1076,15 +1076,15 @@ func enrolInPrevRelease(t *testing.T, dir string, withPending bool) {
 		want = 1
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name = 'totp_pending'`).Scan(&has); err != nil || has != want {
-		t.Fatalf("server %s's volume has totp_pending: %d, want %d, %v", prevrelease.Version, has, want, err)
+		t.Fatalf("server %s's volume has totp_pending: %d, want %d, %v", olderrelease.Version, has, want, err)
 	}
 }
 
 // wantFactorCleared fails unless dana's factor and recovery codes are
-// gone, read through the previous release's metadb so the volume is not altered.
+// gone, read through the older release's metadb so the volume is not altered.
 func wantFactorCleared(t *testing.T, dir string) {
 	t.Helper()
-	prev, err := prevrelease.OpenAsIs(dir)
+	prev, err := olderrelease.OpenAsIs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1099,13 +1099,13 @@ func wantFactorCleared(t *testing.T, dir string) {
 }
 
 // reset2fa is the operator's last way back in, so it clears a factor on a
-// volume the previous release made, which lacks every column this tree
+// volume the older release made, which lacks every column this tree
 // added since, and on one older still, which also lacks totp_pending.
-func TestReset2FAClearsAFactorOnAPrevReleaseVolume(t *testing.T) {
+func TestReset2FAClearsAFactorOnAnOlderReleaseVolume(t *testing.T) {
 	for _, shape := range totpVolumeShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			dir := t.TempDir()
-			enrolInPrevRelease(t, dir, shape.withPending)
+			enrolInOlderRelease(t, dir, shape.withPending)
 			exit := -1
 			out, errOut := captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
 			if exit != 0 || out != "RESET2FA-DONE\n" || errOut != "" {
@@ -1118,11 +1118,11 @@ func TestReset2FAClearsAFactorOnAPrevReleaseVolume(t *testing.T) {
 
 // DisableTOTP on a volume opened as is clears the factor whether or not
 // the volume has the totp_pending column.
-func TestDisableTOTPOnAPrevReleaseVolumeOpenedAsIs(t *testing.T) {
+func TestDisableTOTPOnAnOlderReleaseVolumeOpenedAsIs(t *testing.T) {
 	for _, shape := range totpVolumeShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			dir := t.TempDir()
-			enrolInPrevRelease(t, dir, shape.withPending)
+			enrolInOlderRelease(t, dir, shape.withPending)
 			db, err := metadb.OpenAsIs(dir)
 			if err != nil {
 				t.Fatal(err)
@@ -1391,19 +1391,19 @@ func TestRunSetPasswordUsage(t *testing.T) {
 	}
 }
 
-// accounts and setpassword run on a volume the previous release made, the
+// accounts and setpassword run on a volume the older release made, the
 // one a rescue meets on a box that rolled back, and leave it readable by
 // that release.
-func TestAccountsAndSetPasswordOnAPrevReleaseVolume(t *testing.T) {
+func TestAccountsAndSetPasswordOnAnOlderReleaseVolume(t *testing.T) {
 	for _, shape := range totpVolumeShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			dir := t.TempDir()
-			enrolInPrevRelease(t, dir, shape.withPending)
-			prev, err := prevrelease.Open(dir)
+			enrolInOlderRelease(t, dir, shape.withPending)
+			prev, err := olderrelease.Open(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := prev.CreateUser("bob", "first-password", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+			if _, err := prev.CreateUser("bob", "first-password", olderrelease.RoleUser, olderrelease.Settings{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := prev.Close(); err != nil {
@@ -1419,13 +1419,13 @@ func TestAccountsAndSetPasswordOnAPrevReleaseVolume(t *testing.T) {
 			if exit != 0 || out != "SETPASSWORD-DONE\n" || errOut != "" {
 				t.Fatalf("setpassword: exit %d, stdout %q, stderr %q", exit, out, errOut)
 			}
-			prev, err = prevrelease.OpenAsIs(dir)
+			prev, err = olderrelease.OpenAsIs(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer prev.Close()
 			if _, err := prev.Authenticate("bob", "a-new-password"); err != nil {
-				t.Fatalf("the previous release does not take the new password: %v", err)
+				t.Fatalf("the older release does not take the new password: %v", err)
 			}
 		})
 	}

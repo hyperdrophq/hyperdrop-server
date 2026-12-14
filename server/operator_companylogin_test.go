@@ -11,7 +11,7 @@ import (
 
 	"hyperdrop/core/loginunlock"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 )
 
 // companyVolume is a volume with an administrator (dana, password "pw"),
@@ -150,7 +150,7 @@ func TestSignOutAllLeavesPasswordAccounts(t *testing.T) {
 // creates none.
 func TestSignOutAllOnAVolumeWithoutCompanyLogins(t *testing.T) {
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestSignOutAllOnAVolumeWithoutCompanyLogins(t *testing.T) {
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for name, d := range map[string]string{"previous release": dir, "no database": t.TempDir()} {
+	for name, d := range map[string]string{"older release": dir, "no database": t.TempDir()} {
 		exit := -1
 		out, errOut := captureOutput(t, func() { exit, _ = operatorCommand(d, []string{"company-login", "sign-out-all"}) })
 		if exit != 0 || errOut != "" || out != "ended 0 sign-ins of accounts with a company login\n" {
@@ -481,11 +481,11 @@ func TestAccountsAndAdminsLongShowSignInAndIdentity(t *testing.T) {
 	}
 }
 
-// --long reads a volume the previous release made, which has no company
+// --long reads a volume the older release made, which has no company
 // logins: every sign-in is on and no account has an identity.
-func TestAccountsLongOnAPrevReleaseVolume(t *testing.T) {
+func TestAccountsLongOnAnOlderReleaseVolume(t *testing.T) {
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

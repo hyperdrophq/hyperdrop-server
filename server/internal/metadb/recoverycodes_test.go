@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 )
 
 // storedRecoveryCodes is what name's recovery_codes rows hold.
@@ -30,7 +30,7 @@ func storedRecoveryCodes(t *testing.T, db *DB, name string) []string {
 	return out
 }
 
-// plainRecoveryHash is a code's unkeyed SHA-256, as the previous release
+// plainRecoveryHash is a code's unkeyed SHA-256, as the older release
 // stores it.
 func plainRecoveryHash(code string) string {
 	sum := sha256.Sum256([]byte(NormalizeRecoveryCode(code)))
@@ -67,15 +67,15 @@ func TestRecoveryCodesAreStoredKeyed(t *testing.T) {
 	}
 }
 
-// A volume the previous release enrolled holds plain hashes: the serving
+// A volume the older release enrolled holds plain hashes: the serving
 // open keys every one of them in place, and each code still signs in once.
 func TestExistingRecoveryCodesAreRekeyedAndStillWork(t *testing.T) {
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prev.CreateUser("alice", "pw-alice", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+	if _, err := prev.CreateUser("alice", "pw-alice", olderrelease.RoleUser, olderrelease.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := prev.StartTOTP("alice")

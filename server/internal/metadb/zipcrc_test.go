@@ -3,7 +3,7 @@ package metadb
 import (
 	"testing"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 )
 
 func TestAFileRemembersTheCRCOfItsBytes(t *testing.T) {
@@ -76,9 +76,9 @@ func TestAFileWithoutAHashHoldsNoCRC(t *testing.T) {
 	}
 }
 
-// The previous release names no CRC column, so a replace it makes leaves the value
+// The older release names no CRC column, so a replace it makes leaves the value
 // behind: the value carries the bytes it describes, and reads as absent then.
-func TestAReplaceByThePreviousReleaseInvalidatesTheCRC(t *testing.T) {
+func TestAReplaceByTheOlderReleaseInvalidatesTheCRC(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -100,11 +100,11 @@ func TestAReplaceByThePreviousReleaseInvalidatesTheCRC(t *testing.T) {
 	}
 	db.Close()
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prev.CommitFile(prevrelease.CommitInput{ShareID: d.ID, Path: "a.txt", Size: 5,
+	if _, err := prev.CommitFile(olderrelease.CommitInput{ShareID: d.ID, Path: "a.txt", Size: 5,
 		SHA256: "fedcba98765432100123", Mime: "text/plain"}); err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +123,6 @@ func TestAReplaceByThePreviousReleaseInvalidatesTheCRC(t *testing.T) {
 		t.Fatalf("hash %q", got.SHA256)
 	}
 	if _, ok := got.CRC32(); ok {
-		t.Fatal("the bytes the previous release wrote kept the old CRC")
+		t.Fatal("the bytes the older release wrote kept the old CRC")
 	}
 }
