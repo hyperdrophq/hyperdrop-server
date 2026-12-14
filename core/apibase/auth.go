@@ -43,6 +43,9 @@ type Me struct {
 	// so an edit cannot change it.
 	DisplayName      string `json:"displayName,omitempty"`
 	DisplayNameFixed bool   `json:"displayNameFixed,omitempty"`
+	// Groups is the ids of the groups the account belongs to, on the
+	// administrator's users rows; absent for none and on GET /api/me.
+	Groups []string `json:"groups,omitempty"`
 	// Passwordless reports that the account holds no password of its own
 	// (server 1.9): it signs in with a company login alone. Absent means it
 	// has one, or the server does not say.
