@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -112,7 +113,47 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	var ids []string
 	var lastCreated int64
 	whole := false
-	err = db.read(func(tx *sql.Tx) error {
+	ranged := false
+	if name != "" && inbox == 0 && q.Offset+q.Limit <= searchWindowMax {
+		splits, err := db.searchSplits(q.Owner)
+		if err != nil {
+			return ListPage{}, err
+		}
+		if len(splits) > 0 {
+			ranged = true
+			after := searchAfter{set: q.After != "", created: afterCreated, id: afterID}
+			if ids, lastCreated, page.Total, page.TotalBytes, err = db.searchRanges(q, name, splits, after); err != nil {
+				return ListPage{}, err
+			}
+		}
+	}
+	if !ranged {
+		err = db.listOnePass(q, name, inbox, afterCreated, afterID, &page, &ids, &lastCreated, &whole)
+	}
+	if err != nil {
+		return ListPage{}, err
+	}
+	if page.Shares, err = db.fetchPagePieces(ids, q.MaxFiles, q.MaxPageFiles); err != nil {
+		return ListPage{}, err
+	}
+	if whole {
+		page.Total = len(page.Shares)
+		for _, d := range page.Shares {
+			page.TotalBytes += d.Bytes
+		}
+	}
+	if len(ids) == q.Limit {
+		page.NextCursor = strconv.FormatInt(lastCreated, 10) + ":" + ids[len(ids)-1]
+	}
+	return page, nil
+}
+
+// listOnePass reads a page's ids and totals in one read transaction, one
+// pass over the index for the ids and, when the totals are neither the
+// owner's counters nor the page itself (whole), one more for them.
+func (db *DB) listOnePass(q ListQuery, name string, inbox int, afterCreated int64, afterID string,
+	page *ListPage, ids *[]string, lastCreated *int64, whole *bool) error {
+	return db.read(func(tx *sql.Tx) error {
 		where := []string{"inbox = ?", "owner = ?"}
 		args := []any{inbox, q.Owner}
 		index := "shares_owner_created"
@@ -142,10 +183,10 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		}
 		err = eachRow(rows, func() error {
 			var id string
-			if err := rows.Scan(&id, &lastCreated); err != nil {
+			if err := rows.Scan(&id, lastCreated); err != nil {
 				return err
 			}
-			ids = append(ids, id)
+			*ids = append(*ids, id)
 			return nil
 		})
 		if err != nil {
@@ -167,8 +208,8 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 				return err
 			}
 			page.Total, page.TotalBytes = shares-cShares, bytes-cBytes
-		case pageHoldsEveryMatch(q, len(ids)):
-			whole = true
+		case pageHoldsEveryMatch(q, len(*ids)):
+			*whole = true
 		default:
 			if err := tx.QueryRow(listCountSQL(index, countCond), countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
 				return err
@@ -176,22 +217,189 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		}
 		return nil
 	})
-	if err != nil {
-		return ListPage{}, err
-	}
-	if page.Shares, err = db.fetchPagePieces(ids, q.MaxFiles, q.MaxPageFiles); err != nil {
-		return ListPage{}, err
-	}
-	if whole {
-		page.Total = len(page.Shares)
-		for _, d := range page.Shares {
-			page.TotalBytes += d.Bytes
+}
+
+// A name search of a large account is read in ranges of the name, several
+// at once. The search matches a substring anywhere in the name, which no
+// index order answers, so it reads the account's whole range of the search
+// index: split by name into searchRangeCount ranges, pieceReaders of them
+// are read at a time, each on a read connection of its own, so a search
+// whose index pages are not in memory reads the disk several pages at once.
+const (
+	// searchRangeCount is how many ranges the account's names are cut into,
+	// and searchSamples how many names the cuts are chosen among.
+	searchRangeCount = 16
+	searchSamples    = 64
+	// searchWindowMax is the offset plus limit up to which a search is read
+	// in ranges: every range answers its own first offset+limit matches.
+	searchWindowMax = 4000
+)
+
+// searchSplitShares is the account size from which a search is read in
+// ranges; a smaller account's range is read in one pass. A variable so a
+// test can lower it.
+var searchSplitShares = 50000
+
+// searchSplits answers the names owner's shares are cut at for a search in
+// ranges, in order and each once, or none when the account is under
+// searchSplitShares. The cuts are every few of searchSamples names, sorted:
+// the names of the shares created at evenly spaced times between the
+// account's oldest and newest share, each one seek of the creation index. A
+// cut only has to divide the work: a range holds every name from its cut up
+// to the next, so uneven ranges answer the same rows as even ones.
+func (db *DB) searchSplits(owner string) (splits []string, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		var shares int
+		err := tx.QueryRow(`SELECT coalesce(shares,0) FROM owner_stats WHERE owner = ?`, owner).Scan(&shares)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && shares < searchSplitShares) {
+			return nil
 		}
+		if err != nil {
+			return err
+		}
+		edge := func(dir string) (at int64, err error) {
+			err = tx.QueryRow(`SELECT created_at FROM shares INDEXED BY shares_owner_created
+				WHERE owner = ? AND inbox = 0 ORDER BY created_at `+dir+`, id `+dir+` LIMIT 1`, owner).Scan(&at)
+			return at, err
+		}
+		newest, err := edge("DESC")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		oldest, err := edge("ASC")
+		if err != nil {
+			return err
+		}
+		stmt, err := tx.Prepare(`SELECT name_lower FROM shares INDEXED BY shares_owner_created
+			WHERE owner = ? AND inbox = 0 AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		names := make([]string, 0, searchSamples)
+		step := (newest - oldest) / searchSamples
+		for i := range searchSamples {
+			var n string
+			err := stmt.QueryRow(owner, oldest+step*int64(i)+step/2).Scan(&n)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		every := max(len(names)/searchRangeCount, 1)
+		for i := every; i < len(names); i += every {
+			splits = append(splits, names[i])
+		}
+		splits = slices.Compact(splits)
+		return nil
+	})
+	return splits, err
+}
+
+// searchAfter is a search page's cursor: the creation time and id its rows
+// come after, when set.
+type searchAfter struct {
+	set     bool
+	created int64
+	id      string
+}
+
+// searchRanges answers a name search's page ids, the creation time of the
+// last, and the totals over every match, reading the ranges splits cut the
+// account's names into pieceReaders at a time. Each range answers its own
+// newest q.Offset+q.Limit matches after the cursor, with their bytes, and
+// its count and bytes over every match: from those rows when they are all
+// the range holds (no cursor, and fewer than it was asked for), so a range
+// with few matches is read once, and from one more pass otherwise. The
+// ranges' rows are merged newest first and the page cut from them. Each
+// range is a read transaction of its own, so the totals can be a write
+// apart from the rows.
+func (db *DB) searchRanges(q ListQuery, name string, splits []string, after searchAfter) (ids []string, lastCreated int64, total int, totalBytes int64, err error) {
+	type row struct {
+		id      string
+		created int64
 	}
-	if len(ids) == q.Limit {
-		page.NextCursor = strconv.FormatInt(lastCreated, 10) + ":" + ids[len(ids)-1]
+	type answer struct {
+		rows  []row
+		total int
+		bytes int64
 	}
-	return page, nil
+	window := q.Offset + q.Limit
+	if after.set {
+		window = q.Limit
+	}
+	answers := make([]answer, len(splits)+1)
+	err = db.readPieces(len(answers), func(tx *sql.Tx, p int) error {
+		cond := "inbox = 0 AND owner = ?"
+		args := []any{q.Owner}
+		if p > 0 {
+			cond += " AND name_lower >= ?"
+			args = append(args, splits[p-1])
+		}
+		if p < len(splits) {
+			cond += " AND name_lower < ?"
+			args = append(args, splits[p])
+		}
+		cond += " AND instr(name_lower, ?) > 0"
+		args = append(args, name)
+		countCond, countArgs := cond, slices.Clone(args)
+		if after.set {
+			cond += " AND (created_at, id) < (?, ?)"
+			args = append(args, after.created, after.id)
+		}
+		a := &answers[p]
+		rows, err := tx.Query(`SELECT id, created_at, bytes FROM shares INDEXED BY `+searchIndex+` WHERE `+cond+
+			` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, window)...)
+		if err != nil {
+			return err
+		}
+		err = eachRow(rows, func() error {
+			var r row
+			var bytes int64
+			if err := rows.Scan(&r.id, &r.created, &bytes); err != nil {
+				return err
+			}
+			a.rows = append(a.rows, r)
+			a.total++
+			a.bytes += bytes
+			return nil
+		})
+		if err != nil || (!after.set && len(a.rows) < window) {
+			return err
+		}
+		return tx.QueryRow(listCountSQL(searchIndex, countCond), countArgs...).Scan(&a.total, &a.bytes)
+	})
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	var merged []row
+	for _, a := range answers {
+		merged = append(merged, a.rows...)
+		total += a.total
+		totalBytes += a.bytes
+	}
+	slices.SortFunc(merged, func(a, b row) int {
+		if c := cmp.Compare(b.created, a.created); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.id, a.id)
+	})
+	if !after.set {
+		merged = merged[min(q.Offset, len(merged)):]
+	}
+	merged = merged[:min(q.Limit, len(merged))]
+	for _, r := range merged {
+		ids = append(ids, r.id)
+		lastCreated = r.created
+	}
+	return ids, lastCreated, total, totalBytes, nil
 }
 
 // pageHoldsEveryMatch reports whether a page of rows shares is the filter's
