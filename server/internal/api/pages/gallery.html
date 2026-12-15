@@ -2269,11 +2269,48 @@ swipe.addEventListener("scrollend", function(){
   if (performance.now() - wheel.restAt >= 50) swipeStill();
 });
 
+/* A wheel of notches has no fingers to wait for: turned sideways, or turned
+   with Shift, each notch is the next or the previous item, and the ends do
+   not wrap. Only an event no trackpad sends is a notch: one measured in lines
+   or pages, or one whose older delta counts whole notches (120 each) and is
+   not three times its pixels, which is what a trackpad's is. A notch also
+   begins the wheel's turn or follows another notch, since a swipe in flight
+   can pass through a notch's numbers. A wheel whose events read as a
+   trackpad's (a mouse in Safari on a Mac) scrolls the box a little and the
+   browser returns it. */
+var NOTCH_GAP_MS = 150;
+var notch = {at: 0, on: false};
+
+// Which way a notch turns the page (1 forward), or 0 for any other event.
+function wheelNotch(ev){
+  var fresh = ev.timeStamp - notch.at > NOTCH_GAP_MS;
+  notch.at = ev.timeStamp;
+  // Read before the deltas: Firefox gives lines as pixels to a page that
+  // reads a delta first.
+  var lines = ev.deltaMode !== 0;
+  var dx = ev.deltaX, dy = ev.deltaY, old = ev.wheelDeltaX || 0;
+  // A browser that leaves Shift to its own scrolling reports the notch as up
+  // and down.
+  if (ev.shiftKey && dx === 0) { dx = dy; dy = 0; old = ev.wheelDeltaY || 0; }
+  var whole = lines || (old !== 0 && old % 120 === 0 && Math.abs(old + 3 * dx) >= 3);
+  notch.on = whole && (fresh || notch.on);
+  if (!notch.on || dx === 0 || Math.abs(dx) <= Math.abs(dy)) return 0;
+  return dx > 0 ? 1 : -1;
+}
+
 // A wheel turned while something else has the item moves nothing.
 lb.addEventListener("wheel", function(ev){
   // With the Control key it is the browser's zoom.
   if (ev.ctrlKey) return;
-  if (ev.cancelable && swipeBusy()) ev.preventDefault();
+  var dir = wheelNotch(ev);
+  if (swipeBusy()) {
+    if (ev.cancelable) ev.preventDefault();
+    return;
+  }
+  if (dir === 0 || wheel.on) return;
+  if (ev.cancelable) ev.preventDefault();
+  var next = current + dir;
+  if (next >= 0 && next < state.shown.length) show(next, "replace");
 }, {passive: false});
 
 groupsEl.addEventListener("focusout", function(ev){
