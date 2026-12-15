@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="">
+  <md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:KeyDescriptor use="signing">
+      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+        <ds:X509Data>
+          <ds:X509Certificate>MIICrDCCAZSgAwIBAgICA+gwDQYJKoZIhvcNAQELBQAwDzENMAsGA1UEAxMEYWNtZTAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMA8xDTALBgNVBAMTBGFjbWUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQD2FJ1JHkJxQM3UftN3MoDtAeSkPZH6pxLTYQhr/w26sMRh4K7Z0cjL5WzNtH2WuNKkVz8bQeHQ/CqeuW++svTg2mRAwZQ6IcYrlRp85ozh1VfbhiaL1+XO6IidDBz0ewJcehhjlTwO0AgUFefkZwW8b5YJ3RgHR2A4jDOVom8E1Pgj5vJg2H+XFAew70ufsNmRl221RJTTMQiQVOsC1BV5UMaezXfL1yYPZx57XqguIqEaSlmt3N7UyFUdstKA6FHu5qRDjN8rEQ0hti+dDXxSxoGjj6o9kZ7COmwBeNOKGNLIg6nVfi1rHE3tXmvhp6jKlAcZzeyBEspZTsEMGLvhAgMBAAGjEjAQMA4GA1UdDwEB/wQEAwIHgDANBgkqhkiG9w0BAQsFAAOCAQEAhOzBWRtDgaBoVLIW0pIREaSLnEjnlV7dxFUhO8ML76wHRLXOA6HzEH8zAa7hdTtiS58cIerlJ8i08soyttFrOhYCBmfOqssITC0bhuD6N1SvL7beIShajFgE762YSYLsZc05EOhRUEwEnJ8l+XTCevqmg36rUDReslV9p7emClml9KoZd7PqQGsm8D03gFReMeOLPPWefyWWP/Zqo5echoT0/2iUK4yBvI+fQOgyfC+l8pG3mi8mAAk0+Nsn05PVBdnjH+JfwsGhbUiAw0AgKgB1UQaadYl0cqzx8RikYoRbU+kEn/Z51UNesBRdwhJgTaqRU+t3iIYOPYKKaTiIpA==</ds:X509Certificate>
+        </ds:X509Data>
+      </ds:KeyInfo>
+    </md:KeyDescriptor>
+    <md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat>
+    <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/saml/sso"/>
+  </md:IDPSSODescriptor>
+</md:EntityDescriptor>

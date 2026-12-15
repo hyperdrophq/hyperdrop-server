@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/saml">
+  <md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:KeyDescriptor use="signing">
+      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+        <ds:X509Data>
+          <ds:X509Certificate>MIIBtzCCASCgAwIBAgICA+4wDQYJKoZIhvcNAQELBQAwFzEVMBMGA1UEAxMMd2Vhay5leGFtcGxlMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowFzEVMBMGA1UEAxMMd2Vhay5leGFtcGxlMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCyyenidtNJEH1YgvNUfPCMLm8RB+5JWTKTt43zP09iJCchoD9Skd86g4gQZISmbi/MnM4Bhb2NSQjjBs8dbHAZAXWhL6KO+45MPLShVKBk1SGguhuS3h+66YNmWJYBY/+IGRCtykG8bKRjrJVNKrdAmPyoqcD9+gx3A3LaWL3EaQIDAQABoxIwEDAOBgNVHQ8BAf8EBAMCB4AwDQYJKoZIhvcNAQELBQADgYEAruKewUs5MMDbd4lg5d7syhe7qM9o8PDXVueleZgpLm02xOppDlnZkZmePUDOKBW4+A1lzLfwSsM8pUMMjH4etGeCGDncUWTNLErZkH+tO49oNYw6Q+uz3HnlJsKlInucHv0xvxM04nzLrDg4yBINbrZUqWWzHpVJtb2mtgwqrSs=</ds:X509Certificate>
+        </ds:X509Data>
+      </ds:KeyInfo>
+    </md:KeyDescriptor>
+    <md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat>
+    <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.com/saml/sso"/>
+  </md:IDPSSODescriptor>
+</md:EntityDescriptor>
