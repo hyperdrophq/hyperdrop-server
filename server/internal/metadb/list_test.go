@@ -632,3 +632,33 @@ func TestSearchTotalsAgreeOnEveryPageShape(t *testing.T) {
 		t.Errorf("a search matching nothing answered %+v", none)
 	}
 }
+
+// A page that is not the last names its last row in NextCursor, in the form
+// cursorOf composes and parseCursor reads back, and the query that passes it
+// as After starts at the row after it.
+func TestAPagesCursorNamesItsLastRow(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 40)
+	first, err := db.List(ListQuery{Owner: "alice", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Shares) != 10 {
+		t.Fatalf("page: %d rows", len(first.Shares))
+	}
+	last := first.Shares[len(first.Shares)-1]
+	if first.NextCursor != cursorOf(last) {
+		t.Fatalf("NextCursor %q, the last row's cursor is %q", first.NextCursor, cursorOf(last))
+	}
+	created, id, err := parseCursor(cursorOf(last))
+	if err != nil || created != toNS(last.CreatedAt) || id != last.ID {
+		t.Fatalf("parseCursor(%q) = %d, %q, %v", cursorOf(last), created, id, err)
+	}
+	next, err := db.List(ListQuery{Owner: "alice", Limit: 10, After: first.NextCursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Shares) == 0 || next.Shares[0].ID == last.ID || next.Shares[0].CreatedAt.After(last.CreatedAt) {
+		t.Fatalf("the page after the cursor starts at %+v, after %+v", next.Shares, last)
+	}
+}
