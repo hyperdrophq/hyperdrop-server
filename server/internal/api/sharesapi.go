@@ -504,11 +504,9 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	out := make([]shareOut, 0, len(page.Shares))
-	for _, d := range page.Shares {
-		row := h.resolvedRow(h.viewFrom(d))
-		row.People = people[d.ID]
-		out = append(out, row)
+	out := h.resolvedRows(page.Shares)
+	for i, d := range page.Shares {
+		out[i].People = people[d.ID]
 	}
 	resp := map[string]any{
 		"shares": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,

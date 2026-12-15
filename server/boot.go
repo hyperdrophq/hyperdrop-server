@@ -287,7 +287,8 @@ func bootScanAll(db *metadb.DB, store *sharefs.FS) sharefs.BootWork {
 
 // upkeep is the status writer, the HTTPS listener's PROXY header record,
 // the housekeeping pass, which startUpkeep builds and the API phase starts
-// (startHousekeeping, and the integrity scan's own loop, startIntegrity),
+// (startHousekeeping, the daily backup's own loop, startBackup, and the
+// integrity scan's, startIntegrity),
 // what a damaged daily copy does (owed), and the count of the background
 // work that holds a database connection (background), which closeVolume
 // waits for.
@@ -435,7 +436,7 @@ func startUpkeep(bc bootConfig, vol api.Backend) upkeep {
 			proxyHeaders.Tick()
 		}
 	}()
-	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, MissingFiles: missingFiles}
+	pass := &housekeep.Pass{DB: vol.DB, FS: vol.FS, DataDir: bc.DataDir, BackupApart: true, MissingFiles: missingFiles}
 	// The last integrity scan's count reaches the health verdict and the
 	// status file before the listener opens, so a restart does not hide a
 	// warning until the next scan.
@@ -461,10 +462,11 @@ var beforeBootSweep = func() {}
 // part is what SweepStaleParts reclaims on a running server, and every
 // route reads a share's row before its directory), so the listener does not
 // wait for them. The answer closes once the parts are done, or the sweep
-// stopped: the first housekeeping pass waits for it (startHousekeeping), so
-// its stalled step finds a pending row whose part the boot found stale
-// with neither part nor file, and keeps the row and its slug for
-// housekeep.DeclaredLifetime, whichever goroutine runs first. It logs what
+// stopped: the housekeeping pass leaves out its stalled and empty steps
+// until then (startHousekeeping), so its stalled step finds a pending row
+// whose part the boot found stale with neither part nor file, and keeps
+// the row and its slug for housekeep.DeclaredLifetime, whichever goroutine
+// runs first. It logs what
 // it did and how long it took, or that it stopped for shutdown.
 func (u upkeep) startBootSweep(ctx context.Context, vol api.Backend, s bootSweep) <-chan struct{} {
 	store := vol.FS
@@ -518,13 +520,14 @@ func bootListShares(db *metadb.DB, store *sharefs.FS) (sharefs.BootWork, bool) {
 	return work, true
 }
 
-// dropRetired drops the objects metadb retires (metadb.DropRetired) in the
-// background once the listener is open, so the updater's health wait never
-// includes it, and logs what it dropped and how long it took. A shutdown
+// dropRetired drops the objects metadb retires (metadb.DropRetired) and
+// builds the indexes it defers (metadb.BuildDeferred) in the background once
+// the listener is open, so the updater's health wait never includes either,
+// and logs what it dropped or built and how long it took. A shutdown
 // waits housekeepStopLimit for it as for the rest of the background work
-// (closeVolume). A drop still running then is cut off with the process: the
-// volume stays as it was, no clean close is recorded, and the next boot
-// drops it again.
+// (closeVolume). A drop or a build still running then is cut off with the
+// process: the volume stays as it was, no clean close is recorded, and the
+// next boot does it again.
 func (u upkeep) dropRetired(db *metadb.DB) {
 	u.background(func() {
 		start := time.Now()
@@ -536,6 +539,14 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 		if n > 0 {
 			log.Printf("retired objects: dropped %d in %s", n, bootDuration(time.Since(start)))
 		}
+		start = time.Now()
+		if n, err = db.BuildDeferred(); err != nil {
+			log.Printf("deferred indexes: %v", err)
+			return
+		}
+		if n > 0 {
+			log.Printf("deferred indexes: built %d in %s", n, bootDuration(time.Since(start)))
+		}
 	})
 }
 
@@ -545,18 +556,16 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 // blocking the listener on it costs a minute of downtime per restart on a big
 // volume. A pass logs a line for each thing it did or failed, and its timing
 // only on the process's first pass or when it took a second or longer, so an
-// idle server's later passes stay silent in the journal. A damaged daily
-// copy exits a supervised server (owedCheck) with no clean-close record, so
-// the start systemd makes next checks the file. The first pass waits for
-// after to close (the boot sweep's parts, startBootSweep). When ctx ends the
+// idle server's later passes stay silent in the journal. The daily backup
+// is not one of its steps (startBackup). The first pass runs at once:
+// until partsSwept closes (the boot sweep's parts, startBootSweep) a pass
+// leaves out the two steps that read a share's parts
+// (housekeep.Pass.PartsSwept), and a due scheduled change, an expiry and the
+// prunes do not wait for a sweep that visits every share. When ctx ends the
 // pass under way stops at its next check and the loop returns.
-func (u upkeep) startHousekeeping(ctx context.Context, after <-chan struct{}) {
+func (u upkeep) startHousekeeping(ctx context.Context, partsSwept <-chan struct{}) {
+	u.pass.PartsSwept = partsSwept
 	u.background(func() {
-		select {
-		case <-after:
-		case <-ctx.Done():
-			return
-		}
 		for {
 			res := u.pass.Run(ctx)
 			for _, line := range res.Lines() {
@@ -564,6 +573,40 @@ func (u upkeep) startHousekeeping(ctx context.Context, after <-chan struct{}) {
 			}
 			if t := res.Timing(); t != "" {
 				log.Print(t)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(housekeep.Interval):
+			}
+		}
+	})
+}
+
+// startBackup runs the daily backup in its own background loop, apart from
+// the housekeeping pass: the copy reads the whole database under one read
+// snapshot, hours on a database of hundreds of gigabytes, and a due
+// scheduled change or an expiry must not wait for it. Every
+// housekeep.Interval it asks whether a copy is due (one directory read) and
+// makes it when one is, logging the pass's backup line and, for a copy of a
+// second or longer, `backup: <took>`. A damaged daily copy exits a
+// supervised server (owedCheck) with no clean-close record, so the start
+// systemd makes next checks the file. When ctx ends the copy under way
+// stops at its next page step and the loop returns.
+func (u upkeep) startBackup(ctx context.Context) {
+	u.background(func() {
+		for {
+			res := u.pass.RunBackup(ctx)
+			for _, line := range res.Lines() {
+				if !res.Cancelled || strings.HasPrefix(line, "backup:") {
+					log.Print(line)
+				}
+			}
+			if res.Cancelled {
+				log.Print("backup: stopped for shutdown")
+			}
+			if res.BackedUp && res.Took >= time.Second {
+				log.Printf("backup: %s", bootDuration(res.Took))
 			}
 			exit := u.owed.exits(res)
 			if errors.Is(res.BackupErr, metadb.ErrCopyDamaged) {
@@ -877,6 +920,7 @@ func startAPI(ctx context.Context, bc bootConfig, vol api.Backend, up upkeep, ad
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes.
 	up.startHousekeeping(ctx, partsSwept)
+	up.startBackup(ctx)
 	up.startIntegrity(ctx)
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came

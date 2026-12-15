@@ -128,3 +128,50 @@ func TestARefusedPosterKeepsTheStoredNote(t *testing.T) {
 		t.Fatalf("PosterSource = %q, %v; want %q", got, err, slug)
 	}
 }
+
+// Once every share has been recounted, HasPoster answers from the set the
+// poster's writers and the recount keep, with no read of the disk.
+func TestHasPosterAnswersFromMemoryOnceEveryShareIsRecounted(t *testing.T) {
+	f := openTest(t)
+	pic := jpegBytes(t)
+	if err := f.SetPoster(testID, "alice", "", pic); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := Open(f.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.HasPoster(testID) {
+		t.Fatal("a process that has recounted nothing reads the disk")
+	}
+	fresh.PostersKnown()
+	if fresh.HasPoster(testID) {
+		t.Fatal("HasPoster read the disk after PostersKnown")
+	}
+	fresh.RecountSidecars(testID, "alice")
+	if !fresh.HasPoster(testID) {
+		t.Fatal("the recount did not record the poster")
+	}
+	if err := fresh.RemovePoster(testID); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.HasPoster(testID) {
+		t.Fatal("HasPoster after remove")
+	}
+	if err := fresh.SetPoster(testID, "alice", "", pic); err != nil {
+		t.Fatal(err)
+	}
+	if !fresh.HasPoster(testID) {
+		t.Fatal("HasPoster after set")
+	}
+	fresh.RecountSidecars(testID, "alice")
+	if !fresh.HasPoster(testID) {
+		t.Fatal("a recount of a share with a poster forgot it")
+	}
+	if err := fresh.RemoveShare(testID); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.HasPoster(testID) {
+		t.Fatal("HasPoster after the share went")
+	}
+}

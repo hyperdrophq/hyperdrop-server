@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -467,8 +468,15 @@ func (db *DB) FinishCopy(id string) error {
 // still marked at boot will never fill.
 func (db *DB) CopyingShares() (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		ids, err = queryStrings(tx, `SELECT id FROM shares WHERE copying_from IS NOT NULL ORDER BY id`)
+		ids, err = queryStrings(tx, copyingSharesSQL)
 		return err
 	})
+	slices.Sort(ids)
 	return
 }
+
+// copyingSharesSQL reads the partial index shares_copying, which holds only
+// the duplicates still copying. It asks for no order: ordered by id the
+// planner walks the whole shares table instead, half a minute on a volume
+// of ten million shares.
+const copyingSharesSQL = `SELECT id FROM shares WHERE copying_from IS NOT NULL`

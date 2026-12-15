@@ -197,6 +197,14 @@ type FS struct {
 	// (sidecar.go).
 	sidecarMu sync.Mutex
 	sidecars  map[string]sidecarCount
+	// posterMu guards posters, the shares that hold a poster as far as this
+	// process has learnt: SetPoster, RemovePoster and a share's recount keep
+	// it, each under the share's poster lock. postersKnown is set once a
+	// recount of every share has finished (PostersKnown), from when
+	// HasPoster answers from the set alone.
+	posterMu     sync.RWMutex
+	posters      map[string]struct{}
+	postersKnown atomic.Bool
 
 	// idleMu guards idleHeld, the shares whose idle hold is held, and
 	// owners, each share's owner noted since its owner changed (idle.go).

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -591,6 +592,54 @@ func TestEveryShareRowCarriesItsPeopleCount(t *testing.T) {
 	if !seen {
 		t.Fatalf("grantee feed after the removal names no s1: %+v", ch)
 	}
+}
+
+// A page long enough to be composed on several goroutines (resolvedRows)
+// carries each row's own people count, on the owner's listing and change
+// feed alike.
+func TestAPageComposedOnWorkersCarriesEachRowsPeopleCount(t *testing.T) {
+	p := newPeopleFix(t)
+	shared := map[string]bool{p.share: false}
+	for i := range 2*rowWorkers + 3 {
+		id := p.newShare(t, "alice", fmt.Sprintf("Share %02d", i))
+		shared[id] = i%3 == 0
+	}
+	for id, with := range shared {
+		if !with {
+			continue
+		}
+		if rec := p.do(t, "POST", "/api/shares/"+id+"/people", "alice", `{"people":[{"kind":"user","name":"bob"}]}`); rec.Code != http.StatusOK {
+			t.Fatalf("share %s with bob = %d %s", id, rec.Code, rec.Body)
+		}
+	}
+	check := func(t *testing.T, where string, rows []map[string]any) {
+		t.Helper()
+		if len(rows) != len(shared) {
+			t.Fatalf("%s: %d rows, want %d", where, len(rows), len(shared))
+		}
+		for _, row := range rows {
+			id, _ := row["id"].(string)
+			got, ok := row["people"]
+			if shared[id] && (!ok || got != float64(1)) {
+				t.Fatalf("%s: %s answers people = %v (present %v), want 1", where, id, got, ok)
+			}
+			if !shared[id] && ok {
+				t.Fatalf("%s: %s answers people = %v, want none", where, id, got)
+			}
+		}
+	}
+	var listed []map[string]any
+	for _, r := range p.shareRead(t, "/api/shares", "alice")["shares"].([]any) {
+		listed = append(listed, r.(map[string]any))
+	}
+	check(t, "owner listing", listed)
+	var fed []map[string]any
+	for _, c := range p.shareRead(t, "/api/shares/changes?since=0", "alice")["changes"].([]any) {
+		if sh, ok := c.(map[string]any)["share"]; ok {
+			fed = append(fed, sh.(map[string]any))
+		}
+	}
+	check(t, "owner feed", fed)
 }
 
 // Every signed-in answer that is a share's row carries the same people

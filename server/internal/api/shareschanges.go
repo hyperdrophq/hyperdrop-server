@@ -70,6 +70,8 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]changeOut, 0, len(batch.Changes))
+	var live []metadb.Share
+	var at []int
 	for _, c := range batch.Changes {
 		if c.Owner != u.Username {
 			continue
@@ -82,9 +84,13 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 			out = append(out, changeOut{Deleted: c.ShareID})
 			continue
 		}
-		so := h.resolvedRow(h.viewFrom(d))
-		so.People = people[d.ID]
-		out = append(out, changeOut{Share: &so})
+		live, at = append(live, d), append(at, len(out))
+		out = append(out, changeOut{})
+	}
+	rows := h.resolvedRows(live)
+	for i := range rows {
+		rows[i].People = people[live[i].ID]
+		out[at[i]].Share = &rows[i]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changes": out, "cursor": batch.Next, "more": batch.More,

@@ -117,6 +117,10 @@ CREATE INDEX shares_empty         ON shares(created_at) WHERE committed = 0 AND 
 -- the file limit on rows awaiting upload sums an owner's shares that hold
 -- some, which this partial index holds alone; ADDITIVE at stamp 1 (additive.go)
 CREATE INDEX shares_pending       ON shares(owner) WHERE files > committed;
+-- the boot removes the duplicates still copying when the last process
+-- stopped, and matches almost nothing; the partial index holds them alone, so
+-- a start does not read every share to find none; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX shares_copying       ON shares(copying_from) WHERE copying_from IS NOT NULL;
 
 CREATE TABLE owner_stats (                       -- kept by triggers; usage and page totals in O(1)
   owner     TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE,

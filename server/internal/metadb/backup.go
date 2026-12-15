@@ -246,10 +246,13 @@ func NewestBackup(dir string) string {
 	return all[len(all)-1]
 }
 
-// quickCheck opens the file read-only and runs PRAGMA quick_check. A file
-// that does not exist passes: there is nothing to check. A damaged file
-// answers errCorrupt; a file that cannot be opened or read answers that
-// error, which is not a reason to move it.
+// quickCheck opens the file read-only through SQLite's own file layer and
+// runs PRAGMA quick_check. A file that does not exist passes: there is
+// nothing to check. A damaged file answers errCorrupt; a file that cannot
+// be opened or read answers that error, which is not a reason to move it.
+// The daily copy is checked with it as it is, the server answering
+// meanwhile; a start and a recovery, which nobody is served during, run it
+// through checkFile.
 func quickCheck(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
@@ -259,21 +262,7 @@ func quickCheck(path string) error {
 		return err
 	}
 	defer db.Close()
-	var lines []string
-	rows, err := db.Query(`PRAGMA quick_check`)
-	if err == nil {
-		lines, err = scanStrings(rows)
-	}
-	if err != nil {
-		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", errCorrupt, err)
-		}
-		return fmt.Errorf("quick_check: %w", err)
-	}
-	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("%w: quick_check: %s", errCorrupt, strings.Join(lines, "; "))
-	}
-	return nil
+	return runQuickCheck(db)
 }
 
 // isCorruptionError recognises SQLite's own verdicts on a damaged file,
@@ -295,7 +284,7 @@ func recoverDatabase(dataDir string, now time.Time) (restored string, err error)
 	all := backups(filepath.Join(dataDir, "backups"))
 	chosen := ""
 	for i := len(all) - 1; i >= 0; i-- {
-		if err := quickCheck(all[i]); err != nil {
+		if err := checkFile(all[i], true); err != nil {
 			log.Printf("database: backup %s: %v", all[i], err)
 			continue
 		}

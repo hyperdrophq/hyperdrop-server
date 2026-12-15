@@ -745,9 +745,12 @@ func (w *writer) journal(ctx context.Context, events []event) error {
 
 // finish leaves the database as a server that has run on it leaves it:
 // analysed by the optimize every housekeeping pass runs, the log
-// checkpointed into the file and the file synced, in WAL mode.
+// checkpointed into the file and the file synced, in WAL mode. The analysis
+// covers every table (0x10000) under the bound a server's own optimize
+// reads each index within (0x10), so it takes a sample of an index of
+// hundreds of millions of rows and not the whole of it.
 func (w *writer) finish() error {
-	if _, err := w.bulk.Exec(`PRAGMA optimize=0x10002`); err != nil {
+	if _, err := w.bulk.Exec(`PRAGMA optimize=0x10012`); err != nil {
 		return err
 	}
 	if err := w.db.Optimize(); err != nil {

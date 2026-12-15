@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/metadb/olderrelease"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -323,11 +323,11 @@ func TestTheOldOwnerKeepsViewAlone(t *testing.T) {
 	}
 }
 
-// A previous release opens a volume where a share changed owner: it lists
+// An older release opens a volume where a share changed owner: it lists
 // the share under its new owner and not the old one, and reads both
 // owner_stats rows as a recount gives them; its own writes after that keep
 // them exact.
-func TestAPreviousReleaseReadsAChangedOwner(t *testing.T) {
+func TestAnOlderReleaseReadsAChangedOwner(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
 	if err != nil {
@@ -346,27 +346,27 @@ func TestAPreviousReleaseReadsAChangedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev, err := prevrelease.Open(dir)
+	prev, err := olderrelease.Open(dir)
 	if err != nil {
-		t.Fatalf("server %s serving open: %v", prevrelease.Version, err)
+		t.Fatalf("server %s serving open: %v", olderrelease.Version, err)
 	}
-	if page, err := prev.List(prevrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 1 || page.Shares[0].ID != s.ID || page.TotalBytes != 30 {
-		t.Fatalf("server %s lists for the new owner %+v: %v", prevrelease.Version, page, err)
+	if page, err := prev.List(olderrelease.ListQuery{Owner: "bob"}); err != nil || len(page.Shares) != 1 || page.Shares[0].ID != s.ID || page.TotalBytes != 30 {
+		t.Fatalf("server %s lists for the new owner %+v: %v", olderrelease.Version, page, err)
 	}
-	if page, err := prev.List(prevrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 0 || page.Total != 0 {
-		t.Fatalf("server %s lists for the old owner %+v: %v", prevrelease.Version, page, err)
+	if page, err := prev.List(olderrelease.ListQuery{Owner: "alice"}); err != nil || len(page.Shares) != 0 || page.Total != 0 {
+		t.Fatalf("server %s lists for the old owner %+v: %v", olderrelease.Version, page, err)
 	}
-	for name, want := range map[string]prevrelease.OwnerUsage{"alice": {}, "bob": {Shares: 1, Bytes: 30, Committed: 2}} {
+	for name, want := range map[string]olderrelease.OwnerUsage{"alice": {}, "bob": {Shares: 1, Bytes: 30, Committed: 2}} {
 		if u, err := prev.Usage(name); err != nil || u != want {
-			t.Fatalf("server %s reads the usage of %s as %+v: %v, want %+v", prevrelease.Version, name, u, err, want)
+			t.Fatalf("server %s reads the usage of %s as %+v: %v, want %+v", olderrelease.Version, name, u, err, want)
 		}
 	}
-	if _, err := prev.CreateShare(prevrelease.CreateOptions{Name: "after", Owner: "bob",
-		Files: []prevrelease.PendingFile{{Path: "a.bin", Size: 3}}}); err != nil {
-		t.Fatalf("server %s creates a share: %v", prevrelease.Version, err)
+	if _, err := prev.CreateShare(olderrelease.CreateOptions{Name: "after", Owner: "bob",
+		Files: []olderrelease.PendingFile{{Path: "a.bin", Size: 3}}}); err != nil {
+		t.Fatalf("server %s creates a share: %v", olderrelease.Version, err)
 	}
 	if err := prev.DeleteShare(s.ID); err != nil {
-		t.Fatalf("server %s deletes the changed share: %v", prevrelease.Version, err)
+		t.Fatalf("server %s deletes the changed share: %v", olderrelease.Version, err)
 	}
 	if err := prev.Close(); err != nil {
 		t.Fatal(err)
@@ -378,7 +378,7 @@ func TestAPreviousReleaseReadsAChangedOwner(t *testing.T) {
 	defer db.Close()
 	statsExact(t, db)
 	if u, _ := db.Usage("bob"); u != (OwnerUsage{Shares: 1}) {
-		t.Fatalf("bob's usage after the previous release's writes = %+v", u)
+		t.Fatalf("bob's usage after the older release's writes = %+v", u)
 	}
 }
 

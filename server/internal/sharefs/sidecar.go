@@ -1,6 +1,9 @@
 package sharefs
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 // sidecarCount is what one share's tiles and poster occupy, and its owner.
 type sidecarCount struct {
@@ -34,12 +37,17 @@ func (f *FS) SidecarBytes(owner string) int64 {
 // charged to owner, or to the share's noted owner when it has one
 // (NoteOwner): a recount that read the share's owner before a change of
 // owner does not hand the count back to the account that owned it. A share
-// with no directory holds none.
+// with no directory holds none. It also records whether the share holds a
+// poster (HasPoster), under the share's poster lock, so a poster set or
+// removed meanwhile is recorded after it or before it, never lost.
 func (f *FS) RecountSidecars(id, owner string) {
 	if noted := f.notedOwner(id); noted != "" {
 		owner = noted
 	}
+	unlock := f.lockPoster(id)
 	n := f.ShareSidecarBytes(id)
+	f.notePoster(id, n > 0 && f.posterOnDisk(id))
+	unlock()
 	f.sidecarMu.Lock()
 	defer f.sidecarMu.Unlock()
 	f.setSidecarLocked(id, owner, n)
@@ -47,19 +55,26 @@ func (f *FS) RecountSidecars(id, owner string) {
 
 // ShareSidecarBytes measures what share id's tiles and poster occupy on the
 // disk now, for a caller that must size them before copying them (a
-// duplicate's quota check). A share with no directory holds none.
+// duplicate's quota check). A share with no directory holds none. A share
+// with neither costs two lstats and no open, which is what the recount of
+// every share at a start mostly meets.
 func (f *FS) ShareSidecarBytes(id string) int64 {
+	dir, err := f.ShareDir(id)
+	if err != nil {
+		return 0
+	}
 	var n int64
-	if entries, err := f.thumbEntries(id); err == nil {
-		for _, e := range entries {
-			if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
-				n = addSat(n, fi.Size())
+	if fi, err := os.Lstat(filepath.Join(dir, thumbsDirName)); err == nil && fi.IsDir() {
+		if entries, err := f.thumbEntries(id); err == nil {
+			for _, e := range entries {
+				if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+					n = addSat(n, fi.Size())
+				}
 			}
 		}
 	}
-	if root, err := f.root(id); err == nil {
-		n = addSat(n, regularSize(root, posterFileName))
-		root.Close()
+	if fi, err := os.Lstat(filepath.Join(dir, posterFileName)); err == nil && fi.Mode().IsRegular() {
+		n = addSat(n, fi.Size())
 	}
 	return n
 }
@@ -106,8 +121,9 @@ func (f *FS) setSidecarLocked(id, owner string, bytes int64) {
 // forgetSidecars drops a deleted share's count.
 func (f *FS) forgetSidecars(id string) {
 	f.sidecarMu.Lock()
-	defer f.sidecarMu.Unlock()
 	delete(f.sidecars, id)
+	f.sidecarMu.Unlock()
+	f.notePoster(id, false)
 }
 
 // regularSize is the size of the regular file at rel, 0 for anything else.

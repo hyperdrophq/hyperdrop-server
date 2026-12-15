@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -120,70 +121,163 @@ func (p *Pass) Integrity(ctx context.Context) IntegrityResult {
 	return r
 }
 
+// recountWorkers is how many shares RecountSidecars reads at once: each is
+// a metadata read or two, and the recount reads every share.
+const recountWorkers = 4
+
 // RecountSidecars reads what every share's tiles and poster occupy from the
-// disk, which is how a process learns the count the quota charges them by and
-// how it corrects any drift (sharefs.SidecarBytes). The count lives in
+// disk, recountWorkers shares at a time, which is how a process learns the
+// count the quota charges them by and how it corrects any drift
+// (sharefs.SidecarBytes). The count lives in
 // memory, so a process runs it at its start whatever the integrity scan's
 // schedule, and again after each later scan. ctx stops it between shares.
+// A recount that read every share also completes the set of shares that
+// hold a poster (sharefs.PostersKnown), from which a listing row then
+// answers hasPoster with no read of the disk.
+// One that took a second or longer logs "sidecar recount: <took> (<n>
+// shares)".
 func (p *Pass) RecountSidecars(ctx context.Context) {
+	start := time.Now()
+	shares := 0
+	defer func() {
+		// A recount long enough to matter says what it took.
+		if took := time.Since(start); took >= time.Second && ctx.Err() == nil {
+			log.Printf("sidecar recount: %s (%d shares)", took.Round(time.Millisecond), shares)
+		}
+	}()
+	type ref struct{ id, owner string }
+	work := make(chan ref, recountWorkers)
+	var wg sync.WaitGroup
+	for range recountWorkers {
+		wg.Go(func() {
+			for r := range work {
+				p.FS.RecountSidecars(r.id, r.owner)
+			}
+		})
+	}
 	err := p.DB.EachShareOwner(func(id, owner string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p.FS.RecountSidecars(id, owner)
+		work <- ref{id, owner}
+		shares++
 		return nil
 	})
+	close(work)
+	wg.Wait()
 	if err != nil && ctx.Err() == nil {
 		log.Printf("sidecar recount: %v", err)
 	}
+	if err == nil && ctx.Err() == nil {
+		p.FS.PostersKnown()
+	}
 }
+
+// integrityProgressEvery is how often a running integrity scan logs how many
+// files it has checked; a scan shorter than it logs only its result. A
+// variable so a test can shorten it.
+var integrityProgressEvery = 5 * time.Minute
+
+// integrityWorkers is how many pieces the integrity scan checks on disk at
+// once: a piece is a directory listing or more, which a disk answers faster
+// several at a time than one by one. A variable so a test can change it.
+var integrityWorkers = 4
 
 // countMissing checks every stored file's bytes and answers how many rows it
 // checked and how many files are absent. Rows stream in batches in
 // (share, path) order and are checked a share at a time, in pieces of at
-// most missingChunk, through one listing per directory a piece names
+// most missingChunk, integrityWorkers pieces at once, through one listing
+// per directory a piece names
 // (sharefs.MissingAmong), so memory does not grow with the volume and a
 // directory of more than missingChunk stored files is listed once per
 // piece. An absent file counts only once a one-row lookup shows its row
 // still stands committed. A check or lookup that fails for any reason but absence says
 // nothing about the file and is not counted; the first such failure of a
-// scan is logged. ctx is checked at every row, so it stops the scan between
+// scan is logged. Every integrityProgressEvery of a scan still running it
+// logs "integrity scan progress: <n> files checked after <time>". ctx is
+// checked at every row, so it stops the scan between
 // pieces, and done is false when it did. failed is whether the row stream
 // itself failed for another reason, after the rows read before it were
 // checked: the counts then cover part of the volume.
 func (p *Pass) countMissing(ctx context.Context) (files, missing int, done, failed bool) {
-	var checkErr error
+	type piece struct {
+		share string
+		rels  []string
+	}
+	var (
+		mu       sync.Mutex
+		checkErr error
+		wg       sync.WaitGroup
+	)
 	note := func(err error) {
+		mu.Lock()
 		if checkErr == nil {
 			checkErr = err
 		}
+		mu.Unlock()
 	}
-	share := ""
-	var rels []string
-	check := func() {
-		if len(rels) == 0 {
-			return
-		}
+	check := func(pc piece) {
 		if p.beforeCheck != nil {
-			p.beforeCheck(share, rels)
+			p.beforeCheck(pc.share, pc.rels)
 		}
-		gone, err := p.FS.MissingAmong(share, rels)
-		files += len(rels)
-		rels = rels[:0]
+		gone, err := p.FS.MissingAmong(pc.share, pc.rels)
 		if err != nil {
-			note(fmt.Errorf("%s/%w", share, err))
+			note(fmt.Errorf("%s/%w", pc.share, err))
 		}
+		absent := 0
 		for _, rel := range gone {
 			// The rows were read a batch ago: a file whose row has since
 			// gone (its share or the file deleted) or gone back to pending
 			// (a replace) is not missing.
-			f, err := p.DB.File(share, rel)
+			f, err := p.DB.File(pc.share, rel)
 			if err == nil && !f.Pending {
-				missing++
+				absent++
 			} else if err != nil && !errors.Is(err, metadb.ErrNotFound) {
-				note(fmt.Errorf("%s/%s: %w", share, rel, err))
+				note(fmt.Errorf("%s/%s: %w", pc.share, rel, err))
 			}
 		}
+		mu.Lock()
+		files += len(pc.rels)
+		missing += absent
+		mu.Unlock()
+	}
+	// A scan long enough to be asked about says how far it is.
+	start := time.Now()
+	progressDone := make(chan struct{})
+	defer close(progressDone)
+	go func() {
+		t := time.NewTicker(integrityProgressEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-progressDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				mu.Lock()
+				n := files
+				mu.Unlock()
+				log.Printf("integrity scan progress: %d files checked after %s", n, time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	work := make(chan piece, integrityWorkers)
+	for range max(integrityWorkers, 1) {
+		wg.Go(func() {
+			for pc := range work {
+				if ctx.Err() == nil {
+					check(pc)
+				}
+			}
+		})
+	}
+	var cur piece
+	hand := func() {
+		if len(cur.rels) > 0 {
+			work <- cur
+		}
+		cur = piece{}
 	}
 	each := p.DB.EachStoredFile
 	if p.storedFiles != nil {
@@ -193,16 +287,18 @@ func (p *Pass) countMissing(ctx context.Context) (files, missing int, done, fail
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if shareID != share || len(rels) >= missingChunk {
-			check()
-			share = shareID
+		if shareID != cur.share || len(cur.rels) >= missingChunk {
+			hand()
+			cur.share = shareID
 		}
-		rels = append(rels, rel)
+		cur.rels = append(cur.rels, rel)
 		return nil
 	})
 	if ctx.Err() == nil {
-		check()
+		hand()
 	}
+	close(work)
+	wg.Wait()
 	if ctx.Err() != nil {
 		return files, missing, false, false
 	}

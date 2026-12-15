@@ -5,6 +5,8 @@ import (
 	"errors"
 	"image/jpeg"
 	"io/fs"
+	"os"
+	"path/filepath"
 )
 
 // SetPoster stores or replaces the share's link-preview image together with
@@ -54,6 +56,7 @@ func (f *FS) SetPoster(id, owner, sourceSlug string, data []byte) error {
 		return err
 	}
 	f.noteSidecar(id, owner, delta)
+	f.notePoster(id, true)
 	return nil
 }
 
@@ -82,16 +85,54 @@ func (f *FS) Poster(id string) ([]byte, error) {
 	return data, err
 }
 
-// HasPoster reports whether a preview image is stored, without reading it.
+// HasPoster reports whether a preview image is stored, without reading it,
+// which a listing page asks of every row. Once the process has recounted
+// every share (PostersKnown) the answer is the set SetPoster, RemovePoster
+// and the recount keep, with no read of the disk: on a volume larger than
+// the file cache a row's lstat is a disk read, and a page asks 500. Until
+// then it is one lstat of the poster's path, with no open of the share's
+// directory. The last component is not followed, so only a regular file
+// counts.
 func (f *FS) HasPoster(id string) bool {
-	root, err := f.root(id)
+	if f.postersKnown.Load() {
+		f.posterMu.RLock()
+		_, ok := f.posters[id]
+		f.posterMu.RUnlock()
+		return ok
+	}
+	return f.posterOnDisk(id)
+}
+
+// posterOnDisk reads whether share id holds a poster from the disk.
+func (f *FS) posterOnDisk(id string) bool {
+	dir, err := f.ShareDir(id)
 	if err != nil {
 		return false
 	}
-	defer root.Close()
-	fi, err := root.Stat(posterFileName)
-	return err == nil && fi.Size() > 0
+	fi, err := os.Lstat(filepath.Join(dir, posterFileName))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
 }
+
+// notePoster records that share id holds a poster, or holds none. Its
+// callers hold the share's poster lock, so the set follows the disk in the
+// order the disk changed.
+func (f *FS) notePoster(id string, held bool) {
+	f.posterMu.Lock()
+	defer f.posterMu.Unlock()
+	if !held {
+		delete(f.posters, id)
+		return
+	}
+	if f.posters == nil {
+		f.posters = map[string]struct{}{}
+	}
+	f.posters[id] = struct{}{}
+}
+
+// PostersKnown records that every share has been recounted (RecountSidecars)
+// since this process started, so the set of shares holding a poster is
+// complete and HasPoster answers from it.
+func (f *FS) PostersKnown() { f.postersKnown.Store(true) }
 
 // RemovePoster deletes the preview image and the note naming the entry it was
 // taken from. A share with no poster, or no directory, is not an error.
@@ -112,5 +153,6 @@ func (f *FS) RemovePoster(id string) error {
 		return err
 	}
 	f.noteSidecar(id, "", -size)
+	f.notePoster(id, false)
 	return writePosterSource(root, "")
 }

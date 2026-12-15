@@ -1,10 +1,15 @@
 package api
 
 import (
+	"fmt"
 	"log"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 )
 
@@ -209,8 +214,54 @@ func toFileOut(f fileView) fileOut {
 func (h *handler) resolvedRow(v shareView) shareOut {
 	so := h.contentRow(v)
 	so.Incoming = h.incomingFor(v)
-	h.fillFileKeys(&so)
+	h.fillFileKeys(&so, v.FileKeys)
 	return so
+}
+
+// rowWorkers is how many of a page's rows are composed at once.
+const rowWorkers = 8
+
+// resolvedRows is resolvedRow over the shares of a listing page, in their
+// order, rowWorkers of them at once: a row's poster check, a gallery's tiles
+// and a linked share's walk are disk reads, which a page of rows makes
+// several at a time.
+func (h *handler) resolvedRows(shares []metadb.Share) []shareOut {
+	out := make([]shareOut, len(shares))
+	if len(shares) < 2*rowWorkers {
+		for i, d := range shares {
+			out[i] = h.resolvedRow(h.viewFrom(d))
+		}
+		return out
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	var panicked atomic.Pointer[string]
+	for range rowWorkers {
+		wg.Go(func() {
+			// A panic in a row is raised again on the request's goroutine,
+			// where recoverPanics answers it; left here it would end the
+			// process.
+			defer func() {
+				if r := recover(); r != nil {
+					next.Store(int64(len(shares)))
+					msg := fmt.Sprintf("%v\n%s", r, debug.Stack())
+					panicked.CompareAndSwap(nil, &msg)
+				}
+			}()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(shares) {
+					return
+				}
+				out[i] = h.resolvedRow(h.viewFrom(shares[i]))
+			}
+		})
+	}
+	wg.Wait()
+	if msg := panicked.Load(); msg != nil {
+		panic(*msg)
+	}
+	return out
 }
 
 // rightsOut is the switches a share's reader holds beyond View; every one is

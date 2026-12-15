@@ -11,18 +11,22 @@ import (
 // maxFileLinkSlugs bounds one mint request.
 const maxFileLinkSlugs = 1000
 
-// fillFileKeys sets each entry's fileKey from the share's file_links rows:
-// one short read per share answered, after the listing page's own read
-// transaction has ended. A page never holds one of the pooled read
-// connections through its shares' keys, so a short read (an /api/me, a
-// sign-in, a share by id) waits for one key read at most, never for a whole
-// page. An inbox's entries never carry one.
-func (h *handler) fillFileKeys(so *shareOut) {
+// fillFileKeys sets each entry's fileKey from the share's file_links rows.
+// read is the keys a listing read brought with the share's row
+// (metadb.Share.FileKeys); nil means none were read, and the share's keys
+// are then one short read of their own. An inbox's entries never carry one.
+func (h *handler) fillFileKeys(so *shareOut, read map[string]string) {
 	if so.Inbox || len(so.Files) == 0 {
 		return
 	}
-	keys, err := h.db.FileKeys(so.ID)
-	if err != nil || len(keys) == 0 {
+	keys := read
+	if keys == nil {
+		var err error
+		if keys, err = h.db.FileKeys(so.ID); err != nil {
+			return
+		}
+	}
+	if len(keys) == 0 {
 		return
 	}
 	for i := range so.Files {

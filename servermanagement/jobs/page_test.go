@@ -1078,9 +1078,11 @@ func TestNoScreenShowsASecretBeforeItsWait(t *testing.T) {
 	drain("job-credentials")
 	check("credentials", j.Screen(), true)
 	j.Act(flow.Input{Action: ActSaved, Values: map[string]string{"saved": "on"}})
+	// The stream may still hold credentials screens pushed during the wait,
+	// which reveal; every other screen hides them.
 	for {
 		sc := stream()
-		check(sc.Screen, sc, false)
+		check(sc.Screen, sc, sc.Screen == "job-credentials")
 		if sc.Finished {
 			break
 		}

@@ -40,13 +40,14 @@ func (b *bootLogBuffer) has(s string) bool {
 	return strings.Contains(b.buf.String(), s)
 }
 
-// The first housekeeping pass waits for the boot sweep's parts: a pending
-// row declared more than the abandoned-upload window ago whose part went
-// stale before the start loses its part to the sweep, and the stalled step
-// then finds neither part nor file and keeps the row and its slug for
-// DeclaredLifetime. The sweep is held back, so a pass that did not wait
-// would reach the row first and remove it with its part.
-func TestTheFirstPassWaitsForTheBootSweepsParts(t *testing.T) {
+// The first housekeeping pass runs while the boot sweep's parts are still
+// owed, without its stalled step: a pending row declared more than the
+// abandoned-upload window ago whose part went stale before the start keeps
+// both until the sweep takes the part, and the stalled step of a pass after
+// it then finds neither part nor file and keeps the row and its slug for
+// DeclaredLifetime. The sweep is held back, so a stalled step that did not
+// wait would reach the row first and remove it with its part.
+func TestThePassLeavesTheStalledStepUntilTheBootSweepsParts(t *testing.T) {
 	dir := t.TempDir()
 	db, err := metadb.Open(dir)
 	if err != nil {
@@ -107,30 +108,45 @@ func TestTheFirstPassWaitsForTheBootSweepsParts(t *testing.T) {
 	later := time.Now().Add(2 * sharefs.DefaultAbandonedUpload)
 	u.pass.Now = func() time.Time { return later }
 	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		cancel()
-		u.wait(housekeepStopLimit)
-	}()
+	stopped := false
+	stop := func() {
+		if !stopped {
+			stopped = true
+			cancel()
+			u.wait(housekeepStopLimit)
+		}
+	}
+	defer stop()
 	partsSwept := u.startBootSweep(ctx, vol, sweep)
 	u.startHousekeeping(ctx, partsSwept)
 
-	time.Sleep(300 * time.Millisecond)
-	if logged.has("housekeeping first pass: ") {
-		t.Fatal("the first pass ran while the boot sweep's parts were still owed")
+	waitLogged := func(line, what string) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for !logged.has(line) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s within 30 s\n%s", what, logged.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitLogged("housekeeping first pass: ", "no first pass while the boot sweep's parts were still owed")
+	if _, ok := store.PartAge(d.ID, "stalled.bin"); !ok {
+		t.Fatal("the first pass took the stale part before the boot sweep reached it")
+	}
+	if f, err := db.File(d.ID, "stalled.bin"); err != nil || !f.Pending {
+		t.Fatalf("the first pass took the pending row before the boot sweep's parts: %+v, %v", f, err)
 	}
 	close(release)
-	deadline := time.Now().Add(30 * time.Second)
-	for !logged.has("housekeeping first pass: ") {
-		if time.Now().After(deadline) {
-			t.Fatalf("no first pass within 30 s of the sweep's release\n%s", logged.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !logged.has("boot sweep: ") {
-		t.Fatal("the boot sweep did not log its line")
-	}
+	waitLogged("boot sweep: ", "the boot sweep did not log its line")
 	if _, ok := store.PartAge(d.ID, "stalled.bin"); ok {
 		t.Fatal("the stale part survived the boot sweep")
+	}
+	// The loop's next pass is an interval away: it is stopped, and the pass
+	// after the sweep is run here.
+	stop()
+	if res := u.pass.Run(context.Background()); res.StalledErr != nil || res.StalledRows != 0 {
+		t.Fatalf("the stalled step after the sweep: %d rows, %v", res.StalledRows, res.StalledErr)
 	}
 	got, err := db.Share(d.ID)
 	if err != nil {

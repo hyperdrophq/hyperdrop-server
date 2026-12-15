@@ -96,6 +96,11 @@ func olderVolume(t *testing.T) (dir, id string) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
+	for _, o := range deferredObjects {
+		if _, err := raw.Exec(`DROP INDEX ` + o.name); err != nil {
+			t.Fatalf("drop index %s: %v", o.name, err)
+		}
+	}
 	for i := len(addedObjects) - 1; i >= 0; i-- {
 		o := addedObjects[i]
 		if _, err := raw.Exec(`DROP ` + strings.ToUpper(o[0]) + ` ` + o[1]); err != nil {
@@ -268,6 +273,9 @@ func TestTheServingOpenRestoresEveryAdditiveColumnAndObject(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Open: %v", label, err)
 		}
+		if _, err := db.BuildDeferred(); err != nil {
+			t.Fatalf("%s: BuildDeferred: %v", label, err)
+		}
 		db.Close()
 		if !present(dir) {
 			t.Fatalf("%s: the serving open did not put it back", label)
@@ -365,6 +373,21 @@ func TestAnAddedVolumeHasTheFreshShape(t *testing.T) {
 	db, err = Open(added)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, o := range deferredObjects {
+		if hasObject(t, added, "index", o.name) {
+			t.Fatalf("the open built %s, which is BuildDeferred's", o.name)
+		}
+	}
+	ids, err := db.CopyingShares()
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("CopyingShares before its index is built = %v, %v", ids, err)
+	}
+	if n, err := db.BuildDeferred(); err != nil || n != len(deferredObjects) {
+		t.Fatalf("BuildDeferred = %d, %v; want %d", n, err, len(deferredObjects))
+	}
+	if n, err := db.BuildDeferred(); err != nil || n != 0 {
+		t.Fatalf("BuildDeferred again = %d, %v; want 0", n, err)
 	}
 	db.Close()
 

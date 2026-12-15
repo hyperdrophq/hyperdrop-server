@@ -450,6 +450,40 @@ func TestJournalRowsAgeOut(t *testing.T) {
 	}
 }
 
+// A pass whose backup runs apart copies nothing itself: RunBackup makes the
+// daily copy, once a day, and reports it as its one step.
+func TestABackupApartIsLeftToRunBackup(t *testing.T) {
+	x := setup(t)
+	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, BackupApart: true, Now: func() time.Time { return x.now }}
+	res := p.Run(context.Background())
+	for _, s := range res.Steps {
+		if s.Name == "backup" {
+			t.Fatalf("the pass ran the backup step: %+v", res.Steps)
+		}
+	}
+	names, _ := filepath.Glob(filepath.Join(x.dir, "backups", "hyperdrop-*.db"))
+	if res.BackedUp || len(names) != 0 {
+		t.Fatalf("the pass backed up: %v, %v", res.BackedUp, names)
+	}
+	res = p.RunBackup(context.Background())
+	if !res.BackedUp || res.BackupErr != nil || len(res.Steps) != 1 || res.Steps[0].Name != "backup" {
+		t.Fatalf("RunBackup: %+v", res)
+	}
+	if res := p.RunBackup(context.Background()); res.BackedUp {
+		t.Fatal("a second RunBackup the same day copied again")
+	}
+	names, _ = filepath.Glob(filepath.Join(x.dir, "backups", "hyperdrop-*.db"))
+	if len(names) != 1 {
+		t.Fatalf("backups: %v", names)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.Now = func() time.Time { return x.now.Add(25 * time.Hour) }
+	if res := p.RunBackup(ctx); !res.Cancelled || res.BackedUp {
+		t.Fatalf("a cancelled RunBackup: %+v", res)
+	}
+}
+
 func TestAPassBacksUpTheDatabaseOncePerDay(t *testing.T) {
 	x := setup(t)
 	backups := filepath.Join(x.dir, "backups")
