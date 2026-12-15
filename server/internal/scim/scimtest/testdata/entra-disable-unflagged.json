@@ -1,0 +1,31 @@
+{
+  "name": "entra-disable-unflagged",
+  "source": "A disable, without the aadOptscim062020 flag (active the string \"False\"). Microsoft, \"Known issues and resolutions with SCIM 2.0 protocol compliance of the Microsoft Entra user provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility, ms.date 2025-08-25), \"Requests made to disable users\", without the feature flag; Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/how-provisioning-works, ms.date 2026-11-03) (a disable is an update of active). The user lookup that opens the scene is the matching query the service sends for a user in scope (Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\", initial and incremental cycles, steps 3 to 5: it queries the matching attribute and caches the target id); the scene sends it because it replays on its own and keeps no id from an earlier replay. A cycle that already holds the id sends the later requests alone. Whether a query precedes a disable sent because the user left scope is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Replace",
+            "path": "active",
+            "value": "False"
+          }
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}
