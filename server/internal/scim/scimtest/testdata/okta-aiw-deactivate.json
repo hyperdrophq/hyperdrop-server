@@ -1,0 +1,44 @@
+{
+  "name": "okta-aiw-deactivate",
+  "source": "A person deactivated or unassigned, from an AIW integration. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Delete users\": \"Okta doesn't perform DELETE operations on user objects\"; a deactivation or removal sets active to false, \"For any custom app integrations created using the AIW, this request is sent through a PUT method request\"; \"Update a specific user (PATCH)\": custom app integrations made with the App Integration Wizard (AIW) send every update of a user, activation and deactivation included, as a PUT. The body is the documented PUT sample with active false. Not documented: the PUT's exact body for a deactivation, and whether a GET precedes it. The existence check that opens the scene is the one Okta sends when a person is assigned (\"Determine if the user already exists\"); it stands in for the id Okta stores after its create, because the scene replays on its own and keeps no id from an earlier replay. Whether Okta checks again before this request is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PUT",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "id": "{{id:each}}",
+        "userName": "{{person:each.userName}}",
+        "name": {
+          "givenName": "Another",
+          "middleName": "Excited",
+          "familyName": "User"
+        },
+        "emails": [
+          {
+            "primary": true,
+            "value": "{{person:each.email}}",
+            "type": "work",
+            "display": "{{person:each.email}}"
+          }
+        ],
+        "active": false,
+        "groups": [],
+        "meta": {
+          "resourceType": "User"
+        }
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}
