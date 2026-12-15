@@ -229,7 +229,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// replaced by the newest good backup (backup.go).
 	recovered := false
 	checkStart := time.Now()
-	err = quickCheck(path)
+	err = checkFile(path, stats.Exclusive)
 	stats.Checked, stats.Check = true, time.Since(checkStart)
 	if err == nil {
 		// The check a damaged copy left owed has run and passed.
