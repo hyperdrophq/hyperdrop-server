@@ -1,0 +1,140 @@
+{
+  "name": "okta-oin-members",
+  "source": "Group membership from an OIN integration. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18): \"Create groups\" (POST with members [], 201); \"Update specific group membership\" (\"For all new OIN app integrations, a PATCH method request is used\": the sample carries a remove on members[value eq \"<id>\"] and an add on members with value and display, and a full push is a replace on members with every member; 200 or 204); \"Update a specific group name\" (the path-less replace of id and displayName, which \"triggers each time there's a group membership update operation\"). The documented membership request carries the remove of one person and the add of another in one request; the scene sends each half on its own, one person at a time, because a scene names each person in turn and cannot name another one. The existence check that opens the scene is the one Okta sends when a person is assigned (\"Determine if the user already exists\"); it stands in for the id Okta stores after its create, because the scene replays on its own and keeps no id from an earlier replay. Whether Okta checks again before these requests is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "POST",
+      "path": "/Groups",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group"
+        ],
+        "displayName": "{{group:each}}",
+        "members": []
+      },
+      "want": 201,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "add",
+            "path": "members",
+            "value": [
+              {
+                "value": "{{id:each}}",
+                "display": "{{person:each.userName}}"
+              }
+            ]
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "member"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "value": {
+              "id": "{{gid:each}}",
+              "displayName": "{{group:each}}"
+            }
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "path": "members",
+            "value": "{{members}}"
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "remove",
+            "path": "members[value eq \"{{id:each}}\"]"
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "member"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "value": {
+              "id": "{{gid:each}}",
+              "displayName": "{{group:each}}"
+            }
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "group"
+    }
+  ]
+}
