@@ -120,7 +120,7 @@
           {
             "key": "wizard_audit_log",
             "desc": "Audit log",
-            "defaultValue": false
+            "defaultValue": true
           }
         ]
       }

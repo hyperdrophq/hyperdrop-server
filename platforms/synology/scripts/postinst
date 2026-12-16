@@ -86,13 +86,17 @@ fi
 # first boot (HYPERDROP_ADMIN_PASSWORD_FILE) and removes it once the volume
 # has an administrator, and the start script then removes the username seed
 # beside it (empty means "admin" to the server). The audit log's box rides
-# with them as audit-log.seed, holding 1 when ticked and absent otherwise:
-# the server reads the choice only when it creates the first administrator.
+# with them as audit-log.seed, holding 1 when ticked, 0 when unticked, and
+# absent when the caller did not answer, which leaves the server's own
+# default (on): an unticked box must travel as an explicit off. The server
+# reads the choice only when it creates the first administrator, so an
+# upgrade or a reinstall over a volume that has one changes no switch.
 if [ -n "$wizard_admin_password" ]; then
     printf '%s' "$wizard_admin_password" | write_var admin-password.seed 600 || exit 1
     printf '%s' "${wizard_admin_user:-}" | write_var admin-user.seed 600 || exit 1
     case "${wizard_audit_log:-}" in
     true | 1 | on) printf '1' | write_var audit-log.seed 600 || exit 1 ;;
+    false | 0 | off) printf '0' | write_var audit-log.seed 600 || exit 1 ;;
     *) rm -f "$VAR/audit-log.seed" ;;
     esac
 fi

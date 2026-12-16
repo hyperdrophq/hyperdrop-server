@@ -280,12 +280,12 @@ fi
 __FOLDERANSWER__[ -z "${wizard_http_port:-}" ] || http=$wizard_http_port
 [ -z "${wizard_https_port:-}" ] || https=$wizard_https_port
 [ -z "${wizard_trusted_proxies+set}" ] || proxy=$wizard_trusted_proxies
-# The audit log's box: only a first install shows it, ticked when the
-# caller answered it on (scripts/common's validate_answers takes the same
+# The audit log's box: only a first install shows it, ticked unless the
+# caller answered it off (scripts/common's validate_answers takes the same
 # spellings).
-audit=false
+audit=true
 case "${wizard_audit_log:-}" in
-true | 1 | on) audit=true ;;
+false | 0 | off) audit=false ;;
 esac
 
 sed \

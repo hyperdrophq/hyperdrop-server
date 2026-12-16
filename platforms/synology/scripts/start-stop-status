@@ -185,7 +185,9 @@ start)
     # password never enters its environment, and removes it once the volume
     # has an administrator. The username and audit log seeds are passed
     # while the password seed is there and removed once it is gone; the
-    # audit log seed is HYPERDROP_AUDIT_LOG=1 only when it holds 1.
+    # audit log seed is HYPERDROP_AUDIT_LOG=1 when it holds 1 and
+    # HYPERDROP_AUDIT_LOG=0 when it holds 0, and anything else passes no
+    # choice (the server's default, on).
     if [ -f "$SEED" ]; then
         HYPERDROP_ADMIN_PASSWORD_FILE="$SEED"
         export HYPERDROP_ADMIN_PASSWORD_FILE
@@ -193,9 +195,13 @@ start)
             HYPERDROP_ADMIN_USER=$(cat "$USER_SEED")
             export HYPERDROP_ADMIN_USER
         fi
-        if [ -f "$AUDIT_SEED" ] && [ "$(cat "$AUDIT_SEED")" = "1" ]; then
-            HYPERDROP_AUDIT_LOG=1
-            export HYPERDROP_AUDIT_LOG
+        if [ -f "$AUDIT_SEED" ]; then
+            case "$(cat "$AUDIT_SEED")" in
+            1 | 0)
+                HYPERDROP_AUDIT_LOG=$(cat "$AUDIT_SEED")
+                export HYPERDROP_AUDIT_LOG
+                ;;
+            esac
         fi
     else
         rm -f "$USER_SEED" "$AUDIT_SEED"
