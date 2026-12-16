@@ -1,0 +1,94 @@
+{
+  "name": "entra-initial",
+  "source": "A first push of every person and group. Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/how-provisioning-works, ms.date 2026-11-03), \"Initial cycle\" steps 3 and 4: the service queries the matching attribute (userName by default) and creates the user when none matches; Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15): \"Get User by query - Zero results\" (200, an empty ListResponse), \"Create User\" (the sample body, externalId the Entra object id), \"Get Group by displayName\", \"Create Group\" (\"Groups are created with an empty members list\"; externalId the group's object id, here a random GUID), \"Update Group [Add Members]\" (one member per request as the sample shows; \"should yield an HTTP 204 No Content\"). Not documented: the order across users and groups, and whether several members are added in one request.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "each": "person"
+    },
+    {
+      "method": "POST",
+      "path": "/Users",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User",
+          "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+        ],
+        "externalId": "{{person:each.externalId}}",
+        "userName": "{{person:each.userName}}",
+        "active": true,
+        "emails": [
+          {
+            "primary": true,
+            "type": "work",
+            "value": "{{person:each.email}}"
+          }
+        ],
+        "meta": {
+          "resourceType": "User"
+        },
+        "name": {
+          "formatted": "givenName familyName",
+          "familyName": "familyName",
+          "givenName": "givenName"
+        },
+        "roles": []
+      },
+      "want": 201,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?excludedAttributes=members&filter=displayName eq \"{{group:each}}\"",
+      "want": 200,
+      "each": "group"
+    },
+    {
+      "method": "POST",
+      "path": "/Groups",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group",
+          "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group"
+        ],
+        "externalId": "{{random}}",
+        "displayName": "{{group:each}}",
+        "meta": {
+          "resourceType": "Group"
+        }
+      },
+      "want": 201,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Add",
+            "path": "members",
+            "value": [
+              {
+                "$ref": null,
+                "value": "{{id:each}}"
+              }
+            ]
+          }
+        ]
+      },
+      "want": 204,
+      "also": [
+        200
+      ],
+      "each": "member"
+    }
+  ]
+}
