@@ -569,7 +569,8 @@ only where this server's own certificate does. Neither field is part of the conn
 or an old own domain's custom DDNS recipe with its DNS provider credentials, in plaintext (mode
 0600), with the same reach as the `ddns` file's. Stopping the forward deletes them from it.
 
-**`<data>/audit.db`**, present only once an administrator turned the audit log on, holds in the
+**`<data>/audit.db`**, present once the audit log has been on (a server installed with contract
+1.11 or later keeps it from its first boot unless its install chose off), holds in the
 clear what the log records: account names, the IP addresses and browser strings of visitors and
 signed-in people, the first 16 hex characters of a keyed hash (HMAC under the server's own secret)
 of each visitor's cookie, or without one of the address and browser string, from which the cookie
