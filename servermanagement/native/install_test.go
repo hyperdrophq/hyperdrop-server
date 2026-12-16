@@ -53,6 +53,10 @@ type world struct {
 	// ddnsState is what GET /api/ddns answers; empty is a server holding no
 	// free name.
 	ddnsState string
+	// settings is what GET /api/server/settings answers; empty answers 404.
+	settings string
+	// settingsTokens is the Authorization header of each settings read.
+	settingsTokens []string
 }
 
 // lastBase is the address the most recent API client was made for.
@@ -132,6 +136,16 @@ func newWorld(t *testing.T, version string) (*world, ed25519.PrivateKey) {
 				return
 			}
 			fmt.Fprintf(rw, `{"username":"admin","role":"admin","twoFactorEnabled":%v}`, tf)
+		case r.Method == "GET" && r.URL.Path == "/api/server/settings":
+			w.mu.Lock()
+			st := w.settings
+			w.settingsTokens = append(w.settingsTokens, r.Header.Get("Authorization"))
+			w.mu.Unlock()
+			if st == "" {
+				http.NotFound(rw, r)
+				return
+			}
+			rw.Write([]byte(st))
 		case r.Method == "DELETE" && r.URL.Path == "/api/auth/token":
 			w.mu.Lock()
 			w.logouts = append(w.logouts, r.Header.Get("Authorization"))
@@ -250,6 +264,49 @@ func TestProvisionCarriesTheAuditLogChoice(t *testing.T) {
 		if !strings.Contains(run, want) || strings.Contains(run, other) {
 			t.Fatalf("AuditLog %v: the run wrapper %q does not name %s alone", on, run, want)
 		}
+	}
+}
+
+// Provision reports the audit log's switch as the installed server has it,
+// read with the run's sign-in, whatever the install chose: a box that already
+// had an administrator keeps its own. A server whose settings do not answer
+// reports nothing.
+func TestProvisionReportsTheAuditLogTheServerHas(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		chose    bool
+		settings string
+		want     string
+	}{
+		{"on as chosen", true, `{"autoUpdate":false,"auditLog":true}`, "on"},
+		{"off as chosen", false, `{"autoUpdate":false}`, "off"},
+		{"kept off over an on choice", true, `{"autoUpdate":false}`, "off"},
+		{"kept on over an off choice", false, `{"autoUpdate":false,"auditLog":true}`, "on"},
+		{"no answer", true, "", "unknown"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, k := newWorld(t, compatwindow.Contract)
+			w.settings = c.settings
+			d := &dialer{s: &session{lines: []string{"HYPERDROP-DONE"}}}
+			f := installForm()
+			f.AuditLog = c.chose
+			got, err := w.actions(t, d, k).Provision(context.Background(), f, func(flow.Event) {}, noQuestions(t))
+			if err != nil {
+				t.Fatalf("Provision: %v", err)
+			}
+			state := "unknown"
+			if got.AuditLog != nil {
+				state = map[bool]string{true: "on", false: "off"}[*got.AuditLog]
+			}
+			if state != c.want {
+				t.Fatalf("AuditLog reads %s, want %s", state, c.want)
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if len(w.settingsTokens) != 1 || w.settingsTokens[0] != "Bearer tok" {
+				t.Fatalf("the settings were read with %q, want the run's sign-in once", w.settingsTokens)
+			}
+		})
 	}
 }
 

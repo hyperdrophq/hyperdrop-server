@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/core/apibase"
 	"hyperdrop/servermanagement/flow"
 )
@@ -213,6 +214,61 @@ func TestAnInstallJobCarriesTheAuditLogChoice(t *testing.T) {
 		if len(w.reqs) != 1 || w.reqs[0].Params.AuditLogOff != off {
 			t.Fatalf("--no-audit-log %v: requests %+v", off, w.reqs)
 		}
+	}
+}
+
+// The hand-back ends with the audit log as the installed server reported
+// it, in the one-line installer's words, whatever the install chose, and
+// says nothing of it when the server did not say; the same holds for an
+// install that ran as a job, from the job's result.
+func TestAnInstallReportsTheAuditLogTheServerHas(t *testing.T) {
+	on, off := true, false
+	onText := accountrule.AuditInstalledOn + "\n    " + accountrule.AuditOffOnTheBox + "\n"
+	offText := accountrule.AuditInstalledOff + "\n"
+	for _, c := range []struct {
+		name  string
+		state *bool
+		flags []string
+		want  string
+	}{
+		{"on", &on, nil, onText},
+		{"off as chosen", &off, []string{"--no-audit-log"}, offText},
+		{"kept on over an off choice", &on, []string{"--no-audit-log"}, onText},
+		{"kept off over an on choice", &off, nil, offText},
+		{"not reported", nil, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := installHarness(t, "")
+			h.jobs.installed.AuditLog = c.state
+			args := append([]string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal"}, c.flags...)
+			if code := h.run(args...); code != 0 {
+				t.Fatalf("exit = %d, stderr %q", code, h.stderr)
+			}
+			out := h.stdout.String()
+			if c.want != "" && !strings.HasSuffix(out, c.want) {
+				t.Fatalf("stdout %q does not end with %q", out, c.want)
+			}
+			if c.want == "" && strings.Contains(out, "audit log") {
+				t.Fatalf("stdout %q names the audit log the server did not report", out)
+			}
+
+			j := installHarness(t, "")
+			final := installedState(true)
+			if c.state != nil {
+				final.Result["auditLog"] = *c.state
+			}
+			windowed(j, final)
+			if code := j.run(append([]string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com"}, c.flags...)...); code != 0 {
+				t.Fatalf("job: exit = %d, stderr %q", code, j.stderr)
+			}
+			out = j.stdout.String()
+			if c.want != "" && !strings.HasSuffix(out, c.want) {
+				t.Fatalf("job: stdout %q does not end with %q", out, c.want)
+			}
+			if c.want == "" && strings.Contains(out, "audit log") {
+				t.Fatalf("job: stdout %q names the audit log the server did not report", out)
+			}
+		})
 	}
 }
 

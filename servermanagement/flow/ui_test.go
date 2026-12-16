@@ -55,7 +55,7 @@ func TestInstallAsksForConfirmationFirst(t *testing.T) {
 	want := "Install HyperDrop Server on 203.0.113.9 (user root) as share.example.com, with administrator ops."
 	if len(s.Fields) != 3 || s.Fields[0].Kind != KindNote || s.Fields[0].Value != want ||
 		field(s, "updates").Value != "Off: an administrator installs each update from HyperDrop." ||
-		field(s, "auditLog").Value != "On" {
+		field(s, "auditLog").Value != ConfirmAuditOn {
 		t.Fatalf("fields %+v", s.Fields)
 	}
 	if railItem(s, "install").State != "current" || railItem(s, "domain").State != "done" {
@@ -126,7 +126,7 @@ func TestTheAuditLogChoiceIsOnUnlessUnticked(t *testing.T) {
 	}
 	values := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops", "auditLog": ""}
 	f.Act(context.Background(), Input{Action: "install", Values: values})
-	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Label != "Audit log" || field(s, "auditLog").Value != "Off" {
+	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Label != "Audit log" || field(s, "auditLog").Value != ConfirmAuditOff {
 		t.Fatalf("%q %+v", s.Screen, s.Fields)
 	}
 	f.Act(context.Background(), Input{Action: "back"})
@@ -144,7 +144,7 @@ func TestTheAuditLogChoiceIsOnUnlessUnticked(t *testing.T) {
 	f = toDomain(t, fk, rec)
 	plain := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops"}
 	f.Act(context.Background(), Input{Action: "install", Values: plain})
-	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Value != "On" {
+	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Value != ConfirmAuditOn {
 		t.Fatalf("%q %+v", s.Screen, s.Fields)
 	}
 	f.Act(context.Background(), Input{Action: "back"})

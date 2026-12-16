@@ -395,6 +395,25 @@ unset HYPERDROP_ADMIN_PASSWORD
 
 # ------------------------------------------------------------- the summary
 
+# report_audit_log says whether the audit log is on as the server itself
+# reports it (`hyperdrop-server audit-log status`), never as this run asked:
+# a re-run over an existing server keeps that server's switch. On, it shows
+# the sentence every installer shows and the command that turns it off; off,
+# where an administrator turns it on. A server that answers neither says
+# nothing.
+report_audit_log() {
+    audit_status=$(as_svc env HYPERDROP_DATA="$DATA_DIR" /usr/local/bin/hyperdrop-server audit-log status 2>/dev/null || true)
+    case "$audit_status" in
+    on)
+        say "The audit log is on. The audit log records who opens each share, including visitors' IP addresses."
+        say "    To turn it off: sudo -u hyperdrop env HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server audit-log off"
+        ;;
+    off)
+        say "The audit log is off. An administrator can turn it on in the HyperDrop app: https://gethyperdrop.com/docs/it/audit-log/"
+        ;;
+    esac
+}
+
 if [ -n "$HYPERDROP_IP" ]; then
     served="https://$HYPERDROP_IP"
 elif [ "${HYPERDROP_ALLOW_PRIVATE:-}" = "1" ]; then
@@ -453,5 +472,6 @@ if [ "$auto_update_status" = "on" ]; then
 else
     say "Automatic updates are off. An administrator can turn them on in the HyperDrop app or in Server Management: https://gethyperdrop.com/docs/updates/#server"
 fi
+report_audit_log
 say ""
 say "Open HyperDrop on your Mac, choose Join a HyperDrop server, and enter these."

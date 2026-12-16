@@ -396,6 +396,8 @@ func TestInstallWaitsForThePasswordThenInstallsAndRevealsTheCredentials(t *testi
 		onEvent(flow.Event{Kind: "done"})
 		in := installed()
 		in.DNSPending = true
+		kept := false
+		in.AuditLog = &kept
 		return in, nil
 	}
 	j := w.start(t, KindInstall, box, Params{Domain: "share.example.com", AdminUser: "admin", ResetAdmin: true})
@@ -417,7 +419,7 @@ func TestInstallWaitsForThePasswordThenInstallsAndRevealsTheCredentials(t *testi
 		t.Fatalf("signed out %+v", w.fake.signOuts[0])
 	}
 	if s.Result["server"] != "https://share.example.com" || s.Result["adminUser"] != "admin" || s.Result["version"] != "4.2.0" ||
-		s.Result["serverID"] != "sid-1" || s.Result["dnsPending"] != true {
+		s.Result["serverID"] != "sid-1" || s.Result["dnsPending"] != true || s.Result["auditLog"] != false {
 		t.Fatalf("result %+v", s.Result)
 	}
 	if _, ok := s.Result["freeName"]; ok {

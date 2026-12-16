@@ -932,13 +932,19 @@ func (f *Flow) confirmUpdates() string {
 }
 
 // confirmAuditLog is the confirm step's line on the new server's audit log
-// choice.
+// choice, which a box that already has an administrator ignores.
 func (f *Flow) confirmAuditLog() string {
 	if form, _ := f.installFormQuiet(); form.AuditLog {
-		return "On"
+		return ConfirmAuditOn
 	}
-	return "Off"
+	return ConfirmAuditOff
 }
+
+// ConfirmAuditOn and ConfirmAuditOff are the confirm step's audit log line.
+const (
+	ConfirmAuditOn  = "On. A server that already has an administrator keeps its own setting."
+	ConfirmAuditOff = "Off. A server that already has an administrator keeps its own setting."
+)
 
 // installFormQuiet is installForm without touching the field errors, for
 // rendering.

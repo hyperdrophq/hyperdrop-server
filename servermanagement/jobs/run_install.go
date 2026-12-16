@@ -214,6 +214,9 @@ func (d Deps) handBack(ctx context.Context, j *Job, h *handover) error {
 	j.SetResult("version", h.in.Version)
 	j.SetResult("serverID", h.in.ServerID)
 	j.SetResult("dnsPending", h.in.DNSPending)
+	if h.in.AuditLog != nil {
+		j.SetResult("auditLog", *h.in.AuditLog)
+	}
 	if h.free {
 		j.SetResult("freeName", map[string]any{"fqdn": h.fqdn, "claimed": h.claimed})
 	}

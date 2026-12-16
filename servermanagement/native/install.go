@@ -188,6 +188,7 @@ func (a *Actions) Provision(ctx context.Context, f flow.InstallForm, onEvent fun
 	// The identity is read at the address just signed in to: the domain may
 	// still not resolve, and this box already answered.
 	identity, _ := a.probe(ctx, signedInAt)
+	auditSwitch := a.auditLogSwitch(ctx, signedInAt, token)
 	pending := a.awaitLive(ctx, f.FreeName && !keepDomain, domain, verdict.PublicAddress, onEvent)
 	// A reinstall that learned no host key, or whose identity probe did not
 	// answer, keeps what the listed row already records.
@@ -198,7 +199,24 @@ func (a *Actions) Provision(ctx context.Context, f flow.InstallForm, onEvent fun
 	})
 	return flow.Installed{BaseURL: base, APIBase: signedInAt, Username: me.Username, Password: password, Token: token,
 		DNSPending: pending, KeptDomain: keepDomain && existing.Domain != "",
-		ServerID: identity.ServerID, Version: identity.Version}, nil
+		ServerID: identity.ServerID, Version: identity.Version, AuditLog: auditSwitch}, nil
+}
+
+// auditLogSwitch reads the audit log's switch from the server at baseURL
+// with the run's sign-in, within ProbeWait; nil when it does not answer.
+func (a *Actions) auditLogSwitch(ctx context.Context, baseURL, token string) *bool {
+	c, err := a.client(baseURL, token)
+	if err != nil {
+		return nil
+	}
+	sctx, cancel := context.WithTimeout(ctx, a.ProbeWait)
+	defer cancel()
+	s, err := c.ServerSettings(sctx)
+	if err != nil {
+		return nil
+	}
+	on := s.AuditLog
+	return &on
 }
 
 // addressError is ClassifyAddress's refusal in the wizard's words: the

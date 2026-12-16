@@ -113,6 +113,11 @@ type Installed struct {
 	// when it did not answer.
 	ServerID string
 	Version  string
+	// AuditLog is the audit log's switch as the installed server reports it
+	// after the run's sign-in (GET /api/server/settings), which a box that
+	// already had an administrator keeps whatever the install chose; nil
+	// when the server did not answer.
+	AuditLog *bool
 }
 
 type Availability struct{ Available bool }

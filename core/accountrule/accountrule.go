@@ -98,3 +98,13 @@ const (
 	AuditTitle   = "Audit log"
 	AuditConfirm = "The audit log records who opens each share, including visitors' IP addresses."
 )
+
+// The audit log as an install reports it at its end, read from the server
+// it installed: on, AuditInstalledOn and AuditOffOnTheBox, the command that
+// turns it off on a Linux box; off, AuditInstalledOff. The one-line
+// installer prints the same lines.
+const (
+	AuditInstalledOn  = "The audit log is on. " + AuditConfirm
+	AuditOffOnTheBox  = "To turn it off: sudo -u hyperdrop env HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server audit-log off"
+	AuditInstalledOff = "The audit log is off. An administrator can turn it on in the HyperDrop app: https://gethyperdrop.com/docs/it/audit-log/"
+)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -421,6 +422,7 @@ func (h *handBack) deliver(ctx context.Context, jobs Jobs, env Env, jsonMode boo
 	if h.in.DNSPending {
 		fmt.Fprintln(w, "DNS is still spreading: links work once it reaches everyone, usually within a few minutes.")
 	}
+	printAuditLog(w, h.in.AuditLog)
 	if h.failure != nil {
 		fmt.Fprintf(env.Stderr, "error: %s\n", h.failure.Message)
 	}
@@ -516,10 +518,28 @@ func installJob(ctx context.Context, env Env, jsonMode bool, mode string, req Jo
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, s.Next)
 	}
+	if on, ok := s.Result["auditLog"].(bool); ok {
+		printAuditLog(w, &on)
+	}
 	if failure != nil {
 		fmt.Fprintf(env.Stderr, "error: %s\n", failure.Error())
 	}
 	return exit
+}
+
+// printAuditLog writes the audit log's state as the installed server
+// reported it, in the one-line installer's words: on, the sentence every
+// installer shows and the command that turns it off on the box; off, where
+// an administrator turns it on; nothing when the server did not say.
+func printAuditLog(w io.Writer, on *bool) {
+	switch {
+	case on == nil:
+	case *on:
+		fmt.Fprintln(w, accountrule.AuditInstalledOn)
+		fmt.Fprintln(w, "    "+accountrule.AuditOffOnTheBox)
+	default:
+		fmt.Fprintln(w, accountrule.AuditInstalledOff)
+	}
 }
 
 // resultString is the string result field key of s, or empty.
