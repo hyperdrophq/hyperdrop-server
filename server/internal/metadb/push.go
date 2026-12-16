@@ -125,7 +125,8 @@ func (db *DB) PushOf(tokenHash string) (r PushRegistration, ok bool, err error) 
 // evaluating is also one whose memory is pruned. A suspended account keeps
 // its registrations (re-enabling it pushes again) but is told nothing.
 const pushable = `push_handle IS NOT NULL AND (expires_at IS NULL OR expires_at > ?)
-	AND username IN (SELECT username FROM users WHERE disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?))`
+	AND EXISTS (SELECT 1 FROM users pu WHERE pu.username = tokens.username
+		AND pu.disabled = 0 AND (pu.account_expires_at IS NULL OR pu.account_expires_at > ?))`
 
 // PushTargets answers every registered device of the account, oldest token
 // first, and none while the account is suspended or expired. Tokens minted

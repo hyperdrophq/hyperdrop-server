@@ -529,6 +529,19 @@ func (l *Log) countOwed() {
 	l.counted.Store(true)
 }
 
+// settleOwed brings the file's later indexes and its order record up to
+// date (Store.Settle) when the store says either is owed. It runs on the
+// writer, after the cycle's writes, so a boot never waits on it, and waits
+// for the log to be on, as the count does.
+func (l *Log) settleOwed() {
+	if l.store == nil || !l.rec || !l.store.SettleOwed() {
+		return
+	}
+	if err := l.store.Settle(); err != nil {
+		l.logf("audit log: settling %s: %v", FileName, err)
+	}
+}
+
 // Reader opens the file for reading, on or off, through OpenExisting; it
 // answers (nil, nil) when there is none, and creates nothing. The caller
 // closes it.
@@ -635,6 +648,7 @@ func (l *Log) cycle(acc, pruning bool) {
 		l.prune(now)
 	}
 	l.countOwed()
+	l.settleOwed()
 }
 
 // write runs the test hook, then appends batch and stores state in one

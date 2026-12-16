@@ -105,8 +105,9 @@ func askWhoSeesWhomTx(tx *sql.Tx) (bool, error) {
 	if err != nil || ok {
 		return false, err
 	}
+	// Three rows tell two accounts from more, whatever the server holds.
 	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM users`).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM users LIMIT 3)`).Scan(&n); err != nil {
 		return false, err
 	}
 	if n != 2 {

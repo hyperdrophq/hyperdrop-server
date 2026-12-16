@@ -540,12 +540,16 @@ func (u upkeep) dropRetired(db *metadb.DB) {
 			log.Printf("retired objects: dropped %d in %s", n, bootDuration(time.Since(start)))
 		}
 		start = time.Now()
-		if n, err = db.BuildDeferred(); err != nil {
+		n, left, err := db.BuildDeferred()
+		if err != nil {
 			log.Printf("deferred indexes: %v", err)
 			return
 		}
 		if n > 0 {
 			log.Printf("deferred indexes: built %d in %s", n, bootDuration(time.Since(start)))
+		}
+		if len(left) > 0 {
+			log.Printf("deferred indexes: %s left unbuilt, the database is too large to build it while serving", strings.Join(left, ", "))
 		}
 	})
 }
