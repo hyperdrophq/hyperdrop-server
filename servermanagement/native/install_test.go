@@ -231,7 +231,8 @@ func TestProvisionInstallsTheDownloadedServerAndSignsIn(t *testing.T) {
 }
 
 // The form's audit log choice reaches the provisioner's environment on the
-// box as HYPERDROP_AUDIT_LOG=1, and nothing names it when it is off.
+// box as stated: HYPERDROP_AUDIT_LOG=1 when on and HYPERDROP_AUDIT_LOG=0 when
+// off, since a server left without a choice keeps the log.
 func TestProvisionCarriesTheAuditLogChoice(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		w, k := newWorld(t, compatwindow.Contract)
@@ -242,11 +243,12 @@ func TestProvisionCarriesTheAuditLogChoice(t *testing.T) {
 			t.Fatalf("Provision: %v", err)
 		}
 		run := string(d.s.uploads[provision.RemoteRunPath+".new"])
-		if got := strings.Contains(run, "HYPERDROP_AUDIT_LOG=1"); got != on {
-			t.Fatalf("AuditLog %v: the run wrapper names HYPERDROP_AUDIT_LOG=1: %v", on, got)
+		want, other := "HYPERDROP_AUDIT_LOG=1", "HYPERDROP_AUDIT_LOG=0"
+		if !on {
+			want, other = other, want
 		}
-		if !on && strings.Contains(run, "HYPERDROP_AUDIT_LOG") {
-			t.Fatal("an install without the audit log names HYPERDROP_AUDIT_LOG")
+		if !strings.Contains(run, want) || strings.Contains(run, other) {
+			t.Fatalf("AuditLog %v: the run wrapper %q does not name %s alone", on, run, want)
 		}
 	}
 }

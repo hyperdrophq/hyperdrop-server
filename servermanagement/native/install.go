@@ -111,8 +111,9 @@ func (a *Actions) Provision(ctx context.Context, f flow.InstallForm, onEvent fun
 			return gz, err
 		},
 	}
+	auditLog := f.AuditLog
 	req := provision.Request{Host: f.Host, Port: f.Port, User: f.User, Auth: auth,
-		AdminPassword: password, AdminUser: f.AdminUser, ResetAdmin: f.ResetAdmin, AutoUpdate: f.AutoUpdate, AuditLog: f.AuditLog,
+		AdminPassword: password, AdminUser: f.AdminUser, ResetAdmin: f.ResetAdmin, AutoUpdate: f.AutoUpdate, AuditLog: &auditLog,
 		OnExisting: func(e provision.ExistingInstall) error {
 			existing = e
 			return replaceGuard(e, payloadVersion)

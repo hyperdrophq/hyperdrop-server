@@ -930,20 +930,29 @@ func TestTheAutomaticUpdateChoiceReachesTheServer(t *testing.T) {
 	}
 }
 
-// A new server's audit log choice travels as HYPERDROP_AUDIT_LOG=1 only when
-// chosen, into server.env as 1 or nothing; a value the server could not read
-// fails the install instead of a boot.
+// A new server's audit log choice travels as HYPERDROP_AUDIT_LOG=1 when
+// chosen on and HYPERDROP_AUDIT_LOG=0 when chosen off, and no choice sends
+// nothing (the server's default); server.env holds 1, 0 or nothing, and a
+// value the server could not read fails the install instead of a boot.
 func TestTheAuditLogChoiceReachesTheServer(t *testing.T) {
-	has := func(req Request) bool {
+	sent := func(req Request) []string {
+		var got []string
 		for _, a := range envAssigns(req) {
 			if strings.HasPrefix(a, "HYPERDROP_AUDIT_LOG=") {
-				return a == "HYPERDROP_AUDIT_LOG=1"
+				got = append(got, a)
 			}
 		}
-		return false
+		return got
 	}
-	if has(Request{}) || !has(Request{AuditLog: true}) {
-		t.Error("HYPERDROP_AUDIT_LOG=1 is not sent exactly when AuditLog is chosen")
+	on, off := true, false
+	if got := sent(Request{}); len(got) != 0 {
+		t.Errorf("no choice sends %v, want nothing", got)
+	}
+	if got := sent(Request{AuditLog: &on}); len(got) != 1 || got[0] != "HYPERDROP_AUDIT_LOG=1" {
+		t.Errorf("on sends %v, want HYPERDROP_AUDIT_LOG=1", got)
+	}
+	if got := sent(Request{AuditLog: &off}); len(got) != 1 || got[0] != "HYPERDROP_AUDIT_LOG=0" {
+		t.Errorf("off sends %v, want HYPERDROP_AUDIT_LOG=0", got)
 	}
 	if !strings.Contains(Script, "\nHYPERDROP_AUDIT_LOG=${HYPERDROP_AUDIT_LOG:-}\n") {
 		t.Error("server.env does not carry HYPERDROP_AUDIT_LOG")
@@ -960,7 +969,7 @@ func TestTheAuditLogChoiceReachesTheServer(t *testing.T) {
 		t.Error("HYPERDROP_AUDIT_LOG is checked after server.env is written")
 	}
 	check := Script[start : start+end+len("\nesac\n")]
-	for raw, want := range map[string]string{"": "", "0": "", "off": "", "false": "", "1": "1", "on": "1", "true": "1", "yes": "FAIL", "2": "FAIL"} {
+	for raw, want := range map[string]string{"": "", "0": "0", "off": "0", "false": "0", "1": "1", "on": "1", "true": "1", "yes": "FAIL", "2": "FAIL"} {
 		cmd := exec.Command("sh", "-c", "fail() { echo FAIL; exit 1; }\n"+check+`echo "$HYPERDROP_AUDIT_LOG"`)
 		cmd.Env = append(os.Environ(), "HYPERDROP_AUDIT_LOG="+raw)
 		out, _ := cmd.Output()

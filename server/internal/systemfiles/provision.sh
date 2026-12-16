@@ -27,8 +27,8 @@
 #                             each release on its own; empty (or 0, off, false)
 #                             leaves that off. The server records it only when
 #                             it creates the volume's first administrator.
-#   HYPERDROP_AUDIT_LOG    optional: 1 (or on, true) makes a NEW server keep an
-#                             audit log; empty (or 0, off, false) leaves it off.
+#   HYPERDROP_AUDIT_LOG    optional: 0 (or off, false) makes a NEW server keep
+#                             no audit log; 1 (or on, true) or empty keeps one.
 #                             The server records it only when it creates the
 #                             volume's first administrator.
 #   HYPERDROP_RESET_DOMAIN  with HYPERDROP_RESET_ADMIN=1, forget the domain and free
@@ -1090,16 +1090,19 @@ admin_password=$HYPERDROP_ADMIN_PASSWORD
 unset HYPERDROP_ADMIN_PASSWORD
 [ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
 # The server refuses to boot on a choice it cannot read, so the install
-# refuses it first, and server.env holds 1 or nothing.
+# refuses it first. server.env holds 1 or nothing for automatic updates
+# (nothing is off), and 1, 0 or nothing for the audit log (nothing is the
+# server's own default, on): an off travels as 0.
 case "${HYPERDROP_AUTO_UPDATE:-}" in
 "" | 0 | off | false) HYPERDROP_AUTO_UPDATE= ;;
 1 | on | true) HYPERDROP_AUTO_UPDATE=1 ;;
 *) fail "HYPERDROP_AUTO_UPDATE is \"$HYPERDROP_AUTO_UPDATE\": use 1 to turn automatic updates on, or leave it empty" ;;
 esac
 case "${HYPERDROP_AUDIT_LOG:-}" in
-"" | 0 | off | false) HYPERDROP_AUDIT_LOG= ;;
+"") HYPERDROP_AUDIT_LOG= ;;
+0 | off | false) HYPERDROP_AUDIT_LOG=0 ;;
 1 | on | true) HYPERDROP_AUDIT_LOG=1 ;;
-*) fail "HYPERDROP_AUDIT_LOG is \"$HYPERDROP_AUDIT_LOG\": use 1 to turn the audit log on, or leave it empty" ;;
+*) fail "HYPERDROP_AUDIT_LOG is \"$HYPERDROP_AUDIT_LOG\": use 0 to turn the audit log off, 1 to keep it, or leave it empty" ;;
 esac
 
 # systemd is the one host dependency. Say so plainly rather than half

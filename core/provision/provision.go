@@ -139,10 +139,12 @@ type Request struct {
 	// when it creates the volume's first administrator, so a reinstall over
 	// an existing server keeps the switch that server has.
 	AutoUpdate bool
-	// AuditLog is the new server's audit log choice (HYPERDROP_AUDIT_LOG=1),
-	// off when false. Like AutoUpdate, the server records it only when it
+	// AuditLog is the new server's audit log choice: true sends
+	// HYPERDROP_AUDIT_LOG=1, false HYPERDROP_AUDIT_LOG=0, and nil sends
+	// nothing, which a server of contract 1.11 or later reads as on (an
+	// older one as off). Like AutoUpdate, the server records it only when it
 	// creates the volume's first administrator.
-	AuditLog bool
+	AuditLog *bool
 	// ResetDomain makes the script forget the domain and the free name the
 	// volume stored, so HYPERDROP_DOMAIN seeds the server again: the stored
 	// domain outranks the environment at boot (a runtime change survives a
@@ -924,8 +926,12 @@ func envAssigns(req Request) []string {
 	if req.AutoUpdate {
 		env = append(env, "HYPERDROP_AUTO_UPDATE=1")
 	}
-	if req.AuditLog {
-		env = append(env, "HYPERDROP_AUDIT_LOG=1")
+	if req.AuditLog != nil {
+		if *req.AuditLog {
+			env = append(env, "HYPERDROP_AUDIT_LOG=1")
+		} else {
+			env = append(env, "HYPERDROP_AUDIT_LOG=0")
+		}
 	}
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
