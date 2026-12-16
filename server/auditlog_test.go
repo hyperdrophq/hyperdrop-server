@@ -18,6 +18,8 @@ import (
 	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/metadb/olderrelease"
+	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/sharefs"
 )
 
@@ -190,36 +192,82 @@ func TestAnExistingVolumeKeepsItsLogOff(t *testing.T) {
 		{"1", "1", true},
 		{"on", "on", true},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			db, err := metadb.Open(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.EnsureAdmin("first", "pw"); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			for boot := 1; boot <= 2; boot++ {
-				if servingVolume(t, dir, c.v, c.set) {
-					t.Fatalf("boot %d turned the log on for a volume that already had an administrator", boot)
-				}
-				noAuditFile(t, dir)
-			}
-			db, err = metadb.Open(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, ok, err := db.Setting("audit_log"); err != nil || ok {
-				t.Fatalf("a switch was stored on an existing volume: %v, %v", ok, err)
-			}
-			if names, err := db.AdminNames(); err != nil || len(names) != 1 || names[0] != "first" {
-				t.Fatalf("administrators %v, %v; want only the existing one", names, err)
-			}
-		})
+		for _, w := range existingVolumeWriters {
+			t.Run(c.name+" from "+w.name, func(t *testing.T) {
+				dir := t.TempDir()
+				w.create(t, dir, "first", "pw")
+				existingVolumeKeepsItsLogOff(t, dir, c.v, c.set)
+			})
+		}
+	}
+}
+
+// existingVolumeWriters make a volume with one administrator as a server
+// of each release a box updates from would: the previous release (1.10.3),
+// the release from before the audit log's tables (1.8.7) and this tree.
+var existingVolumeWriters = []struct {
+	name   string
+	create func(t *testing.T, dir, admin, password string)
+}{
+	{"the previous release", func(t *testing.T, dir, admin, password string) {
+		db, err := prevrelease.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnsureAdmin(admin, password); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{"server 1.8.7", func(t *testing.T, dir, admin, password string) {
+		db, err := olderrelease.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnsureAdmin(admin, password); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{"this tree", func(t *testing.T, dir, admin, password string) {
+		db, err := metadb.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnsureAdmin(admin, password); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}},
+}
+
+// existingVolumeKeepsItsLogOff boots the serving volume in dir twice with
+// HYPERDROP_AUDIT_LOG as given and fails when either boot turns the log on,
+// creates the audit file, stores a switch or touches the administrators.
+func existingVolumeKeepsItsLogOff(t *testing.T, dir, v string, set bool) {
+	t.Helper()
+	for boot := 1; boot <= 2; boot++ {
+		if servingVolume(t, dir, v, set) {
+			t.Fatalf("boot %d turned the log on for a volume that already had an administrator", boot)
+		}
+		noAuditFile(t, dir)
+	}
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, ok, err := db.Setting("audit_log"); err != nil || ok {
+		t.Fatalf("a switch was stored on an existing volume: %v, %v", ok, err)
+	}
+	if names, err := db.AdminNames(); err != nil || len(names) != 1 || names[0] != "first" {
+		t.Fatalf("administrators %v, %v; want only the existing one", names, err)
 	}
 }
 
