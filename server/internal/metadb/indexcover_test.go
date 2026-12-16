@@ -137,7 +137,8 @@ func TestUsersAnswersEachAccountAsUserDoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		roots := []string{"media", "archive"}
-		if _, err := db.UpdateUser("bob", Settings{SourceRoots: &roots}); err != nil {
+		display := "Bob Stone"
+		if _, err := db.UpdateUser("bob", Settings{SourceRoots: &roots, DisplayName: &display}); err != nil {
 			t.Fatal(err)
 		}
 		off := true
@@ -154,8 +155,8 @@ func TestUsersAnswersEachAccountAsUserDoes(t *testing.T) {
 		if a := byName["alice"]; len(a.Tokens) != 3 || a.RecoveryCodesLeft == 0 || !a.TwoFactorEnabled() {
 			t.Fatalf("alice = %d tokens, %d codes, two-factor %v", len(a.Tokens), a.RecoveryCodesLeft, a.TwoFactorEnabled())
 		}
-		if b := byName["bob"]; !slices.Equal(b.SourceRoots, []string{"archive", "media"}) || len(b.Tokens) != 0 || b.RecoveryCodesLeft != 0 {
-			t.Fatalf("bob = roots %q, %d tokens, %d codes", b.SourceRoots, len(b.Tokens), b.RecoveryCodesLeft)
+		if b := byName["bob"]; !slices.Equal(b.SourceRoots, []string{"archive", "media"}) || len(b.Tokens) != 0 || b.RecoveryCodesLeft != 0 || b.DisplayName != display {
+			t.Fatalf("bob = roots %q, %d tokens, %d codes, name %q", b.SourceRoots, len(b.Tokens), b.RecoveryCodesLeft, b.DisplayName)
 		}
 		if c := byName["carol"]; len(c.Tokens) != 2 || !c.Disabled {
 			t.Fatalf("carol = %d tokens, disabled %v", len(c.Tokens), c.Disabled)

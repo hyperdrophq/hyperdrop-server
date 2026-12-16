@@ -637,7 +637,7 @@ func (db *DB) Users() (out []User, err error) {
 func scanUsers(tx *sql.Tx) ([]User, error) {
 	var out []User
 	at := map[string]int{}
-	rows, err := tx.Query(`SELECT ` + userCols + `, sign_in_off_at FROM users ORDER BY username`)
+	rows, err := tx.Query(`SELECT ` + userCols + `, sign_in_off_at, display_name FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -645,11 +645,12 @@ func scanUsers(tx *sql.Tx) ([]User, error) {
 		var u User
 		var created int64
 		var expires, confirmed, off sql.NullInt64
-		var secret sql.NullString
+		var secret, display sql.NullString
 		if err := rows.Scan(&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
-			&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off); err != nil {
+			&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off, &display); err != nil {
 			return err
 		}
+		u.DisplayName = display.String
 		u.CreatedAt = fromNS(created)
 		u.AccountExpiresAt = fromNSPtr(expires)
 		u.TOTPStored = secret.String
