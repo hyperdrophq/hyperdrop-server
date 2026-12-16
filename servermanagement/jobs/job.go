@@ -174,9 +174,11 @@ type Params struct {
 	ResetAdmin bool
 	// AutoUpdate is an install's automatic-update choice for a new server.
 	AutoUpdate bool
-	// AuditLog is an install's audit log choice for a new server. No MCP
-	// tool sets it: only the person's form or command line does.
-	AuditLog bool
+	// AuditLogOff is an install's choice of no audit log on a new server;
+	// false keeps the log, the default. No MCP tool sets it: only the
+	// person's command line does, and an agent's install takes the choice
+	// from the person's confirmation on the page.
+	AuditLogOff bool
 	// Account is the account a two-factor reset acts on, and the account an
 	// account rescue proposes (the person picks the one it acts on).
 	Account string
@@ -235,6 +237,9 @@ type reply struct {
 	cancelled bool
 	// rescue is the account rescue the person confirmed.
 	rescue flow.RescueRequest
+	// auditLog is the audit log choice an agent's install was confirmed
+	// with.
+	auditLog bool
 }
 
 // pending is the wait a job is in: what it waits for and where the reply
@@ -249,6 +254,8 @@ type pending struct {
 	// install is the address an agent's install would serve, on that
 	// install's confirmation; empty on every other.
 	install string
+	// auditLog is that confirmation's audit log toggle, "on" or "".
+	auditLog string
 	// recorded and presented are a host key wait's recorded key and the
 	// key the box presented; the page shows them and State never does.
 	recorded, presented string
@@ -589,7 +596,13 @@ func (j *Job) act(in flow.Input) {
 		j.noteSecret(pw)
 		j.noteSecret(pp)
 		j.deliver(reply{password: pw, passphrase: pp})
-	case w.kind == WaitConfirm && in.Action == ActConfirm && (w.account != "" || w.install != ""):
+	case w.kind == WaitConfirm && in.Action == ActConfirm && w.install != "":
+		audit := w.auditLog
+		if a, ok := in.Values[FieldAuditLog]; ok {
+			audit = a
+		}
+		j.deliver(reply{yes: true, auditLog: audit == "on"})
+	case w.kind == WaitConfirm && in.Action == ActConfirm && w.account != "":
 		j.deliver(reply{yes: true})
 	case w.kind == WaitConfirm && in.Action == ActConfirm:
 		// The typed host must equal the job's byte for byte once
@@ -810,10 +823,16 @@ func (j *Job) WaitConfirm(host string) error {
 
 // WaitConfirmInstall waits for the person to confirm, on the page, an
 // install an agent started on the job's host, which would serve the address
-// serves. Only the page's confirm action answers it.
-func (j *Job) WaitConfirmInstall(serves string) error {
-	_, err := j.await(&pending{kind: WaitConfirm, host: j.Target().Host, install: serves}, nil, j.ctx)
-	return err
+// serves, and answers the audit log choice confirmed with it: the page's
+// toggle, ticked as auditLog proposes. Only the page's confirm action
+// answers it.
+func (j *Job) WaitConfirmInstall(serves string, auditLog bool) (bool, error) {
+	w := &pending{kind: WaitConfirm, host: j.Target().Host, install: serves}
+	if auditLog {
+		w.auditLog = "on"
+	}
+	r, err := j.await(w, nil, j.ctx)
+	return r.auditLog, err
 }
 
 // WaitConfirmReset waits for the person to confirm, on the page, turning

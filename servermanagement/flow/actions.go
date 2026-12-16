@@ -43,7 +43,9 @@ type CheckResult struct {
 // is the full name (a free name arrives as <name>.hyperdrop.link).
 // AutoUpdate and AuditLog are the new server's automatic-update and audit
 // log choices, which a server that already has an administrator ignores,
-// keeping the switches it has.
+// keeping the switches it has. Both travel to the box as stated: an
+// AuditLog of false is an explicit off, since a server left without a choice
+// keeps an audit log.
 type InstallForm struct {
 	ConnectForm
 	Domain     string

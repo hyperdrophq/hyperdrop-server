@@ -479,6 +479,13 @@ func TestAnAgentsInstallWaitsForTheConfirmationBeforeAnythingElse(t *testing.T) 
 			}
 			var notes []string
 			for _, f := range sc.Fields {
+				if f.ID == FieldAuditLog {
+					if f.Kind != flow.KindToggle || f.Value != "on" || f.Label != "Audit log" ||
+						f.Help != "The audit log records who opens each share, including visitors' IP addresses." {
+						t.Fatalf("the audit log's toggle %+v, want ticked with the sentence", f)
+					}
+					continue
+				}
 				if f.Kind != flow.KindNote {
 					t.Fatalf("a confirmation field that is not a note: %+v", f)
 				}
@@ -509,7 +516,38 @@ func TestAnAgentsInstallWaitsForTheConfirmationBeforeAnythingElse(t *testing.T) 
 				t.Fatalf("final %+v", s)
 			}
 			sameCalls(t, w.fake.callList(), "Provision", "JoinCode", "SignOut")
+			if p := w.fake.provisions; len(p) != 1 || !p[0].AuditLog {
+				t.Fatalf("an install confirmed with the toggle as shown provisioned %+v, want the audit log on", p)
+			}
 		})
+	}
+}
+
+// An agent's install keeps an audit log unless the person unticks it on the
+// confirmation; the agent has no say.
+func TestAnAgentsInstallTakesTheAuditLogFromTheConfirmation(t *testing.T) {
+	for _, c := range []struct {
+		values map[string]string
+		want   bool
+	}{
+		{nil, true},
+		{map[string]string{FieldAuditLog: "on"}, true},
+		{map[string]string{FieldAuditLog: ""}, false},
+	} {
+		w := newRunWorld(t)
+		w.fake.installed = installed()
+		tg := box
+		tg.Auth = "agent"
+		j := w.begin(t, KindInstall, tg, Params{Domain: "share.example.com"})
+		waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+		j.Act(flow.Input{Action: ActConfirm, Values: c.values})
+		save(t, j)
+		if s := ended(t, j); s.Status != StatusDone {
+			t.Fatalf("final %+v", s)
+		}
+		if p := w.fake.provisions; len(p) != 1 || p[0].AuditLog != c.want {
+			t.Fatalf("confirmed with %v: provisioned %+v, want AuditLog %v", c.values, p, c.want)
+		}
 	}
 }
 
@@ -562,10 +600,14 @@ func TestAPersonsInstallAsksNoConfirmation(t *testing.T) {
 // Provision runs.
 func TestAnInstallJobCarriesTheChoicesIntoTheForm(t *testing.T) {
 	for _, on := range []bool{true, false} {
-		form, _, err := installForm(Params{Domain: "share.example.com", AuditLog: on, AutoUpdate: !on})
+		form, _, err := installForm(Params{Domain: "share.example.com", AuditLogOff: !on, AutoUpdate: !on})
 		if err != nil || form.AuditLog != on || form.AutoUpdate != !on {
-			t.Fatalf("AuditLog %v: form %+v, %v", on, form, err)
+			t.Fatalf("AuditLogOff %v: form %+v, %v", !on, form, err)
 		}
+	}
+	// Parameters that say nothing, an agent's, keep the audit log.
+	if form, _, err := installForm(Params{Domain: "share.example.com"}); err != nil || !form.AuditLog {
+		t.Fatalf("no choice: form %+v, %v; want the audit log on", form, err)
 	}
 }
 

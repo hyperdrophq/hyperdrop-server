@@ -119,7 +119,7 @@ func newFlags(command string) *flag.FlagSet {
 
 // synopses are each command's one-line usage, by flag set name.
 var synopses = map[string]string{
-	"install":        "install [ssh flags] (--domain D | --free-name NAME) [--admin-user N] [--reset-admin] [--auto-update] [--audit-log] [--reveal] [--json] [--progress=json]",
+	"install":        "install [ssh flags] (--domain D | --free-name NAME) [--admin-user N] [--reset-admin] [--auto-update] [--no-audit-log] [--reveal] [--json] [--progress=json]",
 	"check":          "check [ssh flags] [--json]",
 	"rescue":         "rescue [ssh flags] (--list | --account A [--set-password] [--clear-2fa]) [--json] [--progress=json]",
 	"reset-2fa":      "reset-2fa [ssh flags] --account A [--json] [--progress=json]",

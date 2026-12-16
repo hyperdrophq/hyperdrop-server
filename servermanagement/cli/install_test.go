@@ -170,37 +170,48 @@ func TestInstallPassesAutoUpdate(t *testing.T) {
 	}
 }
 
-// --audit-log reaches the form; without it a new server keeps no audit log.
+// A new server keeps an audit log unless --no-audit-log; --audit-log states
+// the default, and the two together are refused.
 func TestInstallPassesAuditLog(t *testing.T) {
-	for _, on := range []bool{true, false} {
+	for _, c := range []struct {
+		flags []string
+		want  bool
+	}{
+		{nil, true},
+		{[]string{"--audit-log"}, true},
+		{[]string{"--no-audit-log"}, false},
+	} {
 		h := installHarness(t, "")
-		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}
-		if on {
-			args = append(args, "--audit-log")
-		}
+		args := append([]string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}, c.flags...)
 		if code := h.run(args...); code != 0 {
-			t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+			t.Fatalf("%v: exit = %d, stdout %q", c.flags, code, h.stdout)
 		}
-		if got := h.jobs.provisions[0].AuditLog; got != on {
-			t.Fatalf("--audit-log %v reached the form as %v", on, got)
+		if got := h.jobs.provisions[0].AuditLog; got != c.want {
+			t.Fatalf("%v reached the form as AuditLog %v, want %v", c.flags, got, c.want)
 		}
+	}
+	h := installHarness(t, "")
+	if code := h.run("install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json",
+		"--audit-log", "--no-audit-log"); code == 0 || len(h.jobs.provisions) != 0 || !strings.Contains(h.stdout.String(), "at most one of --audit-log and --no-audit-log") {
+		t.Fatalf("both flags: exit = %d, stdout %q, provisions %d; want a usage refusal", code, h.stdout, len(h.jobs.provisions))
 	}
 }
 
-// An install that runs as a job carries --audit-log in its parameters.
+// An install that runs as a job carries --no-audit-log in its parameters,
+// and nothing there without it.
 func TestAnInstallJobCarriesTheAuditLogChoice(t *testing.T) {
-	for _, on := range []bool{true, false} {
+	for _, off := range []bool{false, true} {
 		h := installHarness(t, "")
 		w := windowed(h, installedState(true))
 		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--json"}
-		if on {
-			args = append(args, "--audit-log")
+		if off {
+			args = append(args, "--no-audit-log")
 		}
 		if code := h.run(args...); code != 0 {
 			t.Fatalf("exit = %d, stderr %q", code, h.stderr)
 		}
-		if len(w.reqs) != 1 || w.reqs[0].Params.AuditLog != on {
-			t.Fatalf("--audit-log %v: requests %+v", on, w.reqs)
+		if len(w.reqs) != 1 || w.reqs[0].Params.AuditLogOff != off {
+			t.Fatalf("--no-audit-log %v: requests %+v", off, w.reqs)
 		}
 	}
 }

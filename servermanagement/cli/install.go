@@ -69,11 +69,12 @@ type installAnswer struct {
 }
 
 // runInstall is `install [ssh flags] (--domain D | --free-name NAME)
-// [--admin-user N] [--reset-admin] [--auto-update] [--audit-log] [--reveal]
-// [--json] [--progress=json]`: it installs the newest server over SSH,
-// claims a free name, and hands back the admin password and join code. A new
-// server installs updates on its own only with --auto-update, and keeps an
-// audit log only with --audit-log. The flags are checked first.
+// [--admin-user N] [--reset-admin] [--auto-update] [--no-audit-log]
+// [--reveal] [--json] [--progress=json]`: it installs the newest server over
+// SSH, claims a free name, and hands back the admin password and join code.
+// A new server installs updates on its own only with --auto-update, and
+// keeps an audit log unless --no-audit-log (--audit-log states the default,
+// and the two together are a usage error). The flags are checked first.
 // With stdout not a terminal and no --reveal, or an SSH secret nothing on
 // this command line can supply and no --reveal, the install runs as a job
 // (installJob) whose window asks for that secret and shows the hand-back;
@@ -90,22 +91,25 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 	out := addOutputFlags(fs)
 	sshf := addSSHFlags(fs)
 	var domain, freeName, adminUser string
-	var resetAdmin, autoUpdate, auditLog, reveal bool
+	var resetAdmin, autoUpdate, auditLog, noAuditLog, reveal bool
 	fs.StringVar(&domain, "domain", "", "a domain you own, whose A records point at the box")
 	fs.StringVar(&freeName, "free-name", "", "a free <name>.hyperdrop.link name to claim")
 	fs.StringVar(&adminUser, "admin-user", "", "the first administrator's account name")
 	fs.BoolVar(&resetAdmin, "reset-admin", false, "set a new admin password on a box that already has an admin")
 	fs.BoolVar(&autoUpdate, "auto-update", false, "have a new server install each signed HyperDrop release on its own (off without it; a box that already runs HyperDrop keeps its setting)")
-	fs.BoolVar(&auditLog, "audit-log", false, "have a new server keep an audit log (off without it; a box that already runs HyperDrop keeps its setting). "+accountrule.AuditConfirm)
+	fs.BoolVar(&auditLog, "audit-log", false, "have a new server keep an audit log, the default. "+accountrule.AuditConfirm)
+	fs.BoolVar(&noAuditLog, "no-audit-log", false, "have a new server keep no audit log (a box that already runs HyperDrop keeps its setting). "+accountrule.AuditConfirm)
 	fs.BoolVar(&reveal, "reveal", false, "print the admin password and join code when stdout is not a terminal, instead of showing them in the Server Management window")
 	if err := parse(env, fs, out, args); err != nil {
 		return fail(env, jsonMode, "usage", err)
 	}
 	jsonMode = out.json
 
-	form := flow.InstallForm{AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate, AuditLog: auditLog}
+	form := flow.InstallForm{AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate, AuditLog: !noAuditLog}
 	name := ""
 	switch {
+	case auditLog && noAuditLog:
+		return fail(env, jsonMode, "usage", usagef("pass at most one of --audit-log and --no-audit-log"))
 	case adminUser != "" && !flow.ValidUsername(adminUser):
 		return fail(env, jsonMode, "usage", usagef("%s", flow.UsernameRule))
 	case (domain == "") == (freeName == ""):
@@ -429,7 +433,7 @@ func (h *handBack) deliver(ctx context.Context, jobs Jobs, env Env, jsonMode boo
 func installRequest(target flow.ConnectForm, domain, name, adminUser string, form flow.InstallForm) JobRequest {
 	return JobRequest{Kind: jobs.KindInstall, Target: target, Agent: agentFor("install"),
 		Params: jobs.Params{Domain: domain, FreeName: name, AdminUser: adminUser, ResetAdmin: form.ResetAdmin,
-			AutoUpdate: form.AutoUpdate, AuditLog: form.AuditLog, PersonStarted: true}}
+			AutoUpdate: form.AutoUpdate, AuditLogOff: !form.AuditLog, PersonStarted: true}}
 }
 
 // installJobAnswer is install's --json answer when the install ran as a

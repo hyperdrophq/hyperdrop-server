@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/servermanagement/flow"
 )
 
@@ -263,9 +264,13 @@ func (j *Job) renderConfirm(s *flow.Screen, w *pending) {
 	s.Actions = []flow.Action{{ID: ActConfirm, Label: "Remove HyperDrop", Primary: true}}
 }
 
+// FieldAuditLog is the agent install confirmation's audit log toggle.
+const FieldAuditLog = "auditLog"
+
 // renderConfirmInstall asks the person to confirm an install an agent
-// started: the login it signs in with, what it puts on the box and the
-// address that box then serves.
+// started: the login it signs in with, what it puts on the box, the address
+// that box then serves, and the new server's audit log, a toggle ticked
+// unless the job's parameters chose off.
 func (j *Job) renderConfirmInstall(s *flow.Screen, w *pending) {
 	s.Title = "Install HyperDrop on " + w.host + "?"
 	s.Sub = j.agentSubject() + " asks to install HyperDrop on " + w.host + "."
@@ -285,6 +290,7 @@ func (j *Job) renderConfirmInstall(s *flow.Screen, w *pending) {
 		flow.Field{ID: "installs", Kind: flow.KindNote,
 			Value: "This installs on " + w.host + ": the HyperDrop server and its service, which serves " + w.install +
 				" on ports 80 and 443, a service user and its data folder, and a swap file when the box has none."},
+		flow.Field{ID: FieldAuditLog, Kind: flow.KindToggle, Label: accountrule.AuditTitle, Value: w.auditLog, Help: accountrule.AuditConfirm},
 		flow.Field{ID: "until", Kind: flow.KindNote, Value: "Nothing is installed until you confirm."})
 	s.Actions = []flow.Action{{ID: ActConfirm, Label: "Install HyperDrop", Primary: true}}
 }

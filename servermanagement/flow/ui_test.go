@@ -55,7 +55,7 @@ func TestInstallAsksForConfirmationFirst(t *testing.T) {
 	want := "Install HyperDrop Server on 203.0.113.9 (user root) as share.example.com, with administrator ops."
 	if len(s.Fields) != 3 || s.Fields[0].Kind != KindNote || s.Fields[0].Value != want ||
 		field(s, "updates").Value != "Off: an administrator installs each update from HyperDrop." ||
-		field(s, "auditLog").Value != "Off" {
+		field(s, "auditLog").Value != "On" {
 		t.Fatalf("fields %+v", s.Fields)
 	}
 	if railItem(s, "install").State != "current" || railItem(s, "domain").State != "done" {
@@ -112,29 +112,30 @@ func TestTheAutomaticUpdateChoiceIsOffUnlessTicked(t *testing.T) {
 	}
 }
 
-// The address step offers the audit log unticked, labelled and described by
-// judge's words; ticked, the confirmation says so and the install carries it.
-func TestTheAuditLogChoiceIsOffUnlessTicked(t *testing.T) {
+// The address step offers the audit log ticked, labelled and described by
+// judge's words; unticked, the confirmation says so and the install carries
+// the off.
+func TestTheAuditLogChoiceIsOnUnlessUnticked(t *testing.T) {
 	fk := okFake()
 	rec := &recorder{}
 	f := toDomain(t, fk, rec)
 	box := field(rec.last(), "auditLog")
-	if box.Kind != KindToggle || box.Value != "" || box.Label != "Audit log" ||
+	if box.Kind != KindToggle || box.Value != "on" || box.Label != "Audit log" ||
 		box.Help != "The audit log records who opens each share, including visitors' IP addresses." {
 		t.Fatalf("auditLog %+v", box)
 	}
-	values := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops", "auditLog": "on"}
+	values := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops", "auditLog": ""}
 	f.Act(context.Background(), Input{Action: "install", Values: values})
-	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Label != "Audit log" || field(s, "auditLog").Value != "On" {
+	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Label != "Audit log" || field(s, "auditLog").Value != "Off" {
 		t.Fatalf("%q %+v", s.Screen, s.Fields)
 	}
 	f.Act(context.Background(), Input{Action: "back"})
-	if v := field(rec.last(), "auditLog").Value; v != "on" {
+	if v := field(rec.last(), "auditLog").Value; v != "" {
 		t.Fatalf("back lost the choice: %q", v)
 	}
 	startRun(f, values)
 	f.Wait()
-	if len(fk.forms) != 1 || !fk.forms[0].AuditLog || fk.forms[0].AutoUpdate {
+	if len(fk.forms) != 1 || fk.forms[0].AuditLog || fk.forms[0].AutoUpdate {
 		t.Fatalf("forms %+v", fk.forms)
 	}
 
@@ -143,14 +144,14 @@ func TestTheAuditLogChoiceIsOffUnlessTicked(t *testing.T) {
 	f = toDomain(t, fk, rec)
 	plain := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops"}
 	f.Act(context.Background(), Input{Action: "install", Values: plain})
-	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Value != "Off" {
+	if s := rec.last(); s.Screen != "confirm" || field(s, "auditLog").Value != "On" {
 		t.Fatalf("%q %+v", s.Screen, s.Fields)
 	}
 	f.Act(context.Background(), Input{Action: "back"})
 	startRun(f, plain)
 	f.Wait()
-	if len(fk.forms) != 1 || fk.forms[0].AuditLog {
-		t.Fatalf("an unticked install chose the audit log: %+v", fk.forms)
+	if len(fk.forms) != 1 || !fk.forms[0].AuditLog {
+		t.Fatalf("an install left ticked did not choose the audit log: %+v", fk.forms)
 	}
 }
 

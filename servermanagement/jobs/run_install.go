@@ -20,7 +20,7 @@ const nextJoin = "Open in HyperDrop in the Server Management window signs you in
 // installForm is the install Params name, and the free name to claim (empty
 // for a domain): exactly one of a domain and a free name.
 func installForm(p Params) (flow.InstallForm, string, error) {
-	form := flow.InstallForm{AdminUser: strings.TrimSpace(p.AdminUser), ResetAdmin: p.ResetAdmin, AutoUpdate: p.AutoUpdate, AuditLog: p.AuditLog}
+	form := flow.InstallForm{AdminUser: strings.TrimSpace(p.AdminUser), ResetAdmin: p.ResetAdmin, AutoUpdate: p.AutoUpdate, AuditLog: !p.AuditLogOff}
 	if form.AdminUser != "" && !flow.ValidUsername(form.AdminUser) {
 		return flow.InstallForm{}, "", badParams(flow.UsernameRule)
 	}
@@ -56,7 +56,8 @@ type handover struct {
 }
 
 // install installs the newest server over SSH: the person's confirmation on
-// the page when an agent started it, the SSH secret from the page, Provision (its questions answered on the page; the agent can only
+// the page when an agent started it (which also sets the new server's audit
+// log choice), the SSH secret from the page, Provision (its questions answered on the page; the agent can only
 // cancel one), the
 // free name's claim unless the box kept its domain, the join code, the
 // sign-out, then the credentials revealed on the page. An install that
@@ -70,7 +71,7 @@ func (d Deps) install(ctx context.Context, j *Job) error {
 		return err
 	}
 	if !j.Params().PersonStarted {
-		if err := j.WaitConfirmInstall(form.Domain); err != nil {
+		if form.AuditLog, err = j.WaitConfirmInstall(form.Domain, form.AuditLog); err != nil {
 			return err
 		}
 	}
