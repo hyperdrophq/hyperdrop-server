@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -60,10 +61,13 @@ func openTestVolume(t *testing.T, dir string) (*metadb.DB, *sharefs.FS) {
 }
 
 // auditBoot is resolveBoot over a development server's environment with
-// HYPERDROP_AUDIT_LOG set to v.
-func auditBoot(t *testing.T, v string) bootConfig {
+// HYPERDROP_AUDIT_LOG set to v, or unset when set is false.
+func auditBoot(t *testing.T, v string, set bool) bootConfig {
 	t.Helper()
-	env := map[string]string{"HYPERDROP_ALLOW_PRIVATE": "1", "HYPERDROP_AUDIT_LOG": v}
+	env := map[string]string{"HYPERDROP_ALLOW_PRIVATE": "1"}
+	if set {
+		env["HYPERDROP_AUDIT_LOG"] = v
+	}
 	bc, err := resolveBoot(func(k string) (string, bool) {
 		v, ok := env[k]
 		return v, ok
@@ -74,58 +78,176 @@ func auditBoot(t *testing.T, v string) bootConfig {
 	return bc
 }
 
-func TestInstallTimeChoice(t *testing.T) {
-	bc := auditBoot(t, "1")
-	if !bc.AuditLog || bc.AuditLogErr != nil {
-		t.Fatalf("HYPERDROP_AUDIT_LOG=1 reads as %v, %v", bc.AuditLog, bc.AuditLogErr)
-	}
-	if bc := auditBoot(t, ""); bc.AuditLog || bc.AuditLogErr != nil {
-		t.Fatalf("HYPERDROP_AUDIT_LOG unset reads as %v, %v", bc.AuditLog, bc.AuditLogErr)
-	}
-	if bc := auditBoot(t, "maybe"); bc.AuditLogErr == nil {
-		t.Fatal("HYPERDROP_AUDIT_LOG=maybe read without an error")
-	}
-
+// servingVolume boots the serving volume at dir as main does
+// (openServingVolume) with HYPERDROP_AUDIT_LOG set to v, or unset when set is
+// false, and answers whether the audit log came up on, closing the volume
+// before it returns.
+func servingVolume(t *testing.T, dir, v string, set bool) bool {
+	t.Helper()
 	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "pw")
-	dir := t.TempDir()
-	db, store := openTestVolume(t, dir)
-	defer db.Close()
-	seeded, err := seedAdmin(db, false, bc.AuditLog)
-	if err != nil || !seeded {
-		t.Fatalf("seedAdmin on a new volume = %v, %v; want seeded", seeded, err)
-	}
-	l := startAuditLog(dir, db, store, seeded)
-	if !l.On() {
-		t.Fatal("the install's choice left the log off")
-	}
+	bc := auditBoot(t, v, set)
+	bc.DataDir = dir
+	vol, _, l := openServingVolume(bc)
+	on := l.On()
 	l.Close()
+	if err := vol.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return on
+}
+
+func TestInstallTimeChoice(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		set  bool
+		want bool
+	}{
+		{"", false, true},
+		{"", true, true},
+		{"  ", true, true},
+		{"1", true, true},
+		{"on", true, true},
+		{"TRUE", true, true},
+		{"0", true, false},
+		{"off", true, false},
+		{"false", true, false},
+		{"Off", true, false},
+	} {
+		bc := auditBoot(t, c.v, c.set)
+		if bc.AuditLog != c.want || bc.AuditLogErr != nil {
+			t.Errorf("HYPERDROP_AUDIT_LOG %q (set %v) reads as %v, %v; want %v", c.v, c.set, bc.AuditLog, bc.AuditLogErr, c.want)
+		}
+	}
+	if bc := auditBoot(t, "maybe", true); bc.AuditLogErr == nil || !strings.Contains(bc.AuditLogErr.Error(), `"maybe"`) {
+		t.Fatalf("HYPERDROP_AUDIT_LOG=maybe reads with error %v; want one naming the value", bc.AuditLogErr)
+	}
+	// The automatic-update choice keeps its own rule: unset is off.
+	if bc := auditBoot(t, "", false); bc.AutoUpdate || bc.AutoUpdateErr != nil {
+		t.Fatalf("HYPERDROP_AUTO_UPDATE unset reads as %v, %v; want off", bc.AutoUpdate, bc.AutoUpdateErr)
+	}
+
+	// A new volume whose install chose nothing starts with the log on, in
+	// the state an administrator's switch leaves: the stored moment, the
+	// file, and the system's audit-on as its first entry.
+	dir := t.TempDir()
+	if !servingVolume(t, dir, "", false) {
+		t.Fatal("a new volume with HYPERDROP_AUDIT_LOG unset started with the log off")
+	}
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := db.Setting("audit_log"); err != nil || !ok {
+		t.Fatalf("the stored switch: %q, %v, %v; want the moment it was turned on", v, ok, err)
+	} else if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+		t.Fatalf("the stored switch %q is not a moment: %v", v, err)
+	}
+	db.Close()
 	got := auditEntriesIn(t, dir)
 	if len(got) == 0 || got[0].Action != auditlog.ActAuditOn || got[0].ActorKind != auditlog.KindSystem {
 		t.Fatalf("entries %+v, want audit-on by the system first", got)
 	}
 
-	// A volume that already has an administrator keeps its switch.
+	// A new volume whose install chose on is the same.
 	dir = t.TempDir()
-	db2, store2 := openTestVolume(t, dir)
-	defer db2.Close()
-	if err := db2.EnsureAdmin("owner", "pw"); err != nil {
+	if !servingVolume(t, dir, "1", true) {
+		t.Fatal("a new volume with HYPERDROP_AUDIT_LOG=1 started with the log off")
+	}
+	if got := auditEntriesIn(t, dir); len(got) == 0 || got[0].Action != auditlog.ActAuditOn || got[0].ActorKind != auditlog.KindSystem {
+		t.Fatalf("entries %+v, want audit-on by the system first", got)
+	}
+
+	// A new volume whose install chose off stores nothing and has no file.
+	for _, v := range []string{"0", "off", "false"} {
+		dir := t.TempDir()
+		if servingVolume(t, dir, v, true) {
+			t.Fatalf("a new volume with HYPERDROP_AUDIT_LOG=%s started with the log on", v)
+		}
+		noAuditFile(t, dir)
+		db, err := metadb.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if on, err := api.AuditLogOn(db); err != nil || on {
+			t.Fatalf("HYPERDROP_AUDIT_LOG=%s stored the switch %v, %v", v, on, err)
+		}
+		db.Close()
+	}
+}
+
+// A volume that already has an administrator is never reached by
+// HYPERDROP_AUDIT_LOG: one that never turned the log on boots with it off,
+// no switch stored and no file, whatever the variable says.
+func TestAnExistingVolumeKeepsItsLogOff(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		v    string
+		set  bool
+	}{
+		{"unset", "", false},
+		{"empty", "", true},
+		{"1", "1", true},
+		{"on", "on", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := metadb.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.EnsureAdmin("first", "pw"); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for boot := 1; boot <= 2; boot++ {
+				if servingVolume(t, dir, c.v, c.set) {
+					t.Fatalf("boot %d turned the log on for a volume that already had an administrator", boot)
+				}
+				noAuditFile(t, dir)
+			}
+			db, err = metadb.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, ok, err := db.Setting("audit_log"); err != nil || ok {
+				t.Fatalf("a switch was stored on an existing volume: %v, %v", ok, err)
+			}
+			if names, err := db.AdminNames(); err != nil || len(names) != 1 || names[0] != "first" {
+				t.Fatalf("administrators %v, %v; want only the existing one", names, err)
+			}
+		})
+	}
+}
+
+// A volume whose administrator turned the log off keeps it off across a boot
+// with the variable unset or on.
+func TestAVolumeTurnedOffStaysOff(t *testing.T) {
+	dir := t.TempDir()
+	if !servingVolume(t, dir, "", false) {
+		t.Fatal("a new volume with HYPERDROP_AUDIT_LOG unset started with the log off")
+	}
+	db, err := metadb.Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "pw")
-	seeded, err = seedAdmin(db2, false, true)
-	if err != nil || seeded {
-		t.Fatalf("seedAdmin on a volume with an administrator = %v, %v; want not seeded", seeded, err)
+	if err := api.SetAuditLogSwitch(db, false, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if on, err := api.AuditLogOn(db2); err != nil || on {
-		t.Fatalf("the variable turned the switch on an existing volume: %v, %v", on, err)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
-	l = startAuditLog(dir, db2, store2, seeded)
-	if l.On() {
-		t.Error("the log is on for an existing volume the variable cannot reach")
+	for _, c := range []struct {
+		v   string
+		set bool
+	}{{"", false}, {"1", true}} {
+		if servingVolume(t, dir, c.v, c.set) {
+			t.Fatalf("HYPERDROP_AUDIT_LOG %q (set %v) turned on a log its administrator turned off", c.v, c.set)
+		}
 	}
-	l.Close()
-	noAuditFile(t, dir)
 }
 
 func TestTheOperatorCommand(t *testing.T) {

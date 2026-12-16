@@ -142,8 +142,8 @@ type bootConfig struct {
 	// AutoUpdate (HYPERDROP_AUTO_UPDATE, selfupdate.ParseChoice) is a new
 	// volume's automatic-update choice.
 	AutoUpdate bool
-	// AuditLog (HYPERDROP_AUDIT_LOG, selfupdate.ParseChoice's rule) is a new
-	// volume's audit log choice.
+	// AuditLog (HYPERDROP_AUDIT_LOG, auditLogChoice) is a new volume's audit
+	// log choice.
 	AuditLog bool
 	// DiskReserve (HYPERDROP_DISK_RESERVE) is the upload reserve
 	// (diskReservePercent).
@@ -215,6 +215,18 @@ func positiveDuration(v string) time.Duration {
 	return d
 }
 
+// auditLogChoice reads HYPERDROP_AUDIT_LOG, a new volume's audit log choice:
+// unset or empty is on, since an install keeps the log unless it chose off;
+// otherwise selfupdate.ParseChoice's spellings (1, on, true; 0, off, false),
+// and anything else is an error naming the value. The automatic-update choice
+// reads unset as off (selfupdate.ParseChoice itself).
+func auditLogChoice(raw string) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return true, nil
+	}
+	return selfupdate.ParseChoice(raw)
+}
+
 // resolveBoot reads the whole serving environment, through lookup, in one
 // place. It only reads (the environment, and the directory
 // HYPERDROP_WEB_DEV_DIR names), so main calls it before the operator
@@ -258,7 +270,7 @@ func resolveBoot(lookup func(string) (string, bool)) (bootConfig, error) {
 	}
 	bc.Supervised = getenv("INVOCATION_ID") != "" && bc.Channel != "synology"
 	bc.AutoUpdate, bc.AutoUpdateErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUTO_UPDATE"))
-	bc.AuditLog, bc.AuditLogErr = selfupdate.ParseChoice(getenv("HYPERDROP_AUDIT_LOG"))
+	bc.AuditLog, bc.AuditLogErr = auditLogChoice(getenv("HYPERDROP_AUDIT_LOG"))
 	bc.DiskReserve, bc.DiskReserveErr = diskReservePercent(getenv("HYPERDROP_DISK_RESERVE"))
 	// Unset is the HyperDrop relay; set and empty turns push off.
 	bc.PushRelay = api.DefaultPushRelay

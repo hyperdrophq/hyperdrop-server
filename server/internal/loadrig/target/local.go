@@ -120,7 +120,11 @@ func StartLocal(ctx context.Context, binary, dataDir string) (Target, error) {
 
 // serverEnv is the environment the rig starts the server with: environ
 // without any HYPERDROP_ variable, so nothing set in the rig's own shell
-// changes the server measured, and then the rig's own settings.
+// changes the server measured, and then the rig's own settings. A generated
+// volume holds no administrator, so the server's first boot on it records
+// HYPERDROP_AUDIT_LOG as the audit log's switch: the rig measures with the
+// log off, and a --server script that sets the variable itself measures it
+// on.
 func serverEnv(environ []string, dataDir, addr string) []string {
 	var env []string
 	for _, kv := range environ {
@@ -136,6 +140,7 @@ func serverEnv(environ []string, dataDir, addr string) []string {
 		"HYPERDROP_HTTP_ADDR="+addr,
 		"HYPERDROP_ADMIN_USER="+AdminUser,
 		"HYPERDROP_ADMIN_PASSWORD="+AdminPassword,
+		"HYPERDROP_AUDIT_LOG=0",
 	)
 }
 

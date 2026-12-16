@@ -535,7 +535,7 @@ func TestStreamWaitsOnProgressNotOnTheWholeRequest(t *testing.T) {
 
 func TestTheServerEnvironmentHoldsOnlyTheRigsHyperDropVariables(t *testing.T) {
 	env := serverEnv([]string{"PATH=/bin", "HOME=/h", "HYPERDROP_DOMAIN=example.com", "HYPERDROP_DATA=/elsewhere",
-		"HYPERDROP_AUTO_UPDATE=1", "NOT_HYPERDROP_X=1"}, "/vol", "127.0.0.1:9")
+		"HYPERDROP_AUTO_UPDATE=1", "HYPERDROP_AUDIT_LOG=1", "NOT_HYPERDROP_X=1"}, "/vol", "127.0.0.1:9")
 	got := map[string][]string{}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -543,7 +543,7 @@ func TestTheServerEnvironmentHoldsOnlyTheRigsHyperDropVariables(t *testing.T) {
 	}
 	for k, want := range map[string]string{"PATH": "/bin", "HOME": "/h", "NOT_HYPERDROP_X": "1",
 		"HYPERDROP_DATA": "/vol", "HYPERDROP_HTTP_ADDR": "127.0.0.1:9", "HYPERDROP_ALLOW_PRIVATE": "1",
-		"HYPERDROP_PUSH_RELAY": "", "HYPERDROP_SERVER_RELEASES": ""} {
+		"HYPERDROP_PUSH_RELAY": "", "HYPERDROP_SERVER_RELEASES": "", "HYPERDROP_AUDIT_LOG": "0"} {
 		if len(got[k]) != 1 || got[k][0] != want {
 			t.Errorf("%s = %q, want once %q", k, got[k], want)
 		}
