@@ -2095,8 +2095,10 @@ is then verified and installed as root is in [`docs/security.md` § Updates](sec
 ### The audit log switch
 
 The audit log (contract 1.9) records who did what on the server into its own file beside the
-database, `audit.db`. It is off unless an administrator turns it on, and while it is off nothing
-is stored and no file is created. `PATCH /api/server/settings` `{"auditLog":true}` turns it on,
+database, `audit.db`. A server installed with contract 1.11 or later starts with it on unless
+its install chose off (`HYPERDROP_AUDIT_LOG=0`, [configuration](configuration.md)); a server
+installed earlier keeps its switch, off unless its install or an administrator turned it on.
+While it is off nothing is stored and no file is created. `PATCH /api/server/settings` `{"auditLog":true}` turns it on,
 with the step-up every field there takes: the switch is stored, then the file is created and its
 first entry is `audit-on`, naming the administrator, their address and their app. Off removes the
 switch, then writes what the log holds and `audit-off` as its last entry; nothing that happens
