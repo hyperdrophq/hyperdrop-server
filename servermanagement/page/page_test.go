@@ -385,6 +385,27 @@ func TestThePageForgetsTypingWhenTheFlowChanges(t *testing.T) {
 	}
 }
 
+// A toggle the screen carries as it carried it before keeps what the
+// person made of it: a job's screen is sent again on any change to the job,
+// and it carries the proposal, not the person's choice. A screen that
+// opens, or carries another value, sets the toggle; another flow forgets
+// what was carried.
+func TestAToggleSentAgainKeepsThePersonsChoice(t *testing.T) {
+	js, _ := fs.ReadFile(Assets, "static/app.js")
+	src := string(js)
+	for _, want := range []string{
+		"const carried = {};",
+		"for (const k in carried) delete carried[k];",
+		`const kept = f.kind === "toggle" && !opened && f.value === carried[f.id];`,
+		`if (f.kind !== "secret" && f.value !== undefined && (f.value !== "" || opened) && !kept) values[f.id] = f.value;`,
+		`if (f.kind === "toggle") carried[f.id] = f.value;`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("app.js lacks %q", want)
+		}
+	}
+}
+
 // Every row's action buttons name their row to assistive technology: a
 // list row's "Check", "Reset 2FA", "Remove" or "Forget" and an agent row's
 // button read with the row's title, not alone.

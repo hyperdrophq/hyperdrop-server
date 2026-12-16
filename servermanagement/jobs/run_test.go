@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/native"
 	"hyperdrop/servermanagement/servers"
@@ -550,6 +551,77 @@ func TestAnAgentsInstallTakesTheAuditLogFromTheConfirmation(t *testing.T) {
 		if p := w.fake.provisions; len(p) != 1 || p[0].AuditLog != c.want {
 			t.Fatalf("confirmed with %v: provisioned %+v, want AuditLog %v", c.values, p, c.want)
 		}
+	}
+}
+
+// formData is what the page posts for screen: every input field's value as
+// the screen carries it, then the person's changes.
+func formData(screen flow.Screen, changes map[string]string) map[string]string {
+	values := map[string]string{}
+	for _, f := range screen.Fields {
+		switch f.Kind {
+		case flow.KindText, flow.KindSecret, flow.KindPath, flow.KindChoice, flow.KindToggle:
+			values[f.ID] = f.Value
+		}
+	}
+	for k, v := range changes {
+		values[k] = v
+	}
+	return values
+}
+
+// The person confirms an agent's install with the confirmation's form as
+// the page posts it: the Audit log toggle, ticked, either left ticked or
+// unticked. A screen sent again while the confirmation waits (here, after
+// an input the wait does not take) carries the same proposal and never a
+// value of its own, so the page keeps the person's change (app.js keeps a
+// field the person changed while the screen carries the value it carried
+// before), and the posted form decides.
+func TestTheInstallConfirmationsFormCarriesTheAuditLogToggle(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		changes map[string]string
+		want    bool
+	}{
+		{"left ticked", nil, true},
+		{"unticked", map[string]string{FieldAuditLog: ""}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newRunWorld(t)
+			w.fake.installed = installed()
+			tg := box
+			tg.Auth = "agent"
+			j := w.begin(t, KindInstall, tg, Params{Domain: "share.example.com"})
+			waitFor(t, j, "the install's confirm", waiting(WaitConfirm))
+			first := j.Screen()
+			var toggle *flow.Field
+			for i, f := range first.Fields {
+				if f.ID == FieldAuditLog {
+					toggle = &first.Fields[i]
+				}
+			}
+			if toggle == nil || toggle.Kind != flow.KindToggle || toggle.Value != "on" || toggle.Help != accountrule.AuditConfirm {
+				t.Fatalf("the confirmation's toggle is %+v", toggle)
+			}
+			j.Act(flow.Input{Action: ActApproved})
+			again := j.Screen()
+			if again.Screen != first.Screen {
+				t.Fatalf("the confirmation became %q", again.Screen)
+			}
+			for _, f := range again.Fields {
+				if f.ID == FieldAuditLog && f.Value != toggle.Value {
+					t.Fatalf("the screen sent again carries the toggle as %q, first %q", f.Value, toggle.Value)
+				}
+			}
+			j.Act(flow.Input{Action: ActConfirm, Values: formData(again, c.changes)})
+			save(t, j)
+			if s := ended(t, j); s.Status != StatusDone {
+				t.Fatalf("final %+v", s)
+			}
+			if p := w.fake.provisions; len(p) != 1 || p[0].AuditLog != c.want {
+				t.Fatalf("provisioned %+v, want AuditLog %v", p, c.want)
+			}
+		})
 	}
 }
 

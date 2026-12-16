@@ -24,6 +24,10 @@
   const others = {};
   // shown holds the secret fields whose Show toggle is on.
   const shown = {};
+  // carried holds each toggle's value as the screen drawn last carried it.
+  // Any change to a job redraws its screen, so a toggle the screen carries
+  // as it did before keeps what the person made of it.
+  const carried = {};
   // lastFlow names the flow of the screen drawn last ("job:" before a job's
   // own); what was typed in one flow is dropped when another flow's screen
   // arrives.
@@ -559,6 +563,7 @@
     for (const k in values) delete values[k];
     for (const k in others) delete others[k];
     for (const k in shown) delete shown[k];
+    for (const k in carried) delete carried[k];
   }
 
   function render(s) {
@@ -582,7 +587,10 @@
       // another step also uses never arrives pre-filled; the flow echoes
       // every value that travels between steps. A secret is never carried,
       // so the person's typing stays until they change it.
-      if (f.kind !== "secret" && f.value !== undefined && (f.value !== "" || opened)) values[f.id] = f.value;
+      // A toggle the screen carries unchanged keeps the person's choice.
+      const kept = f.kind === "toggle" && !opened && f.value === carried[f.id];
+      if (f.kind !== "secret" && f.value !== undefined && (f.value !== "" || opened) && !kept) values[f.id] = f.value;
+      if (f.kind === "toggle") carried[f.id] = f.value;
       if (f.kind === "secret" && f.error) values[f.id] = "";
     }
     document.title = "HyperDrop Server Management";
