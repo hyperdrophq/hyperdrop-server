@@ -11,8 +11,8 @@ import (
 )
 
 // TestPeopleSearchLatencies measures the people picker (`People`, limit 50)
-// and `SeesAnyone` on a generated volume and pins the medians, with
-// headroom, that docs/scale.md states. Run with HYPERDROP_SCALE_TEST=1.
+// and `SeesAnyone` on a generated volume and pins their medians, with
+// headroom. Run with HYPERDROP_SCALE_TEST=1.
 //
 // The volume: 100,000 accounts u000000..u099999, 10,000 groups of 20 random
 // members, u000001 in 1,000 of those groups, and one group "big" holding
