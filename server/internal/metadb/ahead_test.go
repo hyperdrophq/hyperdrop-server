@@ -221,8 +221,12 @@ func TestTheReadingAheadFollowsTheSpeedOfTheReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := &stepClock{}
-	src := &timedSource{f, clock, diskTook}
-	a := aheadOver(f, readerFunc(func(b []byte, off int64) (int, error) { return src.ReadAt(b, off) }), clock.now)
+	// The layer's readers read the disk's speed while the test changes it.
+	var took atomic.Int64
+	took.Store(int64(diskTook))
+	a := aheadOver(f, readerFunc(func(b []byte, off int64) (int, error) {
+		return timedSource{f, clock, time.Duration(took.Load())}.ReadAt(b, off)
+	}), clock.now)
 	defer a.Close()
 	buf := make([]byte, a.pageSize)
 	read := func(page uint32) {
@@ -248,14 +252,14 @@ func TestTheReadingAheadFollowsTheSpeedOfTheReads(t *testing.T) {
 		}
 		read(uint32(2 + i%int(a.pages-1)))
 	}
-	src.took = cacheTook
+	took.Store(int64(cacheTook))
 	for i := range 4 * aheadProbe {
 		read(uint32(2 + i%int(a.pages-1)))
 	}
 	if state() != 0 {
 		t.Fatal("reads the cache answers started the reading ahead")
 	}
-	src.took = diskTook
+	took.Store(int64(diskTook))
 	for i := range 4 * aheadProbe {
 		read(uint32(2 + i%int(a.pages-1)))
 	}
