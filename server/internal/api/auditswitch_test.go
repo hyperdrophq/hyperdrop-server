@@ -313,10 +313,12 @@ func TestABrokenAuditFileStopsNothing(t *testing.T) {
 }
 
 // lockAuditFile holds dir's audit.db write lock, as a stalled writer would,
-// until release; every write the log tries waits on it.
+// until release; every write the log tries waits on it. Taking the lock
+// waits for a write of the log's own that is under way: its writer settles
+// a new file's order record on its first cycle.
 func lockAuditFile(t *testing.T, dir string) (release func()) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, auditlog.FileName)+"?_pragma=busy_timeout(0)")
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, auditlog.FileName)+"?_pragma=busy_timeout(15000)")
 	if err != nil {
 		t.Fatal(err)
 	}
