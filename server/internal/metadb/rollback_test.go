@@ -457,7 +457,7 @@ func TestThePreviousReleaseKeepsTheCopyingIndexRight(t *testing.T) {
 			if built {
 				wantBuilt = 0
 			}
-			if n, err := db.BuildDeferred(); err != nil || n != wantBuilt {
+			if n, _, err := db.BuildDeferred(); err != nil || n != wantBuilt {
 				t.Fatalf("BuildDeferred = %d, %v, want %d", n, err, wantBuilt)
 			}
 			// The plan is read on the write connection, which built the index:

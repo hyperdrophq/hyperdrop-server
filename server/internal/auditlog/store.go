@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -30,6 +31,14 @@ const QueryMax = 500
 // new file gets it at 0, and every append and prune moves it in its own
 // transaction, so reading the count never reads the events.
 const keyEntries = "entries"
+
+// keyOrder is the state row holding the file's order record (timeOrder):
+// how far the entries' times run against their seq. A new file gets it, and
+// every append moves it in its own transaction.
+const keyOrder = "order"
+
+// driverName is the database/sql driver the file is opened with.
+var driverName = "sqlite"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS events (
@@ -57,11 +66,21 @@ CREATE INDEX IF NOT EXISTS events_actor ON events(actor, seq);
 CREATE INDEX IF NOT EXISTS events_share ON events(share_id, seq);
 CREATE INDEX IF NOT EXISTS events_address ON events(address, seq);
 CREATE INDEX IF NOT EXISTS events_action ON events(action, seq);
+CREATE INDEX IF NOT EXISTS events_outside ON events(seq) WHERE outside = 1;
 CREATE TABLE IF NOT EXISTS state (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 ) WITHOUT ROWID;
 `
+
+// laterIndexes are the indexes of schema a file stamped by an earlier build
+// may lack. A new file is created with each; Settle builds the ones an
+// existing file lacks, and every statement an index here serves answers the
+// same without it, by a longer read. events_outside holds the entries sent
+// outside, in seq order, which the Outside filter reads.
+var laterIndexes = []struct{ name, create string }{
+	{"events_outside", `CREATE INDEX IF NOT EXISTS events_outside ON events(seq) WHERE outside = 1`},
+}
 
 // Store is an open audit.db: one write connection and a read pool, so a
 // query never waits on an append.
@@ -69,6 +88,9 @@ type Store struct {
 	w, r     *sql.DB
 	path     string
 	existing bool // opened by OpenExisting: its -wal and -shm take the file's owner
+	// owed is true while Settle has work: a later index is missing, or the
+	// order record does not cover every entry.
+	owed atomic.Bool
 }
 
 // Filter selects entries for Query. Every field set narrows the answer.
@@ -149,12 +171,12 @@ func OpenExisting(dir string) (*Store, error) {
 }
 
 func open(path, mode string, existing bool) (*Store, error) {
-	w, err := sql.Open("sqlite", dsn(path, mode, true))
+	w, err := sql.Open(driverName, dsn(path, mode, true))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	r, err := sql.Open("sqlite", dsn(path, mode, false))
+	r, err := sql.Open(driverName, dsn(path, mode, false))
 	if err != nil {
 		_ = w.Close() // the open's own error is the one the caller needs
 		return nil, err
@@ -166,6 +188,12 @@ func open(path, mode string, existing bool) (*Store, error) {
 		_ = s.Close() // the schema's error is the one the caller needs
 		return nil, fmt.Errorf("audit log %s: %w", path, err)
 	}
+	owed, err := s.settleOwed()
+	if err != nil {
+		_ = s.Close() // the read's error is the one the caller needs
+		return nil, fmt.Errorf("audit log %s: %w", path, err)
+	}
+	s.owed.Store(owed)
 	return s, nil
 }
 
@@ -203,6 +231,9 @@ func (s *Store) ensureSchema() error {
 		return err
 	}
 	if _, err := tx.Exec(setState, keyEntries, "0"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(setState, keyOrder, timeOrder{maxAt: math.MinInt64}.String()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -261,6 +292,10 @@ func (s *Store) appendState(batch []Entry, state map[string]string) error {
 		return err
 	}
 	defer stmt.Close()
+	ord, covered, err := coveringOrder(tx)
+	if err != nil {
+		return err
+	}
 	now := time.Now()
 	seqs := make([]int64, len(batch))
 	for i := range batch {
@@ -293,9 +328,15 @@ func (s *Store) appendState(batch []Entry, state map[string]string) error {
 		if seqs[i], err = res.LastInsertId(); err != nil {
 			return err
 		}
+		ord.add(seqs[i], nanos(at))
 	}
 	if err := addCount(tx, int64(len(batch))); err != nil {
 		return err
+	}
+	if covered && len(batch) > 0 {
+		if _, err := tx.Exec(setState, keyOrder, ord.String()); err != nil {
+			return err
+		}
 	}
 	for k, v := range state {
 		if _, err := tx.Exec(setState, k, v); err != nil {
@@ -304,6 +345,9 @@ func (s *Store) appendState(batch []Entry, state map[string]string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if !covered && len(batch) > 0 {
+		s.owed.Store(true)
 	}
 	for i := range batch {
 		batch[i].Seq = seqs[i]
@@ -332,10 +376,70 @@ func (s *Store) Query(f Filter) (entries []Entry, nextBefore int64, err error) {
 	return entries, nextBefore, nil
 }
 
+// scope is what a read learns from the file before it builds its statement,
+// in the read's own transaction, so the statement names one index for each
+// condition rather than asking the question again for every row.
+type scope struct {
+	// shareIsID is true when the Share filter is in an id's shape and an
+	// entry of the file names that share id.
+	shareIsID bool
+	// ordered is true when the order record covers every entry; after and
+	// before then bound the seq of the entries inside From and To (hasAfter,
+	// hasBefore: whether there is such a bound).
+	ordered             bool
+	after, before       int64
+	hasAfter, hasBefore bool
+}
+
+// scopeOf reads f's scope inside tx: at most five reads of one row each.
+func (f Filter) scopeOf(ctx context.Context, tx *sql.Tx) (sc scope, err error) {
+	if shareid.ValidID(f.Share) {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE share_id = ?)`,
+			f.Share).Scan(&sc.shareIsID); err != nil {
+			return scope{}, err
+		}
+	}
+	if f.From.IsZero() && f.To.IsZero() {
+		return sc, nil
+	}
+	// A slack at the top of the range is one that did not fit it, which
+	// bounds nothing.
+	ord, covered, err := coveringOrder(tx)
+	if err != nil || !covered || ord.slack == math.MaxInt64 {
+		return sc, err
+	}
+	sc.ordered = true
+	seqAt := func(query string, bound int64) (seq int64, found bool, err error) {
+		err = tx.QueryRowContext(ctx, query, bound).Scan(&seq)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return seq, err == nil, err
+	}
+	// An entry timed more than the slack before From has only earlier
+	// times before it, so every entry inside From comes after it.
+	if from := nanos(f.From); !f.From.IsZero() && from >= math.MinInt64+ord.slack {
+		if sc.after, sc.hasAfter, err = seqAt(`SELECT seq FROM events WHERE at < ? ORDER BY at DESC LIMIT 1`,
+			from-ord.slack); err != nil {
+			return scope{}, err
+		}
+	}
+	// An entry timed the slack or more after To has only later times after
+	// it, so every entry inside To comes before it.
+	if to := nanos(f.To); !f.To.IsZero() && to <= math.MaxInt64-ord.slack {
+		if sc.before, sc.hasBefore, err = seqAt(`SELECT seq FROM events WHERE at >= ? ORDER BY at LIMIT 1`,
+			to+ord.slack); err != nil {
+			return scope{}, err
+		}
+	}
+	return sc, nil
+}
+
 // where answers f's conditions as a WHERE clause (empty for none) and its
-// arguments; none is true when f matches no entry, as a group this package
-// does not declare does. Limit is not a condition.
-func (f Filter) where() (clause string, args []any, none bool) {
+// arguments, for the scope sc read from the file; none is true when f
+// matches no entry, as a group this package does not declare does. Limit is
+// not a condition.
+func (f Filter) where(sc scope) (clause string, args []any, none bool) {
 	var conds []string
 	add := func(cond string, a ...any) {
 		conds = append(conds, cond)
@@ -354,16 +458,14 @@ func (f Filter) where() (clause string, args []any, none bool) {
 		add(`address = ?`, f.Address)
 	}
 	if f.Share != "" {
-		// instr compares bytes, so % and _ are literal and a NUL in the
-		// filter does not end it; lower folds ASCII alone. A value in a share
-		// id's shape that names a share id in the file matches that share
-		// alone, so a share named after another's id is never taken for it.
-		const byName = `instr(lower(share_name), lower(?)) > 0`
-		if shareid.ValidID(f.Share) {
-			add(`(share_id = ? OR (NOT EXISTS (SELECT 1 FROM events WHERE share_id = ?) AND `+byName+`))`,
-				f.Share, f.Share, f.Share)
+		// A value in a share id's shape that names a share id in the file
+		// matches that share alone, so a share named after another's id is
+		// never taken for it. instr compares bytes, so % and _ are literal
+		// and a NUL in the filter does not end it; lower folds ASCII alone.
+		if sc.shareIsID {
+			add(`share_id = ?`, f.Share)
 		} else {
-			add(byName, f.Share)
+			add(`instr(lower(share_name), lower(?)) > 0`, f.Share)
 		}
 	}
 	if f.Action != "" {
@@ -381,11 +483,25 @@ func (f Filter) where() (clause string, args []any, none bool) {
 		}
 		conds = append(conds, `action IN (`+strings.Join(marks, ",")+`)`)
 	}
+	// Every entry is still held to From and To themselves; the seq bounds
+	// only keep the read off the entries that cannot be inside them. With
+	// the bounds known, +at keeps the read in seq order rather than on the
+	// time index, whose rows it would have to sort.
+	at := `at`
+	if sc.ordered {
+		at = `+at`
+	}
 	if !f.From.IsZero() {
-		add(`at >= ?`, nanos(f.From))
+		add(at+` >= ?`, nanos(f.From))
+		if sc.hasAfter {
+			add(`seq > ?`, sc.after)
+		}
 	}
 	if !f.To.IsZero() {
-		add(`at < ?`, nanos(f.To))
+		add(at+` < ?`, nanos(f.To))
+		if sc.hasBefore {
+			add(`seq < ?`, sc.before)
+		}
 	}
 	if f.Outside {
 		add(`outside = 1`)
@@ -397,17 +513,27 @@ func (f Filter) where() (clause string, args []any, none bool) {
 }
 
 // read answers at most limit of the entries f selects, ordered by seq in
-// order ("ASC" or "DESC"). It reads every row before it returns, so no read
-// transaction outlives the call.
+// order ("ASC" or "DESC"). It reads f's scope and the entries in one read
+// transaction, so both see one state of the file, and every row before it
+// returns, so no read transaction outlives the call.
 func (s *Store) read(ctx context.Context, f Filter, order string, limit int) ([]Entry, error) {
-	clause, args, none := f.where()
-	if none {
+	if _, _, none := f.where(scope{}); none {
 		return nil, nil
 	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	sc, err := f.scopeOf(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	clause, args, _ := f.where(sc)
 	q := `SELECT seq, at, actor_kind, actor, address, agent, visitor, via, action, result,
 		share_id, share_name, file_path, file_slug, target, detail_kind, detail FROM events` +
 		clause + ` ORDER BY seq ` + order + ` LIMIT ?`
-	rows, err := s.r.QueryContext(ctx, q, append(args, limit)...)
+	rows, err := tx.QueryContext(ctx, q, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -545,6 +671,163 @@ func (s *Store) Prune(olderThan time.Time, batch int) (deleted int, err error) {
 		return 0, err
 	}
 	return int(n), tx.Commit()
+}
+
+// timeOrder is the file's order record: among the entries with a seq up to
+// seq, maxAt is the latest time and no entry is timed more than slack
+// nanoseconds before an entry with a lower seq. A clock that never steps
+// back leaves slack at 0, and a read then turns From and To into exact seq
+// bounds; a larger slack only widens them (scopeOf). The record names the
+// seq it reaches, so entries a build that does not keep it appended are
+// seen as not covered, and no read trusts it until Settle has read them.
+type timeOrder struct{ seq, maxAt, slack int64 }
+
+func (o timeOrder) String() string { return fmt.Sprintf("%d %d %d", o.seq, o.maxAt, o.slack) }
+
+// add extends the record over the entry seq, timed at.
+func (o *timeOrder) add(seq, at int64) {
+	o.seq = seq
+	if at >= o.maxAt {
+		o.maxAt = at
+		return
+	}
+	// maxAt - at overflows only past the int64 range, which is stored as
+	// the top of the range and read as no bound at all (scopeOf).
+	if d := o.maxAt - at; d < 0 {
+		o.slack = math.MaxInt64
+	} else if d > o.slack {
+		o.slack = d
+	}
+}
+
+// readOrder reads the order record inside tx; ok is false for a file
+// without one, or with one this build cannot read.
+func readOrder(tx *sql.Tx) (o timeOrder, ok bool, err error) {
+	var v string
+	err = tx.QueryRow(`SELECT value FROM state WHERE key = ?`, keyOrder).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return timeOrder{}, false, nil
+	}
+	if err != nil {
+		return timeOrder{}, false, err
+	}
+	if n, err := fmt.Sscanf(v, "%d %d %d", &o.seq, &o.maxAt, &o.slack); err != nil || n != 3 || o.slack < 0 {
+		return timeOrder{}, false, nil
+	}
+	return o, true, nil
+}
+
+// coveringOrder reads the order record inside tx and reports whether it
+// covers every entry of the file: it reaches the highest seq. One that does
+// not is answered as it stands.
+func coveringOrder(tx *sql.Tx) (o timeOrder, covered bool, err error) {
+	o, ok, err := readOrder(tx)
+	if err != nil || !ok {
+		return timeOrder{}, false, err
+	}
+	var last sql.NullInt64
+	if err := tx.QueryRow(`SELECT max(seq) FROM events`).Scan(&last); err != nil {
+		return timeOrder{}, false, err
+	}
+	return o, o.seq >= last.Int64, nil
+}
+
+// settleOwed reports whether Settle has work: a later index is missing, or
+// the order record does not cover every entry. It reads a row for each.
+func (s *Store) settleOwed() (bool, error) {
+	tx, err := s.r.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	for _, ix := range laterIndexes {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = ?`, ix.name).Scan(&n); err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return true, nil
+		}
+	}
+	_, covered, err := coveringOrder(tx)
+	return !covered, err
+}
+
+// SettleOwed reports whether Settle has work, as the open and the appends
+// since found it.
+func (s *Store) SettleOwed() bool { return s.owed.Load() }
+
+// Settle builds each later index the file lacks and brings the order record
+// over every entry it does not cover, reading those entries alone; for a
+// file that has no record yet that is the whole file. It is the writer's,
+// after a cycle's writes, never the boot's or a reader's: the index build
+// holds the write lock, and the entries are read outside it.
+func (s *Store) Settle() error {
+	for _, ix := range laterIndexes {
+		if _, err := s.w.Exec(ix.create); err != nil {
+			return fmt.Errorf("build %s: %w", ix.name, err)
+		}
+	}
+	rtx, err := s.r.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer rtx.Rollback()
+	start, had, err := readOrder(rtx)
+	if err != nil {
+		return err
+	}
+	if !had {
+		start = timeOrder{maxAt: math.MinInt64}
+	}
+	ord := start
+	rows, err := rtx.Query(`SELECT seq, at FROM events WHERE seq > ? ORDER BY seq`, start.seq)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq, at int64
+		if err := rows.Scan(&seq, &at); err != nil {
+			return err
+		}
+		ord.add(seq, at)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rtx.Rollback(); err != nil {
+		return err
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The record is stored only over the one the entries were read from: a
+	// record another writer moved meanwhile stands, and the next Settle
+	// starts from it.
+	now, has, err := readOrder(tx)
+	if err != nil {
+		return err
+	}
+	if has == had && (!has || now == start) {
+		if _, err := tx.Exec(setState, keyOrder, ord.String()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	owed, err := s.settleOwed()
+	if err != nil {
+		return err
+	}
+	s.owed.Store(owed)
+	return nil
 }
 
 // State answers the store's own row for key, "" when there is none.

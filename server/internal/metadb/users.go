@@ -141,6 +141,12 @@ func randomHex(n int) string {
 const userCols = `username, password_hash, role, created_at, disabled, account_expires_at,
 	quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
 
+// isAdmin is the SQL condition of an admin's users row. It spells the role as
+// a literal, which is what lets a statement read the partial index
+// users_admins: SQLite cannot match a bound value against that index's
+// condition.
+const isAdmin = `role = '` + RoleAdmin + `'`
+
 // tokensOf is the rest of scanUser's token query, after the columns.
 const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #nosec G101 -- a SQL fragment naming the tokens table
 
@@ -168,13 +174,17 @@ func asIsTokenCols(tx *sql.Tx) (string, error) {
 }
 
 // scanToken reads one row of scanUser's token query.
-func scanToken(rows *sql.Rows) (Token, error) {
+func scanToken(rows *sql.Rows) (Token, error) { return scanTokenAfter(rows) }
+
+// scanTokenAfter is scanToken for a row that holds the columns before read
+// ahead of tokenCols.
+func scanTokenAfter(rows *sql.Rows, before ...any) (Token, error) {
 	var tok Token
 	var c int64
 	var lu, idle, expires, elevated, keep, limited sql.NullInt64
 	var via, kind, method, approvedBy sql.NullString
-	if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via,
-		&kind, &idle, &expires, &elevated, &keep, &method, &approvedBy, &limited); err != nil {
+	if err := rows.Scan(append(before, &tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via,
+		&kind, &idle, &expires, &elevated, &keep, &method, &approvedBy, &limited)...); err != nil {
 		return Token{}, err
 	}
 	tok.ViaToken, tok.Kind = via.String, kind.String
@@ -265,9 +275,9 @@ var ErrLastAdmin = errors.New("this would leave the server without an active adm
 // expires.
 func adminStanding(tx *sql.Tx, now time.Time, except string) (c adminCount, err error) {
 	const query = `SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
-		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?
+		WHERE ` + isAdmin + ` AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?
 		AND password_hash <> ?`
-	args := []any{RoleAdmin, toNS(now), except, ProviderPasswordMarker}
+	args := []any{toNS(now), except, ProviderPasswordMarker}
 	err = tx.QueryRow(query+` AND sign_in_off_at IS NULL`, args...).Scan(&c.active, &c.lasting)
 	if noSuchColumn(err) {
 		err = tx.QueryRow(query, args...).Scan(&c.active, &c.lasting)
@@ -557,8 +567,18 @@ func (db *DB) QuotaOf(name string) (quota int64, err error) {
 	return
 }
 
+// Users answers every account by username, each as User answers it. It reads
+// the accounts, their roots, their tokens and their recovery-code counts in
+// one statement each (scanUsers), so the cost does not carry four statements
+// an account. A volume opened as is that predates a column those statements
+// name is read account by account, which knows how to read one.
 func (db *DB) Users() (out []User, err error) {
 	err = db.read(func(tx *sql.Tx) error {
+		out, err = scanUsers(tx)
+		if !noSuchColumn(err) {
+			return err
+		}
+		out = nil
 		names, err := queryStrings(tx, `SELECT username FROM users ORDER BY username`)
 		if err != nil {
 			return err
@@ -573,6 +593,88 @@ func (db *DB) Users() (out []User, err error) {
 		return nil
 	})
 	return
+}
+
+// scanUsers reads every users row and its child rows, by username: what
+// scanUser answers for each name. Runs inside the caller's tx, whose snapshot
+// makes the four reads one state.
+func scanUsers(tx *sql.Tx) ([]User, error) {
+	var out []User
+	at := map[string]int{}
+	rows, err := tx.Query(`SELECT ` + userCols + `, sign_in_off_at FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	err = eachRow(rows, func() error {
+		var u User
+		var created int64
+		var expires, confirmed, off sql.NullInt64
+		var secret sql.NullString
+		if err := rows.Scan(&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
+			&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep, &off); err != nil {
+			return err
+		}
+		u.CreatedAt = fromNS(created)
+		u.AccountExpiresAt = fromNSPtr(expires)
+		u.TOTPStored = secret.String
+		u.TOTPConfirmedAt = fromNSPtr(confirmed)
+		u.SignInOffAt = fromNSPtr(off)
+		at[u.Username] = len(out)
+		out = append(out, u)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// A child row always names an account of the same snapshot: each table
+	// references users.
+	if rows, err = tx.Query(`SELECT username, root FROM user_source_roots ORDER BY username, root`); err != nil {
+		return nil, err
+	}
+	err = eachRow(rows, func() error {
+		var name, root string
+		if err := rows.Scan(&name, &root); err != nil {
+			return err
+		}
+		u := &out[at[name]]
+		u.SourceRoots = append(u.SourceRoots, root)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rows, err = tx.Query(`SELECT username, ` + strings.Join(tokenCols, ", ") + ` FROM tokens ORDER BY username, created_at, id`); err != nil {
+		return nil, err
+	}
+	err = eachRow(rows, func() error {
+		var name string
+		tok, err := scanTokenAfter(rows, &name)
+		if err != nil {
+			return err
+		}
+		u := &out[at[name]]
+		u.Tokens = append(u.Tokens, tok)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rows, err = tx.Query(`SELECT username, count(*) FROM recovery_codes GROUP BY username`); err != nil {
+		return nil, err
+	}
+	err = eachRow(rows, func() error {
+		var name string
+		var n int
+		if err := rows.Scan(&name, &n); err != nil {
+			return err
+		}
+		out[at[name]].RecoveryCodesLeft = n
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (db *DB) UpdateUser(name string, s Settings) (User, error) {
@@ -619,14 +721,7 @@ func (db *DB) DeleteUser(name string) error {
 		if _, err := tx.Exec(`UPDATE group_members SET added_by = '' WHERE added_by = ?`, name); err != nil {
 			return err
 		}
-		// Its uploads into other people's shares read as their owners' from
-		// now on (committed_by is "<ns> <name>"), and the rows it declared
-		// and left pending as declared by nobody.
-		if _, err := tx.Exec(`UPDATE files SET committed_by = NULL
-			WHERE committed_by IS NOT NULL AND substr(committed_by, instr(committed_by, ' ') + 1) = ?`, name); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE files SET declared_by = NULL WHERE declared_by = ?`, name); err != nil {
+		if err := forgetUploader(tx, name); err != nil {
 			return err
 		}
 		return keepsAnAdmin(tx, func() error {
@@ -635,6 +730,44 @@ func (db *DB) DeleteUser(name string) error {
 		})
 	})
 }
+
+// forgetUploader takes name off the files it uploaded into other people's
+// shares: its uploads read as their owners' from then on (committed_by is
+// "<ns> <name>"), and the rows it declared and left pending as declared by
+// nobody. With the index files_grantee, which holds those files alone, it
+// is a statement for each column, each reading the index; on a volume
+// without it (BuildDeferred left it unbuilt) it is one statement, so the
+// files are read once.
+func forgetUploader(tx *sql.Tx, name string) error {
+	var indexed int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'files_grantee'`).Scan(&indexed); err != nil {
+		return err
+	}
+	if indexed == 0 {
+		_, err := tx.Exec(`UPDATE files SET
+			declared_by = CASE WHEN declared_by = ?1 THEN NULL ELSE declared_by END,
+			committed_by = CASE WHEN `+committedBy+` = ?1 THEN NULL ELSE committed_by END
+			WHERE declared_by = ?1 OR `+committedBy+` = ?1`, name)
+		return err
+	}
+	if _, err := tx.Exec(forgetCommitter, name); err != nil {
+		return err
+	}
+	_, err := tx.Exec(forgetDeclarer, name)
+	return err
+}
+
+// committedBy is the SQL of the account name a files row's committed_by
+// holds after its time.
+const committedBy = `substr(committed_by, instr(committed_by, ' ') + 1)`
+
+// forgetCommitter and forgetDeclarer are forgetUploader's two statements on
+// a volume with files_grantee. Each names its column as not NULL, in so
+// many words or by comparing it, which is what lets it read that index.
+const (
+	forgetCommitter = `UPDATE files SET committed_by = NULL WHERE committed_by IS NOT NULL AND ` + committedBy + ` = ?`
+	forgetDeclarer  = `UPDATE files SET declared_by = NULL WHERE declared_by = ?`
+)
 
 // DeleteKeepsAnAdmin answers ErrLastAdmin when deleting name would leave the
 // server without an admin, the question a caller asks before it removes
@@ -660,15 +793,15 @@ func (db *DB) DeleteKeepsAnAdmin(name string) error {
 func (db *DB) ActiveAdminHasSecondFactor() (found bool, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		return tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users
-			WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?)
+			WHERE `+isAdmin+` AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?)
 			AND totp_secret IS NOT NULL AND totp_secret <> '' AND totp_confirmed_at IS NOT NULL)`,
-			RoleAdmin, toNS(time.Now())).Scan(&found)
+			toNS(time.Now())).Scan(&found)
 	})
 	return
 }
 
 func adminNames(tx *sql.Tx) ([]string, error) {
-	return queryStrings(tx, `SELECT username FROM users WHERE role = ? ORDER BY username`, RoleAdmin)
+	return queryStrings(tx, `SELECT username FROM users WHERE `+isAdmin+` ORDER BY username`)
 }
 
 func (db *DB) AdminNames() (out []string, err error) {

@@ -250,6 +250,10 @@ func open(dataDir string, serving bool) (*DB, error) {
 	return settle(plan, recovered)
 }
 
+// driverName is the database/sql driver the serving handles open the
+// database with.
+var driverName = "sqlite"
+
 // openHandles opens the write connection and the read pool over the
 // database file and settles its schema (ensureSchema; plan is the serving
 // open's, nil for a database opened as is), then logs what the serving
@@ -260,12 +264,12 @@ func openHandles(dataDir string, totpKey *volsecret.Key, recoveryKey []byte, log
 	if err := createOwnerOnly(path); err != nil {
 		return nil, err
 	}
-	w, err := sql.Open("sqlite", dsn(path, true))
+	w, err := sql.Open(driverName, dsn(path, true))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	r, err := sql.Open("sqlite", dsn(path, false))
+	r, err := sql.Open(driverName, dsn(path, false))
 	if err != nil {
 		_ = w.Close() // the open's own error is the one the caller needs
 		return nil, err

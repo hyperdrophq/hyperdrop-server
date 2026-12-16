@@ -169,11 +169,14 @@ func (db *DB) Groups() (out []Group, err error) {
 	return out, err
 }
 
-// GroupsOf answers the groups the account belongs to, in Groups' order.
+// GroupsOf answers the groups the account belongs to, in Groups' order. It
+// reads the account's memberships and each of those groups, never the other
+// groups.
 func (db *DB) GroupsOf(username string) (out []Group, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		out, err = queryGroups(tx, `SELECT `+groupCols+` FROM groups g
-			WHERE EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.username = ?)`+groupOrder, username)
+		out, err = queryGroups(tx, `SELECT `+groupCols+` FROM group_members mine
+			CROSS JOIN groups g ON g.id = mine.group_id
+			WHERE mine.username = ?`+groupOrder, username)
 		return err
 	})
 	return out, err
