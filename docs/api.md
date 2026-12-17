@@ -276,6 +276,10 @@ browser: its claim → `403 desktop-sign-in-refused`.
 
 ### Signing a browser in with a company login
 
+HyperDrop offers Slack, Keycloak, Authentik and any other OpenID Connect provider today, in closed
+testing. The server also answers for Google Workspace, Microsoft Entra ID, Okta and SAML 2.0, but they
+are not offered yet: the web client lists them as planned for a later version, with nothing to set up.
+
 On a server with a company login set up (Slack, Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik or another OpenID Connect provider), the web client's sign-in page offers it
 beside the password. The browser leaves for the provider's page and comes back to this server,
 which signs it in to the account bound to the person, makes one, or asks one more question first.
@@ -420,7 +424,9 @@ provider that does not answer is `503 provider-unavailable` and nothing is store
 
 **The kinds.** `"kind"` is `slack`, `google` (Google Workspace), `microsoft` (Microsoft Entra ID),
 `okta`, `keycloak` (a Keycloak realm), `authentik` (an Authentik application) or `oidc` (any other
-OpenID Connect provider). A `keycloak`, `authentik` or `oidc` login is named by its label: its
+OpenID Connect provider). Not every kind is offered to set up yet ([§ Signing a browser in with a
+company login](#signing-a-browser-in-with-a-company-login)).
+A `keycloak`, `authentik` or `oidc` login is named by its label: its
 kind's `name` is `""`. A Slack login's credentials read its
 directory as well as signing people in: typed or confirmed, they are the login's at once, its
 directory is active once they are verified, and it follows user groups, sends messages and takes
