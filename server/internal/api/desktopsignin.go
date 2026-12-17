@@ -311,16 +311,17 @@ func (h *handler) pollDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 // desktopApproverRefused answers a phone's request to sign a computer in
 // that the approver's rules refuse, in this order, and reports whether it
 // did: no client header, no device token, a computer a phone signed in
-// (refuseApproverByPhone), a token signed in for less than freshDeviceAge,
-// the switch, an administrator's account, and a token that signed in
-// metadb.DesktopSignInsPerDay computers in the last day. Otherwise it
-// answers the calling token and its account. The hddesk1 claim and the
-// phone-first expect both ask it.
+// (refuseApproverByPhone), the switch, an administrator's account, and a
+// token that signed in metadb.DesktopSignInsPerDay computers in the last
+// day. Otherwise it answers the calling token and its account. The hddesk1
+// claim and the phone-first expect both ask it, then read their body and
+// ask the proof of the owner (ownerProved) last, so a request any of these
+// refuse checks no password and spends no guess.
 func (h *handler) desktopApproverRefused(w http.ResponseWriter, r *http.Request) (metadb.Token, metadb.User, bool) {
 	if _, ok := requireClientHeader(w, r); !ok {
 		return metadb.Token{}, metadb.User{}, true
 	}
-	tok, ok := h.approverToken(w, r)
+	tok, ok := h.signInToken(w, r)
 	if !ok {
 		return tok, metadb.User{}, true
 	}
@@ -346,9 +347,12 @@ func (h *handler) desktopApproverRefused(w http.ResponseWriter, r *http.Request)
 }
 
 // claimDesktopSignIn is a signed-in phone presenting the secret it
-// scanned. The calling device token and its account must pass
-// desktopApproverRefused, and the account must be the one the computer
-// named, or the claim is answered as an unknown code and leaves the request
+// scanned, with the account's password when it has one to give. The calling
+// device token and its account must pass desktopApproverRefused, the token
+// must prove its owner (ownerProved: a token signed in for less than
+// freshDeviceAge on an account without a second factor claims only with
+// the password), and the account must be the one the computer named, or the
+// claim is answered as an unknown code. Every refusal leaves the request
 // waiting. The answer is what the computer says of itself and where it is:
 // its label, its system, its address and whether the phone is on its
 // network.
@@ -358,9 +362,13 @@ func (h *handler) claimDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Secret string `json:"secret"`
+		Secret          string `json:"secret"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if !h.ownerProved(w, r, tok, req.CurrentPassword) {
 		return
 	}
 	id, s, ok := h.desktopSignIns.claim(req.Secret, u.Username, tok.ID, h.desktopSignIns.now())

@@ -575,20 +575,28 @@ func (h *handler) pollWebSignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(u), "session": sessionOut(tok)})
 }
 
-// claimWebSignIn is a signed-in phone presenting the secret it scanned.
-// The calling device token must have been signed in for freshDeviceAge and
-// must not itself be a computer a phone signed in (refuseApproverByPhone).
-// The answer names what is asking: the browser, its address and whether
-// the phone is on the browser's network.
+// claimWebSignIn is a signed-in phone presenting the secret it scanned,
+// with the account's password when it has one to give. The calling device
+// token must not itself be a computer a phone signed in
+// (refuseApproverByPhone), and must prove its owner (ownerProved): a token
+// signed in for less than freshDeviceAge on an account without a second
+// factor claims only with the password. A refused claim, a wrong password
+// among them, leaves the request waiting. The answer names what is asking:
+// the browser, its address and whether the phone is on the browser's
+// network.
 func (h *handler) claimWebSignIn(w http.ResponseWriter, r *http.Request) {
-	tok, ok := h.approverToken(w, r)
+	tok, ok := h.signInToken(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		Secret string `json:"secret"`
+		Secret          string `json:"secret"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if !h.ownerProved(w, r, tok, req.CurrentPassword) {
 		return
 	}
 	id, s, ok := h.signIns.claim(req.Secret, reqUser(r).Username, tok.ID, h.signIns.now())

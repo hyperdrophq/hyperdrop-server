@@ -413,6 +413,37 @@ var securityRows = []auditRow{
 		Want: []entryWant{stepUpRefused("alice", "totp-invalid")},
 	},
 	{
+		Name: "a wrong password where a sign-in claim takes one",
+		Setup: func(t *testing.T, x *rowFix) {
+			x.vals["code"] = newWebSignIn(t, x.f, browserAddr).Code
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			_, _, secret := codeSecret(t, x.vals["code"])
+			must(t, "claim", x.app(t, "POST", "/api/me/web-sign-ins/claim", x.f.aliceDevice,
+				`{"secret":"`+secret+`","currentPassword":"MARK-wrong-password"}`, ""), 401)
+		},
+		Want: []entryWant{stepUpRefused("alice", "wrong-password")},
+	},
+	{
+		Name: "a password where a sign-in claim takes one",
+		Setup: func(t *testing.T, x *rowFix) {
+			x.vals["code"] = newDesktopSignIn(t, x.f, "alice", "Work Mac").Code
+		},
+		Do: func(t *testing.T, x *rowFix) {
+			_, _, secret := desktopCodeSecret(t, x.vals["code"])
+			must(t, "claim", x.app(t, "POST", "/api/me/desktop-sign-ins/claim", x.f.aliceDevice,
+				`{"secret":"`+secret+`","currentPassword":"alice-pw"}`, ""), 200)
+		},
+	},
+	{
+		Name: "a wrong password where a phone-first expect takes one",
+		Do: func(t *testing.T, x *rowFix) {
+			must(t, "expect", x.app(t, "POST", "/api/me/desktop-sign-ins/expect", x.f.aliceDevice,
+				`{"key":"`+newComputerKey(t).pub+`","label":"Mac","platform":"macos","currentPassword":"MARK-wrong-password"}`, ""), 401)
+		},
+		Want: []entryWant{stepUpRefused("alice", "wrong-password")},
+	},
+	{
 		Name: "an app signs out",
 		Do: func(t *testing.T, x *rowFix) {
 			must(t, "sign out", x.app(t, "DELETE", "/api/auth/token", x.f.aliceDevice, "", ""), 204)
