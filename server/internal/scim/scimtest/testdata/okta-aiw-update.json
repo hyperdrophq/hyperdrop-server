@@ -1,0 +1,50 @@
+{
+  "name": "okta-aiw-update",
+  "source": "A profile update from an AIW integration. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Update a specific user (PUT)\": \"To update a user, Okta first makes a GET method request to /Users/{userID}\", then \"runs a PUT method request with the new body\" (the sample body: no externalId, no displayName, no password), answered 200 with the user; custom app integrations made with the App Integration Wizard (AIW) send every update of a user, activation and deactivation included, as a PUT. The existence check that opens the scene is the one Okta sends when a person is assigned (\"Determine if the user already exists\"); it stands in for the id Okta stores after its create, because the scene replays on its own and keeps no id from an earlier replay. Whether Okta checks again before this request is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "GET",
+      "path": "/Users/{{id:each}}",
+      "want": 200,
+      "each": "person"
+    },
+    {
+      "method": "PUT",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "id": "{{id:each}}",
+        "userName": "{{person:each.userName}}",
+        "name": {
+          "givenName": "Another",
+          "middleName": "Excited",
+          "familyName": "User"
+        },
+        "emails": [
+          {
+            "primary": true,
+            "value": "{{person:each.email}}",
+            "type": "work",
+            "display": "{{person:each.email}}"
+          }
+        ],
+        "active": true,
+        "groups": [],
+        "meta": {
+          "resourceType": "User"
+        }
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}
