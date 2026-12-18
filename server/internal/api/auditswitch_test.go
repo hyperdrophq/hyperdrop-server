@@ -342,11 +342,13 @@ func lockAuditFile(t *testing.T, dir string) (release func()) {
 	return release
 }
 
-// withSwitchWait sets auditSwitchWait to d for t.
-func withSwitchWait(t *testing.T, d time.Duration) {
+// withSwitchWait sets auditSwitchWait to d until restore is called or t ends.
+func withSwitchWait(t *testing.T, d time.Duration) (restore func()) {
 	was := auditSwitchWait
 	auditSwitchWait = d
-	t.Cleanup(func() { auditSwitchWait = was })
+	restore = func() { auditSwitchWait = was }
+	t.Cleanup(restore)
+	return restore
 }
 
 // countActions answers how many of entries have action.
@@ -399,9 +401,10 @@ func TestTurningOffStoresTheSwitchFirst(t *testing.T) {
 	if rec := f.patchAudit(t, `{"auditLog":true}`, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("on: %d %s", rec.Code, rec.Body)
 	}
-	withSwitchWait(t, 200*time.Millisecond)
+	usualWait := withSwitchWait(t, 200*time.Millisecond)
 	release := lockAuditFile(t, f.dir)
 	rec := f.patchAudit(t, `{"auditLog":false}`, "", "")
+	usualWait()
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
 		t.Fatalf("off with the file stalled: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
 	}
@@ -459,9 +462,10 @@ func TestAMoveOutlivesItsAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	withSwitchWait(t, 200*time.Millisecond)
+	usualWait := withSwitchWait(t, 200*time.Millisecond)
 	release := lockAuditFile(t, f.dir)
 	rec := f.patchAudit(t, `{"auditLog":true}`, "", "")
+	usualWait()
 	if rec.Code != http.StatusServiceUnavailable || errCode(t, rec.Body.String()) != "audit-log-unavailable" {
 		t.Fatalf("on with the file stalled: %d %s, want 503 audit-log-unavailable", rec.Code, rec.Body)
 	}
