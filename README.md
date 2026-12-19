@@ -1,14 +1,18 @@
 # HyperDrop server
 
 The share server behind [HyperDrop](https://gethyperdrop.com): a self-hosted service that turns
-files and folders into links. It runs on any Linux box (a VPS, a home server, a container) or as a
-Synology package, gets its own HTTPS certificate, and serves every share at a link that carries a
-random id rather than a file name.
+files and folders into links. It runs on Linux with systemd, x86_64 or ARM64 (a VPS, a home server,
+an LXC container), or as a Synology package, gets its own HTTPS certificate, and serves every share
+at a link that carries a random id rather than a file name.
 
-The HyperDrop apps (macOS, Windows, Linux, iPhone, Android) and the `hyperdrop` command line are
-the clients. This repository holds the server they talk to, the Synology package that ships it,
-and [Server Management](#server-management), the app that installs the server on a Linux box
-over SSH.
+The HyperDrop apps (macOS, Windows, Linux, iPhone, Android), the web version every server offers at
+`/app` and the `hyperdrop` command line are the clients. They are free and closed source. This
+repository holds the server they talk to, the Synology package that ships it, and
+[Server Management](#server-management), the app that installs the server on a Linux box over SSH.
+
+HyperDrop is in beta: it works today, and some parts are still being built.
+[HyperDrop at a glance](https://gethyperdrop.com/docs/at-a-glance/) lists every feature and what
+HyperDrop does not do, one line each.
 
 ## What it does
 
@@ -20,19 +24,37 @@ over SSH.
   without copying it.
 - **Live shares**: share a file from the sharer's own computer, relayed through the server on
   demand and never stored.
-- **Galleries, text notes, static sites, link previews, accounts with quotas and two-factor
-  sign-in, push notifications, signed self-updates.**
+- **Accounts and groups**: an account for each person, with a storage limit and an optional expiry
+  date, two-factor sign-in (required for administrators), and sharing with people and groups on the
+  server without a public link.
+- **Audit log**: sign-ins, changes, every share opened and every file downloaded, exported as CSV or
+  JSON Lines. It is on from the start on a server installed with 1.11 or newer, unless its install
+  turned it off; a server installed earlier keeps its setting.
+- **Self-updates**: with automatic updates on, a Linux server installs each signed release by itself
+  and goes back to the old version when a new one does not start. A Synology NAS updates through
+  Package Center.
+- **MCP**: AI apps and agents connect to the server and share files on it.
+- **Galleries, text notes, static sites, link previews and push notifications.**
+
+**Single sign-on (SSO) is in closed testing**, as a paid add-on called Work Accounts, by invitation:
+with Slack, Keycloak, Authentik or any other OpenID Connect provider, and SCIM with Authentik. Google
+Workspace, Microsoft Entra ID, Okta and SAML 2.0 are not offered yet. This source holds code for
+them, which is not a sign that they can be set up.
+
+**What it does not do**: sync folders between devices, edit documents, store files in S3, or encrypt
+them at rest or end to end. Encrypt the disk and every backup.
 
 ## Design in one paragraph
 
-One Go binary, the standard library's HTTP server plus [CertMagic](https://github.com/caddyserver/certmagic)
-for certificates, one SQLite database for every row (`server/internal/metadb`), and uploaded bytes
-as plain files under `shares/<id>/files/` (`server/internal/sharefs`). Uploaded bytes are served
-from a separate origin, `files.<domain>`, so an uploaded HTML page can never run on the origin that
-holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is described in
-[`docs/api.md`](docs/api.md), the settings and the install layout in
-[`docs/configuration.md`](docs/configuration.md), and the security model in
-[`docs/security.md`](docs/security.md).
+One Go binary, the standard library's HTTP server plus
+[CertMagic](https://github.com/caddyserver/certmagic) for certificates, one SQLite database for
+every row (`server/internal/metadb`) with the audit log in a second one
+(`server/internal/auditlog`), and uploaded bytes as plain files under `shares/<id>/files/`
+(`server/internal/sharefs`). Uploaded bytes are served from a separate origin, `files.<domain>`, so
+an uploaded HTML page can never run on the origin that holds a viewer's cookies
+(`server/internal/api/origins.go`). The HTTP API is described in [`docs/api.md`](docs/api.md), the
+settings and the install layout in [`docs/configuration.md`](docs/configuration.md), and the
+security model in [`docs/security.md`](docs/security.md).
 
 **You can check that a release is this source.** Every release tagged here rebuilds byte for byte
 into the binaries gethyperdrop.com publishes, and `platforms/linux/verify-release.sh <version>`
@@ -102,7 +124,7 @@ signature and installs nothing.
 
 ## Run it locally
 
-From the repository root:
+No Docker image is published; the Dockerfile builds one for development. From the repository root:
 
 ```sh
 docker build -f server/Dockerfile -t hyperdrop-server:dev .

@@ -119,10 +119,10 @@ It then asks the server's public `GET /api/health` over HTTPS which install it i
    directory.
 
 The settings are the ones documented at the top of `provision.sh`: the admin's username and
-first password, the domain, the public address, whether the server updates itself, and the
-SHA-256 of the uploaded binary; and, when they apply, your choice to set a new admin password
-or to replace the domain on a box that has one, and a certificate authority address taken from
-`HYPERDROP_ACME_CA` in your own environment (`envAssigns`).
+first password, the domain, the public address, whether the server updates itself, whether it
+keeps an audit log, and the SHA-256 of the uploaded binary; and, when they apply, your choice
+to set a new admin password or to replace the domain on a box that has one, and a certificate
+authority address taken from `HYPERDROP_ACME_CA` in your own environment (`envAssigns`).
 
 ### What the provisioner changes
 

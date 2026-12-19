@@ -11,28 +11,25 @@ import (
 
 // parkedWatches runs n requests from addr through the guard, each holding a
 // watch until release is closed, and answers once each has tried: held
-// counts the ones the guard let hold.
+// counts the ones the guard let hold. A request starts once the one before it
+// holds or was turned away, because requests that do not hold yet share their
+// address's allowance for waiting routes; one the guard refuses before the
+// handler counts as tried and not held.
 func parkedWatches(t *testing.T, g *LoadGuard, n int, addr string, conn func(i int) *fakeConn) (held int, release func()) {
 	t.Helper()
 	done := make(chan struct{})
-	var tried, finished sync.WaitGroup
-	var mu sync.Mutex
+	var finished sync.WaitGroup
 	var unguarded atomic.Int64
-	next := g.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		end, ok := holdWatch(r, &unguarded)
-		mu.Lock()
-		if ok {
-			held++
-		}
-		mu.Unlock()
-		tried.Done()
-		if ok {
-			<-done
-			end()
-		}
-	}))
 	for i := range n {
-		tried.Add(1)
+		tried := make(chan bool, 1)
+		next := g.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			end, ok := holdWatch(r, &unguarded)
+			tried <- ok
+			if ok {
+				<-done
+				end()
+			}
+		}))
 		finished.Add(1)
 		go func() {
 			defer finished.Done()
@@ -42,9 +39,15 @@ func parkedWatches(t *testing.T, g *LoadGuard, n int, addr string, conn func(i i
 				r = r.WithContext(g.connContext(context.Background(), conn(i)))
 			}
 			next.ServeHTTP(httptest.NewRecorder(), r)
+			select {
+			case tried <- false:
+			default:
+			}
 		}()
+		if <-tried {
+			held++
+		}
 	}
-	tried.Wait()
 	return held, func() { close(done); finished.Wait() }
 }
 
