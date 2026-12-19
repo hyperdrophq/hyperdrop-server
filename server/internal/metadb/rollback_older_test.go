@@ -2042,6 +2042,10 @@ func TestAnAccountTheOlderReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T) {
 		t.Fatalf("the first bob's feed = %+v, want his share", b)
 	}
 	last := grantCursor(t, db)
+	bobName := "Bob Archer"
+	if _, err := db.UpdateUser("bob", Settings{DisplayName: &bobName}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -2067,6 +2071,9 @@ func TestAnAccountTheOlderReleaseRecreatedReadsNoneOfTheOldRows(t *testing.T) {
 	defer db.Close()
 	if n := countRows(t, db, `SELECT count(*) FROM grant_changes WHERE grantee = 'bob' AND share_id = ?`, share.ID); n == 0 {
 		t.Fatal("the journal holds no row under the name: the scenario is not the one meant")
+	}
+	if bob, err := db.User("bob"); err != nil || bob.DisplayName != "" {
+		t.Fatalf("the recreated bob reads display name %q, %v; want none", bob.DisplayName, err)
 	}
 	for _, c := range []string{cursor, last, "0", ""} {
 		if b := grantSince(t, db, c, "bob"); !b.Reset || len(b.Changes) != 0 {

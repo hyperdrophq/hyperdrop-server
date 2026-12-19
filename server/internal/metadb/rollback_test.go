@@ -201,8 +201,8 @@ func TestThePreviousReleaseServesAVolumeThisTreeWrote(t *testing.T) {
 	if owner, err := prev.User("owner"); err != nil || owner.RecoveryCodesLeft != len(v.recovery)-1 {
 		t.Fatalf("server %s reads the owner's codes left as %d: %v", prevrelease.Version, owner.RecoveryCodesLeft, err)
 	}
-	// The previous release edits the account an administrator named, a
-	// column it never names.
+	// The previous release edits another setting of the account an
+	// administrator named: the display name stays as this tree wrote it.
 	aliceQuota := int64(4096)
 	if _, err := prev.UpdateUser("alice", prevrelease.Settings{QuotaBytes: &aliceQuota}); err != nil {
 		t.Fatalf("server %s edits alice: %v", prevrelease.Version, err)
