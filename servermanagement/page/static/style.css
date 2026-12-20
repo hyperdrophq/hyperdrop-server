@@ -235,6 +235,7 @@ pre.chg-code { margin: 5px 0 0; padding: 5px 7px; border-radius: 5px; background
 /* A finished job's Close button sits on the right like the actions; the
    guard keeps the hidden attribute in force until the job ends. */
 #job-close:not([hidden]) { display: block; margin: 20px 0 0 auto; }
+#job-close-tab { margin: 10px 0 0; text-align: right; color: var(--muted); font-size: 13px; }
 .foot { margin: 16px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 #busy { display: flex; gap: 8px; align-items: center; justify-content: flex-end; color: var(--muted); margin: 10px 0 0; }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }

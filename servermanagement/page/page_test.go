@@ -3,6 +3,7 @@ package page
 import (
 	"encoding/json"
 	"io/fs"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -457,5 +458,63 @@ func TestScrollKeysOnTheBodyScrollTheContent(t *testing.T) {
 		if !strings.Contains(string(js), want) {
 			t.Fatalf("app.js lacks %s", want)
 		}
+	}
+}
+
+// A finished job's Close works on every system the page is shown on: in the
+// program's window it calls the window's close binding (window.hdpCloseWindow,
+// which window.show binds), since no system webview closes its window on
+// window.close() and the job's page server has closed by then; in a browser
+// it asks the tab to close and, when the tab is still showing a moment
+// later, says to close it by hand. closeJobWindow is run in node.
+func TestAFinishedJobsCloseClosesItsWindow(t *testing.T) {
+	js, _ := fs.ReadFile(Assets, "static/app.js")
+	html, _ := fs.ReadFile(Assets, "index.html")
+	text := string(js)
+	if !strings.Contains(text, `getElementById("job-close").addEventListener("click", () => closeJobWindow(window, document.getElementById("job-close-tab")))`) {
+		t.Fatal("the Close button does not close the window through closeJobWindow")
+	}
+	if !strings.Contains(string(html), `id="job-close-tab"`) {
+		t.Fatal("index has no line telling a browser's user to close the tab")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the checks above pin the Close button by its text")
+	}
+	start := strings.Index(text, "  function closeJobWindow(")
+	if start < 0 {
+		t.Fatal("app.js has no closeJobWindow")
+	}
+	end := strings.Index(text[start:], "\n  }\n")
+	if end < 0 {
+		t.Fatal("closeJobWindow has no end")
+	}
+	fn := text[start : start+end+5]
+	prog := fn + `
+const out = [];
+function fakeWindow(bound) {
+  const w = { calls: [], timers: [] };
+  w.close = () => w.calls.push("close");
+  w.setTimeout = (f) => w.timers.push(f);
+  if (bound) w.hdpCloseWindow = (s) => w.calls.push("bound:" + JSON.stringify(s));
+  return w;
+}
+for (const bound of [true, false]) {
+  const w = fakeWindow(bound), hint = { hidden: true };
+  closeJobWindow(w, hint);
+  const beforeTimers = hint.hidden;
+  for (const f of w.timers) f();
+  out.push(JSON.stringify({ calls: w.calls, hintBeforeTimers: !beforeTimers, hintAfterTimers: !hint.hidden }));
+}
+console.log(out.join("\n"));
+`
+	out, err := exec.Command(node, "-e", prog).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	want := `{"calls":["bound:\"\""],"hintBeforeTimers":false,"hintAfterTimers":false}
+{"calls":["close"],"hintBeforeTimers":false,"hintAfterTimers":true}`
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Fatalf("closeJobWindow\n%s\nwant\n%s", got, want)
 	}
 }
