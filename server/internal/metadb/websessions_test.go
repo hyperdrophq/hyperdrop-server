@@ -574,3 +574,52 @@ func TestTokenHolder(t *testing.T) {
 		t.Fatalf("an unknown id = %q %v %v, want nothing", name, live, err)
 	}
 }
+
+// A hand-off session is a public session its device token opened: a web
+// session or another account's device opens none, nor a suspended account
+// or a signed-out device, and a computer a phone signed in may open one.
+func TestMintWebHandoffSession(t *testing.T) {
+	db, _ := webTestDB(t)
+	dev, err := db.MintToken("alice", "computer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	devID := tokenOf(t, db, "alice", TokenHash(dev)).ID
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE tokens SET sign_in_method = ? WHERE id = ?`, SignInMethodPhone, devID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, raw, err := db.MintWebHandoffSession("alice", devID, "Web browser · Safari on macOS", at)
+	if err != nil || got.Username != "alice" {
+		t.Fatalf("mint: %+v %v", got, err)
+	}
+	tok, ok := webRow(t, db, raw)
+	if !ok || tok.Kind != TokenKindWeb || tok.Keep || tok.ViaToken != devID || tok.SignInMethod != SignInMethodHandoff ||
+		tok.ApprovedByLabel != "computer" || !tok.ElevatedUntil.IsZero() {
+		t.Fatalf("row %+v (found %v)", tok, ok)
+	}
+	if _, _, err := db.MintWebHandoffSession("alice", tok.ID, "x", at); !errors.Is(err, ErrNoSuchToken) {
+		t.Fatalf("opened by a web session: %v, want ErrNoSuchToken", err)
+	}
+	if _, _, err := db.MintWebHandoffSession("bob", devID, "x", at); !errors.Is(err, ErrNoSuchToken) {
+		t.Fatalf("another account's device: %v, want ErrNoSuchToken", err)
+	}
+	off := true
+	if _, err := db.UpdateUser("alice", Settings{Disabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.MintWebHandoffSession("alice", devID, "x", at); !errors.Is(err, ErrInactive) {
+		t.Fatalf("a suspended account: %v, want ErrInactive", err)
+	}
+	if _, err := db.RevokeTokenCascade("alice", devID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := webRow(t, db, raw); ok {
+		t.Fatal("the session outlived the revoke of its device")
+	}
+	if _, _, err := db.MintWebHandoffSession("alice", devID, "x", at); !errors.Is(err, ErrNoSuchToken) {
+		t.Fatalf("a signed-out device: %v, want ErrNoSuchToken", err)
+	}
+}

@@ -30,6 +30,12 @@ const SignInMethodApproved = "approved"
 // password signed in (MintWebSessionIfPasswordIs).
 const SignInMethodPassword = "password"
 
+// SignInMethodHandoff is the sign_in_method of a web session one of the
+// account's signed-in apps opened in a browser (MintWebHandoffSession). It
+// raises no sign-in alarm: the person asked for it in that app, and the
+// session holds no more than the token that opened it.
+const SignInMethodHandoff = "handoff"
+
 const (
 	// DesktopSignInsPerDay is how many computers one approving device may
 	// sign in within DesktopSignInWindow.
