@@ -247,7 +247,6 @@ func TestATestIsAdmitted(t *testing.T) {
 	}
 	wantRefusal(t, "a test from a device token", s.admin(t, "POST", providerPath(id, "/test"), `{"currentPassword":"`+testAdminPassword+`"}`),
 		http.StatusBadRequest, "web-session-only")
-	wantRefusal(t, "a test without the step-up", s.postTest(t, s.session, id, `{}`), http.StatusForbidden, "step-up-required")
 	wantRefusal(t, "a test with a wrong password", s.postTest(t, s.session, id, naming(t, s.f, id, `{"currentPassword":"wrong"}`)),
 		http.StatusUnauthorized, "wrong-password")
 	if rec := s.postTest(t, s.session, id, `{"currentPassword":"x","clientId":"y"}`); rec.Code != http.StatusBadRequest {

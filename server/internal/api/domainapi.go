@@ -176,11 +176,11 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Adopting moves every link and the certificate onto a name nothing has
-	// shown resolves to this server, so it takes the caller's own password
-	// (and code), the step-up PUT /api/connectivity takes: a bearer token
+	// shown resolves to this server, so it takes the caller's step-up
+	// (requireStepUp), the one PUT /api/connectivity takes: a bearer token
 	// alone must not be able to point the server at a name its holder
 	// controls. Checked before anything is applied.
-	if req.Adopt && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if req.Adopt && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// Without Adopt the step-up is checked only after the domain is known to
@@ -191,7 +191,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 			writeDomainError(w, err)
 			return
 		}
-		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 			return
 		}
 	}

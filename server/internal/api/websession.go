@@ -290,10 +290,11 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// webElevate is the step-up of a web session: the caller's password and,
-// on an account with a second factor, its code, counted on the step-up's
-// lockout keys (stepUp). It lets the session make admin changes for
-// webElevateFor.
+// webElevate is the step-up of a web session (requireStepUp): the code
+// alone on an account with a second factor, the password on one without,
+// counted on the step-up's lockout keys; a password sent with the code is
+// checked too. It lets the session make admin changes for webElevateFor,
+// each asking nothing more.
 func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
@@ -302,12 +303,8 @@ func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	if req.CurrentPassword == "" {
-		writeStepUpRequired(w)
-		return
-	}
 	u := reqUser(r)
-	if !h.stepUp(w, r, req.CurrentPassword, req.TOTP, u.TwoFactorEnabled()) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	until := time.Now().Add(webElevateFor)

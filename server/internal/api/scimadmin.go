@@ -130,7 +130,7 @@ func (h *handler) postSCIMToken(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	token := newSCIMAdminToken()
@@ -196,7 +196,7 @@ func (h *handler) deleteSCIMToken(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, invalid(loginName(p)+" holds no SCIM token."))
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	old := h.directoryOf(p).State
@@ -253,7 +253,7 @@ func (h *handler) activateSCIM(w http.ResponseWriter, r *http.Request, p metadb.
 		writeRefusal(w, noSCIMToken())
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	old := h.directoryOf(p).State
@@ -350,7 +350,7 @@ func (h *handler) deactivateSCIM(w http.ResponseWriter, r *http.Request, p metad
 		writeRefusal(w, invalid(loginName(p)+"'s directory is not active."))
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	if err := h.db.DeactivateSCIM(p.ID, time.Now()); err != nil {
@@ -506,7 +506,7 @@ func (h *handler) resolveSCIMPerson(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, invalid(`Send "samePerson": true when the pushed person is the one the account belongs to, else false.`))
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	prev, err := h.db.SCIMUser(p.ID, scimID)

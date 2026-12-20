@@ -85,7 +85,7 @@ func TestUpdateLatestNeedsTwoFactorAndPassword(t *testing.T) {
 		t.Fatalf("no second factor = %d %s", rec.Code, rec.Body)
 	}
 	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
-	wantStepUpRequired(t, "no password", postLatest(t, h, body("", nextCode(t, secret))))
+	wantStepUpRequired(t, "no step-up", postLatest(t, h, body("", "")))
 	if rec := postLatest(t, h, body("wrong-password", nextCode(t, secret))); rec.Code != 401 {
 		t.Fatalf("wrong password = %d", rec.Code)
 	}

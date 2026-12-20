@@ -524,7 +524,7 @@ func (h *handler) patchLoginProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	choiceStepUp := req.SAMLProvider != nil && (p.HasCredentials || p.HasPending)
 	if (req.Enabled != nil || req.RedirectDone != nil || choiceStepUp) &&
-		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		!h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)
@@ -652,7 +652,7 @@ func (h *handler) deleteLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, metadb.ErrProviderInUse)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)
@@ -829,7 +829,7 @@ func (h *handler) deleteProviderCredentials(w http.ResponseWriter, r *http.Reque
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)
@@ -892,7 +892,7 @@ func (h *handler) postSetupLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	raw, err := h.db.MintSetupLink(id, time.Now())

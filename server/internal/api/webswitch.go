@@ -209,7 +209,7 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		writeWebBundleRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
+	if !h.requireStepUp(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
 		return
 	}
 	was := h.auditWebVersion()
