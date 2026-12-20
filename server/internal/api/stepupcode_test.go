@@ -164,3 +164,24 @@ func TestAnElevatedSessionsAdminChangeAsksNothingMore(t *testing.T) {
 		t.Fatalf("an elevated change with the password: %d %s, want 200", rec.Code, rec.Body)
 	}
 }
+
+// An admin setting their own password through PATCH /api/users/{self} is
+// asked what PATCH /api/me/password asks: the current password and the
+// code. The code alone never replaces the password it guards.
+func TestOwnPasswordThroughUsersAsksThePasswordAndTheCode(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	self := "/api/users/" + metadb.DefaultAdminName
+	wantStepUpAsking(t, "the code alone", doReqBare(t, h, "PATCH", self, testToken,
+		`{"password":"admin-chosen-pw-2","totp":"`+nextCode(t, secret)+`"}`), askPasswordAndCode)
+	wantStepUpAsking(t, "nothing sent", doReqBare(t, h, "PATCH", self, testToken,
+		`{"password":"admin-chosen-pw-2"}`), askPasswordAndCode)
+	if rec := doReqBare(t, h, "PATCH", self, testToken,
+		`{"password":"admin-chosen-pw-2","currentPassword":"`+testAdminPassword+`"}`); rec.Code == http.StatusOK {
+		t.Fatalf("the password without the code: %d %s, want a refusal", rec.Code, rec.Body)
+	}
+	if rec := doReqBare(t, h, "PATCH", self, testToken,
+		`{"password":"admin-chosen-pw-2","currentPassword":"`+testAdminPassword+`","totp":"`+nextCode(t, secret)+`"}`); rec.Code != http.StatusOK {
+		t.Fatalf("the password and the code: %d %s, want 200", rec.Code, rec.Body)
+	}
+}

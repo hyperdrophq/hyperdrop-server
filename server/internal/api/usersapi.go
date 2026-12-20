@@ -425,6 +425,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	// accepted.
 	stepUp := grantsAdminIdentity(current, req.Role, setsPassword) ||
 		widensSources(current, s) || locksOutAdmin(current, req.userSettingsReq) || changesSignIn
+	// Setting the caller's own password here asks what PATCH
+	// /api/me/password asks: the current password and, with a second
+	// factor, the code. The code alone never replaces the password it
+	// guards.
+	ownPassword := setsPassword && name == reqUser(r).Username
+	if ownPassword && req.CurrentPassword == "" {
+		writeStepUpRequired(w, ownStepUpAsk(reqUser(r)))
+		return
+	}
 	if stepUp && h.stepUpUnsent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
@@ -439,11 +448,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			"code":  "revokes-shares", "shares": losses})
 		return
 	}
-	if stepUp && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
+	if ownPassword {
+		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+			return
+		}
+	} else if stepUp && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// A new password for any account takes the caller's step-up.
-	if !stepUp && setsPassword &&
+	if !stepUp && !ownPassword && setsPassword &&
 		!h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
