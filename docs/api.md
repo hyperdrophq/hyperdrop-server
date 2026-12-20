@@ -226,7 +226,9 @@ own password changes through `PATCH /api/me/password`. A bearer caller is not re
 | `POST /api/web/session` `{"username","password","totp","keep"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise). → `200 {"user":<account>,"session":{"keep","expiresAt","idleSeconds"}}` and the cookie, `Cache-Control: no-store`; never a token. Answers and lockouts are login's, including the account's lane, shared with login; a browser holding a valid `__Host-hd_known` cookie (set by a sign-in with `keep:true`, read by this route alone) is counted on a lane of its own instead: [§ Lockouts and rate limits](#lockouts-and-rate-limits). The web client turned off → `403 web-off`; not served ([§ The web client](#the-web-client)) → `503 web-unavailable`. |
 | `GET /api/web/session` | Web session only (`400 web-session-only` for a bearer). → `200 {"user","session":{"keep","expiresAt","idleUntil","elevatedUntil"}}`, `elevatedUntil` only while elevated. No bundle served → `503 web-unavailable`. |
 | `DELETE /api/web/session` | Web session only (`400 web-session-only` for a bearer); the request must meet the cookie's conditions above (`401` otherwise). Deletes the session the cookie names, if any, clears the cookie and clears every share access cookie (`hd_<share id>`) the request carries, with the attributes its unlock set (the page origin's copies). With a domain it answers `200` `{"accessClear":"https://files.<domain>/access/clear?t=<token>"}`, composed from the server's own origins, and sets the one-minute `hd_clear` cookie (`Domain=<domain>`, `Path=/access/clear`) holding the token's nonce; the web client loads exactly that address as a picture, which clears the files origin's copies. A file link's cookies (`hdf_<fileKey>`, `Path=/f/<fileKey>`) are not cleared by a sign-out: they reach neither this route nor the clear's, and end with a password change or their own expiry. Without a domain, `204` and no `accessClear`. Either answer comes whatever the cookie names (a session signed out, expired or revoked, none at all) and whether or not the web client is served. Never judged against the version window. |
-| `POST /api/web/session/elevate` `{"currentPassword","totp"}` | Web session only. A [step-up](#step-up) (`totp` on an account with a second factor) → `200 {"elevatedUntil"}`, 10 minutes from now. No bundle served → `503 web-unavailable`. |
+| `POST /api/web/session/elevate` `{"currentPassword","totp"}` | Web session only. A [step-up](#step-up) (from contract 1.12 the `totp` alone on an account with a second factor, the `currentPassword` alone on one without) → `200 {"elevatedUntil"}`, 10 minutes from now. No bundle served → `503 web-unavailable`. |
+| `POST /api/web/handoff` `{"path"}` | A device token only (a web session or an agent → `403 device-only`), contract 1.12. Mints a one-time code an app opens the web client with, signed in: 32 random bytes, kept hashed, for 60 seconds, bound to the account, the device token and `path`, a page of the web client (`/app` or under it, no scheme, host, backslash, fragment, encoded slash or dot segment; `400 invalid` otherwise). At most 8 live per account and 1,024 in all → `429 too-many-handoffs` with `Retry-After`. The web client turned off (which drops every live code) → `403 web-off`; not served → `503 web-unavailable`. → `200 {"code","expiresAt"}`, `Cache-Control: no-store`. The app opens `<server>/app/handoff#<code>`: the code rides the fragment, which no request carries. |
+| `POST /api/web/session/handoff` `{"code","confirm"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise), contract 1.12. Without `confirm` → `200 {"user":{"username","displayName"}}`, naming the account so the page asks "Continue as" first, the code unspent. With `confirm:true` the code is spent, then the account must still be active and, under a company login, a member → `200 {"user","session","path"}` and the cookie, a public session as `POST /api/web/session` answers one: never kept, never elevated, recording the device as `viaToken`, so it ends no later than the device token and keeps the device's company-login limits. Unknown, expired, spent, or its device signed out → `401 handoff-invalid`; the account suspended or expired → `403 account-disabled`. The web client off → `403 web-off`; not served → `503 web-unavailable`. |
 
 ### Signing in a phone from a signed-in device
 
@@ -942,9 +944,17 @@ starting, turning off or re-keying the second factor, creating or deleting any a
 `sourceRoots` naming a folder the list does not yet grant, the admin-granting
 account edits ([below](#accounts-admin)), `PUT /api/domain` with `adopt`, `PUT /api/connectivity`
 and `POST /api/server/update`. Moving the address and flipping a switch (`PUT /api/domain`, `PUT /api/ddns`, `DELETE /api/ddns`, `PUT /api/server/web`, `PATCH /api/server/settings` and `POST /api/server/sharing-pause`) require it. The body carries `currentPassword` and `totp` (`code` on the
-second-factor routes). The answers are the same everywhere:
+second-factor routes).
 
-- no `currentPassword` → `403 step-up-required` (the one answer a client asks for the password on);
+From contract 1.12 the administrator calls and the web elevation take **the code alone** from an
+account with a second factor (a recovery code counts) and **the password alone** from one without;
+a password that is sent is still checked. Changing one's password, turning the second factor off,
+re-keying it, new recovery codes and connecting one's own company identity still ask both, and
+starting an enrolment the password. A web session elevated within the last 10 minutes is asked
+nothing more on an administrator call. A `403 step-up-required` carries `"stepUp"`: `code`,
+`password` or `password-and-code`, what to ask. The answers are the same everywhere:
+
+- nothing sent that the call takes → `403 step-up-required`;
 - a wrong password → `401 wrong-password`;
 - a missing code → `401 totp-required`; a wrong or replayed one → `401 totp-invalid`;
 - locked out → `429 locked-out`.
@@ -2881,6 +2891,7 @@ same store condition answers with the same status and code on every route that m
 | `duplicate-unsupported` | 409 | `POST /api/shares/{id}/duplicate` on a Receive Inbox or a live share. |
 | `file-pending` | 409 | A download ticket, or a text share's text, asked for a file that is still uploading. |
 | `group-exists` | 409 | `POST /api/groups` or `PATCH /api/groups/{id}` with a name another group holds, ignoring case (`Everyone` is always held). |
+| `handoff-invalid` | 401 | `POST /api/web/session/handoff` with a code that is unknown, expired, already spent, or whose device has signed out since (contract 1.12). |
 | `identity-taken` | 409 | The company login's person is already bound to another account, or the account to another person at that login: "That <login> account is already connected to another HyperDrop account." Arrives on the account page as `?login=identity-taken`. |
 | `into-itself` | 400 | A move into the moved folder itself. |
 | `invalid` | 400 | `PUT /api/me/push`, `PATCH /api/server/settings` or `POST /api/audit/export-ticket`: a field is malformed (the message names it). A company login's details the provider refuses, or pasted details that reach another workspace than when pasted. A non-administrator's connect without `dropPassword:true`; a link without a `provider` or `subject`. `GET /api/me/presence`: no `at`, more than 32, or one that is not a time. The confirm page of an [app's company sign-in](#signing-an-app-in-with-a-company-login): no `approve`, or a typed-code request's yes without its code or with another (the message says which). The people routes: a grantee's `kind` other than `user` or `group`, an add of no entries or more than 50, a body field the route does not name, a picker search over 64 characters, a history `limit` outside 1-100 or a `before` that is not a page's `next` ([§ Sharing with people](#sharing-with-people)). |
@@ -2955,6 +2966,7 @@ same store condition answers with the same status and code on every route that m
 | `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
 | `thumb-too-large` | 413 | A gallery tile over max(its file's size, 64 KiB), or over 512 KiB. |
 | `too-many-devices` | 409 | A computer's sign-in by phone, or an app's company sign-in, for an account signed in on as many devices as it may be; no device is signed out to make room. |
+| `too-many-handoffs` | 429 | `POST /api/web/handoff`: the account holds 8 live codes, or the server 1,024; `Retry-After: 5` (contract 1.12). |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |
 | `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `POST /api/audit/export-ticket`: the account holds 8 live export tickets, or the server 256; `Retry-After: 5`. |
