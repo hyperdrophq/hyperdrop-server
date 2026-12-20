@@ -674,14 +674,15 @@ func TestAPersonsInstallAsksNoConfirmation(t *testing.T) {
 // Provision runs.
 func TestAnInstallJobCarriesTheChoicesIntoTheForm(t *testing.T) {
 	for _, on := range []bool{true, false} {
-		form, _, err := installForm(Params{Domain: "share.example.com", AuditLogOff: !on, AutoUpdate: !on})
+		form, _, err := installForm(Params{Domain: "share.example.com", AuditLogOff: !on, AutoUpdateOff: on})
 		if err != nil || form.AuditLog != on || form.AutoUpdate != !on {
-			t.Fatalf("AuditLogOff %v: form %+v, %v", !on, form, err)
+			t.Fatalf("AuditLogOff %v, AutoUpdateOff %v: form %+v, %v", !on, on, form, err)
 		}
 	}
-	// Parameters that say nothing, an agent's, keep the audit log.
-	if form, _, err := installForm(Params{Domain: "share.example.com"}); err != nil || !form.AuditLog {
-		t.Fatalf("no choice: form %+v, %v; want the audit log on", form, err)
+	// Parameters that say nothing, an agent's, keep the audit log and
+	// install updates automatically.
+	if form, _, err := installForm(Params{Domain: "share.example.com"}); err != nil || !form.AuditLog || !form.AutoUpdate {
+		t.Fatalf("no choice: form %+v, %v; want the audit log and automatic updates on", form, err)
 	}
 }
 

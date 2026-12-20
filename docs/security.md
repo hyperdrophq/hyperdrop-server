@@ -432,7 +432,7 @@ sockets), since a read-only file system does not stop a `connect()` to a socket.
 whether an administrator uploads it
 (`POST /api/server/update`, which needs the step-up with a second factor and checks the signature
 before staging) or the self-updater downloads it (an official build with automatic updates on, which a new server
-starts without unless its install chose them; checking the manifest's
+starts with unless its install chose them off; checking the manifest's
 length and SHA-256 and then the signature, over a decompressing stream bounded at 128 MiB, so the
 binary is never held in memory), is written to `<data>/update/staged.bin` with its
 signature beside it, and the database is backed up first.

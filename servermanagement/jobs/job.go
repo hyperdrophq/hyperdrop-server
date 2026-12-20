@@ -172,8 +172,10 @@ type Params struct {
 	FreeName   string
 	AdminUser  string
 	ResetAdmin bool
-	// AutoUpdate is an install's automatic-update choice for a new server.
-	AutoUpdate bool
+	// AutoUpdateOff is an install's choice that a new server leaves each
+	// release for an administrator to install; false has it install each one
+	// on its own, the default.
+	AutoUpdateOff bool
 	// AuditLogOff is an install's choice of no audit log on a new server;
 	// false keeps the log, the default. No MCP tool sets it: only the
 	// person's command line does, and an agent's install takes the choice

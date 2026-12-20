@@ -134,10 +134,12 @@ type Request struct {
 	// succeed and then fail at login with a password nobody holds. Shares are
 	// kept either way; only the password changes.
 	ResetAdmin bool
-	// AutoUpdate is the new server's automatic-update choice
-	// (HYPERDROP_AUTO_UPDATE=1), off when false. The server records it only
-	// when it creates the volume's first administrator, so a reinstall over
-	// an existing server keeps the switch that server has.
+	// AutoUpdate is the new server's automatic-update choice: true sends
+	// HYPERDROP_AUTO_UPDATE=1, false HYPERDROP_AUTO_UPDATE=0, always one of
+	// the two, since a server of contract 1.11 or older reads nothing as
+	// off. The server records it only when it creates the volume's first
+	// administrator, so a reinstall over an existing server keeps the switch
+	// that server has.
 	AutoUpdate bool
 	// AuditLog is the new server's audit log choice: true sends
 	// HYPERDROP_AUDIT_LOG=1, false HYPERDROP_AUDIT_LOG=0, and nil sends
@@ -925,6 +927,8 @@ func envAssigns(req Request) []string {
 	}
 	if req.AutoUpdate {
 		env = append(env, "HYPERDROP_AUTO_UPDATE=1")
+	} else {
+		env = append(env, "HYPERDROP_AUTO_UPDATE=0")
 	}
 	if req.AuditLog != nil {
 		if *req.AuditLog {

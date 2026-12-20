@@ -163,8 +163,9 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
   `server/internal/updatesig`. A build of your own only reports the release and never replaces
   itself; an admin can still install the official release over it with Update Server in the
   HyperDrop apps. Turn the check off with `HYPERDROP_SERVER_RELEASES=` (empty).
-  A new server starts with automatic updates off unless it is installed with
-  `HYPERDROP_AUTO_UPDATE=1` ([`docs/configuration.md`](docs/configuration.md#environment-variables)).
+  A new server starts with automatic updates on unless it is installed with
+  `HYPERDROP_AUTO_UPDATE=0` ([`docs/configuration.md`](docs/configuration.md#environment-variables));
+  a server keeps the switch its volume stored, whatever a later install says.
 - **Push relay**: when an account signs in a phone, the server sends end-to-end encrypted
   notifications through HyperDrop's relay (the relay sees only ciphertext). Turn it off with
   `HYPERDROP_PUSH_RELAY=` (empty).

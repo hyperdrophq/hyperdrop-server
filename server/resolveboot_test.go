@@ -125,11 +125,16 @@ func TestResolveBootSplitsTheLinkedRoots(t *testing.T) {
 // A malformed HYPERDROP_AUTO_UPDATE is not resolveBoot's error: main refuses
 // it once the volume is open, with the parse error it carries.
 func TestResolveBootParsesTheAutoUpdateChoice(t *testing.T) {
-	if bc := resolveDev(t, nil); bc.AutoUpdate || bc.AutoUpdateErr != nil {
-		t.Fatalf("unset = %v, %v; want off", bc.AutoUpdate, bc.AutoUpdateErr)
+	if bc := resolveDev(t, nil); !bc.AutoUpdate || bc.AutoUpdateErr != nil {
+		t.Fatalf("unset = %v, %v; want on", bc.AutoUpdate, bc.AutoUpdateErr)
 	}
 	if bc := resolveDev(t, map[string]string{"HYPERDROP_AUTO_UPDATE": "on"}); !bc.AutoUpdate || bc.AutoUpdateErr != nil {
 		t.Fatalf("on = %v, %v", bc.AutoUpdate, bc.AutoUpdateErr)
+	}
+	for _, off := range []string{"0", "off", "false"} {
+		if bc := resolveDev(t, map[string]string{"HYPERDROP_AUTO_UPDATE": off}); bc.AutoUpdate || bc.AutoUpdateErr != nil {
+			t.Fatalf("%s = %v, %v; want off", off, bc.AutoUpdate, bc.AutoUpdateErr)
+		}
 	}
 	bc := resolveDev(t, map[string]string{"HYPERDROP_AUTO_UPDATE": "sometimes"})
 	_, want := selfupdate.ParseChoice("sometimes")

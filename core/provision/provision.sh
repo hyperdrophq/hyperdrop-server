@@ -23,10 +23,11 @@
 #                             HYPERDROP_RESET_ADMIN=1 it names the admin to
 #                             reset (or to create beside the existing ones);
 #                             empty then targets the sole admin.
-#   HYPERDROP_AUTO_UPDATE  optional: 1 (or on, true) makes a NEW server install
-#                             each release on its own; empty (or 0, off, false)
-#                             leaves that off. The server records it only when
-#                             it creates the volume's first administrator.
+#   HYPERDROP_AUTO_UPDATE  optional: 0 (or off, false) makes a NEW server leave
+#                             each release for an administrator to install;
+#                             1 (or on, true) or empty has it install each one
+#                             on its own. The server records it only when it
+#                             creates the volume's first administrator.
 #   HYPERDROP_AUDIT_LOG    optional: 0 (or off, false) makes a NEW server keep
 #                             no audit log; 1 (or on, true) or empty keeps one.
 #                             The server records it only when it creates the
@@ -1090,13 +1091,14 @@ admin_password=$HYPERDROP_ADMIN_PASSWORD
 unset HYPERDROP_ADMIN_PASSWORD
 [ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
 # The server refuses to boot on a choice it cannot read, so the install
-# refuses it first. server.env holds 1 or nothing for automatic updates
-# (nothing is off), and 1, 0 or nothing for the audit log (nothing is the
-# server's own default, on): an off travels as 0.
+# refuses it first. server.env holds 1 or 0 for automatic updates, always
+# written, since a server of contract 1.11 or older reads nothing as off; and
+# 1, 0 or nothing for the audit log (nothing is the server's own default,
+# on): an off travels as 0.
 case "${HYPERDROP_AUTO_UPDATE:-}" in
-"" | 0 | off | false) HYPERDROP_AUTO_UPDATE= ;;
-1 | on | true) HYPERDROP_AUTO_UPDATE=1 ;;
-*) fail "HYPERDROP_AUTO_UPDATE is \"$HYPERDROP_AUTO_UPDATE\": use 1 to turn automatic updates on, or leave it empty" ;;
+"" | 1 | on | true) HYPERDROP_AUTO_UPDATE=1 ;;
+0 | off | false) HYPERDROP_AUTO_UPDATE=0 ;;
+*) fail "HYPERDROP_AUTO_UPDATE is \"$HYPERDROP_AUTO_UPDATE\": use 0 to turn automatic updates off, or leave it empty" ;;
 esac
 case "${HYPERDROP_AUDIT_LOG:-}" in
 "") HYPERDROP_AUDIT_LOG= ;;

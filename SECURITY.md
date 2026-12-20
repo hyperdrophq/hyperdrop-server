@@ -16,10 +16,13 @@ named.
 
 ## Supported versions
 
-Only the newest release receives fixes. Official builds update themselves (see README, "Release
-check"), so a fix reaches a Linux server that installs its own updates within about a day of its
-release; a Synology package is updated through Package Center, and a build of your own by
-whoever built it.
+Only the newest release receives fixes. An official build on a Linux server installs each new
+release on its own while its automatic updates are on (see README, "Release check"), so a fix
+reaches such a server within about a day of its release. A new server starts with them on unless
+its install chose them off, and a server keeps the switch its volume stored, so one installed
+with them off, or turned off later, stays off until an administrator turns them on. Such a
+server, a Synology package (through Package Center) and a build of your own are updated by an
+administrator, or by whoever built it, when the apps report a new release.
 
 ## Third-party code and security fixes
 
