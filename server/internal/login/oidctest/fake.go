@@ -203,7 +203,7 @@ func (f *Fake) root() string { return strings.TrimSuffix(f.path, "/") }
 // IssuerPath puts the fake's issuer at path under its base URL, as a provider that runs one
 // issuer per tenant does (Microsoft's <base>/<tenant id>/v2.0): every endpoint answers under the
 // path alone, the discovery document names addresses under it, and the ID tokens name it as their
-// issuer. path starts with a slash and may end in one, as an Authentik application's issuer
+// issuer. path starts with a slash and may end in one, as an authentik application's issuer
 // (<base>/application/o/<slug>/) does: Issuer, the discovery document's issuer and the ID tokens
 // then keep that slash, and every endpoint answers under the path without it. "" puts the issuer
 // back at the base; "/" and a path ending in two slashes panic.

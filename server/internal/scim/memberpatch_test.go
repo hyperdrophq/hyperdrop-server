@@ -80,8 +80,8 @@ func TestAMemberPatchAgreesWithTheWholeGroup(t *testing.T) {
 		ops   string
 		delta bool
 	}{
-		{"Authentik's add", `{"op":"add","path":"members","value":[{"value":"` + c + `"}]}`, true},
-		{"Authentik's remove", `{"op":"remove","path":"members[value eq \"` + a + `\"]"}`, true},
+		{"authentik's add", `{"op":"add","path":"members","value":[{"value":"` + c + `"}]}`, true},
+		{"authentik's remove", `{"op":"remove","path":"members[value eq \"` + a + `\"]"}`, true},
 		{"Entra's Add", `{"op":"Add","path":"members","value":[{"$ref":null,"value":"` + c + `"}]}`, true},
 		{"Entra's Remove", `{"op":"Remove","path":"members","value":[{"value":"` + a + `"}]}`, true},
 		{"Okta's remove and add", `{"op":"remove","path":"members[value eq \"` + a + `\"]"},{"op":"add","path":"members","value":[{"value":"` + c + `","display":"cat"}]}`, true},
