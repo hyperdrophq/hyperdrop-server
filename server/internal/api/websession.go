@@ -217,8 +217,12 @@ func (h *handler) setWebSession(w http.ResponseWriter, u metadb.User, raw string
 // sessionOut is a web sign-in's answer for the session tok: its keep, its
 // end and its idle limit, as its row holds them.
 func sessionOut(tok metadb.Token) map[string]any {
-	return map[string]any{"keep": tok.Keep, "expiresAt": tok.ExpiresAt,
+	out := map[string]any{"keep": tok.Keep, "expiresAt": tok.ExpiresAt,
 		"idleSeconds": int(metadb.WebSessionIdle(tok.Keep, tok.Limited) / time.Second)}
+	if tok.SignInMethod == metadb.SignInMethodHandoff {
+		out["openedFromApp"] = true
+	}
+	return out
 }
 
 // writeWebSession is a web sign-in's answer: the cookies (setWebSession)
@@ -245,6 +249,9 @@ func (h *handler) webSessionInfo(w http.ResponseWriter, r *http.Request) {
 	session := map[string]any{"keep": tok.Keep, "expiresAt": tok.ExpiresAt, "idleUntil": tok.IdleUntil}
 	if tok.ElevatedUntil.After(time.Now()) {
 		session["elevatedUntil"] = tok.ElevatedUntil
+	}
+	if tok.SignInMethod == metadb.SignInMethodHandoff {
+		session["openedFromApp"] = true
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": h.toUserOut(reqUser(r)), "session": session})
 }
