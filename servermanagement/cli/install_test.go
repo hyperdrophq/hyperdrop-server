@@ -153,21 +153,30 @@ func TestInstallPassesResetAdmin(t *testing.T) {
 	}
 }
 
-// --auto-update reaches the form; without it a new server does not update
-// itself.
+// A new server installs updates on its own unless --no-auto-update;
+// --auto-update states the default, and the two together are refused.
 func TestInstallPassesAutoUpdate(t *testing.T) {
-	for _, on := range []bool{true, false} {
+	for _, c := range []struct {
+		flags []string
+		want  bool
+	}{
+		{nil, true},
+		{[]string{"--auto-update"}, true},
+		{[]string{"--no-auto-update"}, false},
+	} {
 		h := installHarness(t, "")
-		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}
-		if on {
-			args = append(args, "--auto-update")
-		}
+		args := append([]string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}, c.flags...)
 		if code := h.run(args...); code != 0 {
-			t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+			t.Fatalf("%v: exit = %d, stdout %q", c.flags, code, h.stdout)
 		}
-		if got := h.jobs.provisions[0].AutoUpdate; got != on {
-			t.Fatalf("--auto-update %v reached the form as %v", on, got)
+		if got := h.jobs.provisions[0].AutoUpdate; got != c.want {
+			t.Fatalf("%v reached the form as AutoUpdate %v, want %v", c.flags, got, c.want)
 		}
+	}
+	h := installHarness(t, "")
+	if code := h.run("install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json",
+		"--auto-update", "--no-auto-update"); code == 0 || len(h.jobs.provisions) != 0 || !strings.Contains(h.stdout.String(), "at most one of --auto-update and --no-auto-update") {
+		t.Fatalf("both flags: exit = %d, stdout %q, provisions %d; want a usage refusal", code, h.stdout, len(h.jobs.provisions))
 	}
 }
 

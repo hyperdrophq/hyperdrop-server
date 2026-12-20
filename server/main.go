@@ -215,15 +215,12 @@ func positiveDuration(v string) time.Duration {
 	return d
 }
 
-// auditLogChoice reads HYPERDROP_AUDIT_LOG, a new volume's audit log choice:
-// unset or empty is on, since an install keeps the log unless it chose off;
-// otherwise selfupdate.ParseChoice's spellings (1, on, true; 0, off, false),
-// and anything else is an error naming the value. The automatic-update choice
-// reads unset as off (selfupdate.ParseChoice itself).
+// auditLogChoice reads HYPERDROP_AUDIT_LOG, a new volume's audit log choice,
+// with the automatic-update choice's spellings and default
+// (selfupdate.ParseChoice): unset or empty is on, since an install keeps the
+// log unless it chose off; 1, on, true; 0, off, false; anything else is an
+// error naming the value.
 func auditLogChoice(raw string) (bool, error) {
-	if strings.TrimSpace(raw) == "" {
-		return true, nil
-	}
 	return selfupdate.ParseChoice(raw)
 }
 

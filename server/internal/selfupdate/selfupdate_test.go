@@ -600,7 +600,7 @@ func TestTurningAutoUpdateOffStopsInstallsAndOnClearsAFailure(t *testing.T) {
 	}
 }
 
-// A new volume stores off unless its install chose on; on is the switch's
+// A new volume stores off when its install chose off; on is the switch's
 // absence, which is how a volume made before the choice existed reads.
 func TestANewVolumeStartsWithItsChoice(t *testing.T) {
 	for _, on := range []bool{false, true} {
@@ -630,8 +630,8 @@ func TestANewVolumeStartsWithItsChoice(t *testing.T) {
 }
 
 func TestParseChoice(t *testing.T) {
-	for raw, want := range map[string]bool{"": false, "0": false, "off": false, "false": false, " OFF ": false,
-		"1": true, "on": true, "true": true, "On": true} {
+	for raw, want := range map[string]bool{"0": false, "off": false, "false": false, " OFF ": false,
+		"": true, "  ": true, "1": true, "on": true, "true": true, "On": true} {
 		if got, err := ParseChoice(raw); err != nil || got != want {
 			t.Errorf("ParseChoice(%q) = %v, %v; want %v", raw, got, err, want)
 		}

@@ -329,13 +329,13 @@ func (c *Checker) Reread() {
 }
 
 // ParseChoice reads HYPERDROP_AUTO_UPDATE, whether a new volume starts with
-// automatic updates on: "1", "on" or "true" turns them on; unset, "", "0",
+// automatic updates on: unset, "", "1", "on" or "true" turns them on; "0",
 // "off" or "false" leaves them off. Anything else is an error.
 func ParseChoice(raw string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "on", "true":
+	case "", "1", "on", "true":
 		return true, nil
-	case "", "0", "off", "false":
+	case "0", "off", "false":
 		return false, nil
 	}
 	return false, fmt.Errorf("%q is not on or off (1, on, true; 0, off, false)", raw)

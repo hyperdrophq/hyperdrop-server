@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -896,20 +897,26 @@ func TestScriptInstallsBinaryWhereSELinuxLabelsItExecutable(t *testing.T) {
 // the one we installed over. A NAT'd NAS is installed at 192.168.1.50 and
 // serves links at share.example.com; asking for a cert for the LAN address
 // would never succeed.
-// A new server's automatic-update choice travels as HYPERDROP_AUTO_UPDATE=1
-// only when chosen, into server.env as 1 or nothing; a value the server
-// could not read fails the install instead of a boot.
+// A new server's automatic-update choice always travels, as
+// HYPERDROP_AUTO_UPDATE=1 when chosen and HYPERDROP_AUTO_UPDATE=0 when not,
+// into server.env as 1 or 0: a server of contract 1.11 or older reads nothing
+// as off. A run with nothing set, the one-line installer's, means on, and a
+// value the server could not read fails the install instead of a boot.
 func TestTheAutomaticUpdateChoiceReachesTheServer(t *testing.T) {
-	has := func(req Request) bool {
+	sent := func(req Request) []string {
+		var got []string
 		for _, a := range envAssigns(req) {
-			if a == "HYPERDROP_AUTO_UPDATE=1" {
-				return true
+			if strings.HasPrefix(a, "HYPERDROP_AUTO_UPDATE=") {
+				got = append(got, a)
 			}
 		}
-		return false
+		return got
 	}
-	if has(Request{}) || !has(Request{AutoUpdate: true}) {
-		t.Error("HYPERDROP_AUTO_UPDATE=1 is not sent exactly when AutoUpdate is chosen")
+	if got := sent(Request{AutoUpdate: true}); !slices.Equal(got, []string{"HYPERDROP_AUTO_UPDATE=1"}) {
+		t.Errorf("chosen on sends %q", got)
+	}
+	if got := sent(Request{}); !slices.Equal(got, []string{"HYPERDROP_AUTO_UPDATE=0"}) {
+		t.Errorf("chosen off sends %q", got)
 	}
 	if !strings.Contains(Script, "HYPERDROP_AUTO_UPDATE=${HYPERDROP_AUTO_UPDATE:-}") {
 		t.Error("server.env does not carry HYPERDROP_AUTO_UPDATE")
@@ -920,7 +927,7 @@ func TestTheAutomaticUpdateChoiceReachesTheServer(t *testing.T) {
 		t.Fatal("provision.sh does not check HYPERDROP_AUTO_UPDATE")
 	}
 	check := Script[start : start+end+len("\nesac\n")]
-	for raw, want := range map[string]string{"": "", "0": "", "off": "", "false": "", "1": "1", "on": "1", "true": "1", "yes": "FAIL"} {
+	for raw, want := range map[string]string{"": "1", "0": "0", "off": "0", "false": "0", "1": "1", "on": "1", "true": "1", "yes": "FAIL"} {
 		cmd := exec.Command("sh", "-c", "fail() { echo FAIL; exit 1; }\n"+check+`echo "$HYPERDROP_AUTO_UPDATE"`)
 		cmd.Env = append(os.Environ(), "HYPERDROP_AUTO_UPDATE="+raw)
 		out, _ := cmd.Output()

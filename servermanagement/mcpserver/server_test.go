@@ -745,20 +745,24 @@ func TestInstallAnswersAJobIDAtOnce(t *testing.T) {
 	w.get(t, start.JobID).Cancel()
 }
 
-// install_server's auto_update reaches the install, and left out it is off.
+// install_server's auto_update reaches the install, and left out it is on.
 func TestInstallCarriesTheAutomaticUpdateChoice(t *testing.T) {
-	for _, on := range []bool{true, false} {
+	for _, c := range []struct {
+		arg  any
+		want bool
+	}{{nil, true}, {true, true}, {false, false}} {
+		on := c.want
 		w := newWorld(t, nil)
 		args := map[string]any{"host": "box.example.com", "auth": "agent", "domain": "hd.example.com"}
-		if on {
-			args["auto_update"] = true
+		if c.arg != nil {
+			args["auto_update"] = c.arg
 		}
 		var start started
 		w.ok(t, "install_server", args, &start)
 		w.confirmInstall(t, start.JobID)
 		w.until(t, start.JobID, "the credentials", waitingOn(jobs.WaitCredentials))
 		if got := w.runner.autoUpdate.Load(); got != on {
-			t.Errorf("auto_update %v reached the install as %v", on, got)
+			t.Errorf("auto_update %v reached the install as %v, want %v", c.arg, got, on)
 		}
 		w.get(t, start.JobID).Cancel()
 	}

@@ -2,7 +2,9 @@ package api
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/url"
@@ -364,15 +366,99 @@ const (
 func fileCookieName(key string) string { return "hdf_" + key }
 
 // signFileAccess returns a file link's cookie value, "<expUnix>.<hexMAC>" over
-// "file-link|<fileKey>|<exp>|<passwordGen>" (the kept kind under
+// "file-link|<fileKey>|<unlocks>|<exp>|<passwordGen>" (the kept kind under
 // fileLinkKeepScope). The share's password generation binds it, so changing
-// or removing the share's password signs every file-link visitor out too.
-func (h *handler) signFileAccess(key string, gen int, exp time.Time, keep bool) string {
+// or removing the share's password signs every file-link visitor out too, and
+// so does the browser's unlocks cookie (unlocksCookieName), so clearing that
+// one cookie ends every file-link unlock of the browser.
+func (h *handler) signFileAccess(key, unlocks string, gen int, exp time.Time, keep bool) string {
 	scope := fileLinkScope
 	if keep {
 		scope = fileLinkKeepScope
 	}
-	return h.signScoped(scope, key, gen, exp)
+	return h.signScoped(scope, key+"|"+unlocks, gen, exp)
+}
+
+// A file link's cookie is path-scoped to its own link, so no clear on any
+// other path receives it and a sign-out cannot name it. Every hdf_<fileKey>
+// is therefore signed over the value of one more cookie, the browser's
+// unlocks cookie: host-only, Path=/, holding 16 random bytes and nothing
+// else. Clearing it (clearAccessCookies, which the web sign-out and the file
+// origin's /access/clear run) leaves every file-link cookie of the browser
+// verifying against nothing. It opens nothing by itself, names no share and
+// no file, and no gate but the file link's reads it.
+//
+// Over HTTPS it carries the __Host- prefix, so a sibling host under the same
+// parent domain cannot plant one for a browser to sign its unlocks under; a
+// server reached over plain HTTP (development, no domain) cannot set a
+// __Host- cookie and uses the bare name.
+const (
+	unlocksCookieSecure = "__Host-hdu"
+	unlocksCookiePlain  = "hdu"
+)
+
+// unlocksCookieName is the unlocks cookie's name on this request's scheme.
+func (h *handler) unlocksCookieName(r *http.Request) string {
+	if h.cookieSecure(r) {
+		return unlocksCookieSecure
+	}
+	return unlocksCookiePlain
+}
+
+// unlocksValues answers every unlocks cookie of the request in the minted
+// shape, under the name its scheme reads. Every one is tried, for the reason
+// validAccess tries every hd_<id>.
+func (h *handler) unlocksValues(r *http.Request) []string {
+	var out []string
+	for _, c := range r.CookiesNamed(h.unlocksCookieName(r)) {
+		if validVisitor(c.Value) {
+			out = append(out, c.Value)
+		}
+	}
+	return out
+}
+
+// unlocksFor answers the unlocks value a new file-link cookie is signed
+// over: the request's own when it carries one, otherwise a fresh one. It
+// answers "" when the random source fails, and the caller then sets no
+// file-link cookie.
+func (h *handler) unlocksFor(r *http.Request) string {
+	if vs := h.unlocksValues(r); len(vs) > 0 {
+		return vs[0]
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+// setUnlocksCookie sets the unlocks cookie, living the kept kind's lifetime
+// from now, so it outlives every file-link cookie signed over it: each of
+// those sets it again when it is issued or renewed.
+func (h *handler) setUnlocksCookie(w http.ResponseWriter, r *http.Request, value string) {
+	name := h.unlocksCookieName(r)
+	if setsCookie(w, name) {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", MaxAge: int(accessKeepTTL / time.Second),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: h.cookieSecure(r),
+	})
+}
+
+// clearUnlocksCookies answers a clearing Set-Cookie for each unlocks cookie
+// name the request carries, with the attributes it was set with.
+func (h *handler) clearUnlocksCookies(w http.ResponseWriter, r *http.Request) {
+	for _, name := range []string{unlocksCookieSecure, unlocksCookiePlain} {
+		if len(r.CookiesNamed(name)) == 0 {
+			continue
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+			SameSite: http.SameSiteLaxMode, Secure: name == unlocksCookieSecure || h.cookieSecure(r),
+		})
+	}
 }
 
 // validFileAccess reports whether the request carries an unexpired cookie of
@@ -380,42 +466,59 @@ func (h *handler) signFileAccess(key string, gen int, exp time.Time, keep bool) 
 // Every cookie of the name is tried, for the reason validAccess tries every
 // hd_<id>. It renews nothing; admitFileAccess does.
 func (h *handler) validFileAccess(r *http.Request, key string, gen int) bool {
-	_, ok := h.fileAccessProofOf(r, key, gen)
+	_, _, ok := h.fileAccessProofOf(r, key, gen)
 	return ok
 }
 
 // fileAccessProofOf answers the first hdf_<fileKey> cookie of the request
-// that verifies for the link at the share's current password generation.
-func (h *handler) fileAccessProofOf(r *http.Request, key string, gen int) (accessProof, bool) {
+// that verifies for the link at the share's current password generation
+// under one of the request's unlocks cookies, and that unlocks value.
+func (h *handler) fileAccessProofOf(r *http.Request, key string, gen int) (accessProof, string, bool) {
 	if !h.cookieHonoured(r) {
-		return accessProof{}, false
+		return accessProof{}, "", false
 	}
+	unlocks := h.unlocksValues(r)
 	for _, c := range r.CookiesNamed(fileCookieName(key)) {
-		if p, ok := h.kindValue(fileLinkScope, fileLinkKeepScope, c.Value, key, gen); ok {
-			return p, true
+		for _, u := range unlocks {
+			if p, ok := h.kindValue(fileLinkScope, fileLinkKeepScope, c.Value, key+"|"+u, gen); ok {
+				return p, u, true
+			}
 		}
 	}
-	return accessProof{}, false
+	return accessProof{}, "", false
 }
 
 // admitFileAccess is validFileAccess for a request the cookie admits, under
 // admitAccess's rules (admitted): the answer is private, and a due cookie is
-// re-issued, of the same kind with a fresh expiry.
+// re-issued, of the same kind with a fresh expiry, under the same unlocks
+// value.
 func (h *handler) admitFileAccess(w http.ResponseWriter, r *http.Request, key string, gen int) bool {
-	p, ok := h.fileAccessProofOf(r, key, gen)
+	p, unlocks, ok := h.fileAccessProofOf(r, key, gen)
 	if ok && h.admitted(w, r, fileCookieName(key), p) {
-		h.setFileAccessCookie(w, r, key, gen, p.keep)
+		h.setFileAccessCookieUnder(w, r, key, unlocks, gen, p.keep)
 	}
 	return ok
 }
 
-// setFileAccessCookie sets hdf_<fileKey> of the kind: host-only on the origin
-// that answered (the file origin), and scoped to the link's own path, so it
-// reaches /f/<fileKey> and its sub-routes and nothing else.
+// setFileAccessCookie sets hdf_<fileKey> of the kind, signed over the
+// request's unlocks cookie or a fresh one (unlocksFor). It sets nothing when
+// no unlocks value can be had.
 func (h *handler) setFileAccessCookie(w http.ResponseWriter, r *http.Request, key string, gen int, keep bool) {
+	if u := h.unlocksFor(r); u != "" {
+		h.setFileAccessCookieUnder(w, r, key, u, gen, keep)
+	}
+}
+
+// setFileAccessCookieUnder sets hdf_<fileKey> of the kind signed over
+// unlocks, and the unlocks cookie beside it: both host-only on the origin
+// that answered (the file origin). The file-link cookie is scoped to the
+// link's own path, so it reaches /f/<fileKey> and its sub-routes and nothing
+// else.
+func (h *handler) setFileAccessCookieUnder(w http.ResponseWriter, r *http.Request, key, unlocks string, gen int, keep bool) {
 	exp := time.Now().Add(accessLifetime(keep))
+	h.setUnlocksCookie(w, r, unlocks)
 	http.SetCookie(w, &http.Cookie{
-		Name: fileCookieName(key), Value: h.signFileAccess(key, gen, exp, keep),
+		Name: fileCookieName(key), Value: h.signFileAccess(key, unlocks, gen, exp, keep),
 		Path: "/f/" + key, Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: h.cookieSecure(r),
 	})
@@ -451,10 +554,12 @@ const maxAccessClears = 256
 // this clears the copies of the origin answering: the web sign-out runs it
 // on the app origin and GET /access/clear on the file origin, so a browser
 // signed out of the web client keeps no protected share unlocked on
-// either. Only names in the
-// access cookie's shape are cleared: hd_visitor and an inbox's hdv_<id>
+// either. The unlocks cookie is cleared too (clearUnlocksCookies), which
+// ends every file link's unlock in the browser. Only names in the
+// access cookie's shape are cleared besides: hd_visitor and an inbox's hdv_<id>
 // grouping cookie are not keys to anything.
 func (h *handler) clearAccessCookies(w http.ResponseWriter, r *http.Request) {
+	h.clearUnlocksCookies(w, r)
 	seen := map[string]bool{}
 	for _, c := range r.Cookies() {
 		id, ok := strings.CutPrefix(c.Name, "hd_")

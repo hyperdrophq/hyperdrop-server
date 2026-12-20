@@ -14,7 +14,8 @@
 #   HYPERDROP_ADMIN_PASSWORD  the admin password (empty: one is generated)
 #   HYPERDROP_IP              this box's public IPv4 (empty: the registry is asked)
 #   HYPERDROP_BEHIND_NAT=1    no public IPv4 here; a router forwards 443 to this box
-#   HYPERDROP_AUTO_UPDATE=1   a new server installs each release on its own (off otherwise)
+#   HYPERDROP_AUTO_UPDATE=0   a new server leaves each release for an administrator to install
+#                             (it installs each one on its own otherwise)
 #   HYPERDROP_AUDIT_LOG=0     a new server keeps no audit log (it keeps one otherwise):
 #                             The audit log records who opens each share, including visitors' IP addresses.
 #   HYPERDROP_RESET_ADMIN=1   reinstall over an existing server, resetting admin
@@ -47,7 +48,7 @@ HyperDrop Server $HYPERDROP_VERSION installer
   sudo sh install.sh --uninstall --purge    remove everything, the data included
 
 Environment: HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN, HYPERDROP_ADMIN_USER,
-HYPERDROP_ADMIN_PASSWORD, HYPERDROP_IP, HYPERDROP_BEHIND_NAT=1, HYPERDROP_AUTO_UPDATE=1,
+HYPERDROP_ADMIN_PASSWORD, HYPERDROP_IP, HYPERDROP_BEHIND_NAT=1, HYPERDROP_AUTO_UPDATE=0,
 HYPERDROP_AUDIT_LOG=0, HYPERDROP_RESET_ADMIN=1.
 EOF
 }

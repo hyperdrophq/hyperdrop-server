@@ -50,8 +50,10 @@ certificate. A second origin is the only fix; no response header is.
   computer" on the password form; each kind is signed under its own scope, so an unticked cookie
   cannot be made a kept one, every visit it admits renews it, and a password change ends both. A
   file link's cookie, `hdf_<fileKey>`, is host-only on the files origin with `Path=/f/<fileKey>`,
-  lives 24 hours or 400 days the same way, renews the same way and ends with a password change; a
-  web sign-out does not clear it. On the files origin the cookie is honoured
+  lives 24 hours or 400 days the same way, renews the same way and ends with a password change.
+  It is signed over the value of the browser's unlocks cookie (`__Host-hdu`, host-only, `Path=/`,
+  random), which the web sign-out's clear removes, so a sign-out ends every file link's unlock in
+  that browser as well. On the files origin the cookie is honoured
   only for the request shapes a person produces (a navigation, an image or media load, "save link
   as"; never a frame, script, style or `fetch()`), so an uploaded page cannot use the visitor's
   cookies to read another protected share's bytes
@@ -430,7 +432,7 @@ sockets), since a read-only file system does not stop a `connect()` to a socket.
 whether an administrator uploads it
 (`POST /api/server/update`, which needs the step-up with a second factor and checks the signature
 before staging) or the self-updater downloads it (an official build with automatic updates on, which a new server
-starts without unless its install chose them; checking the manifest's
+starts with unless its install chose them off; checking the manifest's
 length and SHA-256 and then the signature, over a decompressing stream bounded at 128 MiB, so the
 binary is never held in memory), is written to `<data>/update/staged.bin` with its
 signature beside it, and the database is backed up first.

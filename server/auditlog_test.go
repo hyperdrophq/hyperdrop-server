@@ -124,9 +124,9 @@ func TestInstallTimeChoice(t *testing.T) {
 	if bc := auditBoot(t, "maybe", true); bc.AuditLogErr == nil || !strings.Contains(bc.AuditLogErr.Error(), `"maybe"`) {
 		t.Fatalf("HYPERDROP_AUDIT_LOG=maybe reads with error %v; want one naming the value", bc.AuditLogErr)
 	}
-	// The automatic-update choice keeps its own rule: unset is off.
-	if bc := auditBoot(t, "", false); bc.AutoUpdate || bc.AutoUpdateErr != nil {
-		t.Fatalf("HYPERDROP_AUTO_UPDATE unset reads as %v, %v; want off", bc.AutoUpdate, bc.AutoUpdateErr)
+	// The automatic-update choice has the same default: unset is on.
+	if bc := auditBoot(t, "", false); !bc.AutoUpdate || bc.AutoUpdateErr != nil {
+		t.Fatalf("HYPERDROP_AUTO_UPDATE unset reads as %v, %v; want on", bc.AutoUpdate, bc.AutoUpdateErr)
 	}
 
 	// A new volume whose install chose nothing starts with the log on, in

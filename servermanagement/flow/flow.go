@@ -140,7 +140,7 @@ type run struct {
 	domainHelp  string
 	adminTyped  string
 	// autoUpdate is the "Install server updates automatically" toggle,
-	// "on" or "" (the default).
+	// "on" (the default) or "".
 	autoUpdate string
 	// auditLog is the audit log toggle, "on" (the default) or "".
 	auditLog string
@@ -295,7 +295,7 @@ func (f *Flow) begin(kind Kind, launch map[string]string) {
 	if kind != Servers && kind != Choose {
 		f.homeLog = nil
 	}
-	f.run = run{kind: kind, step: firstStep[kind], errs: map[string]string{}, domainKind: "custom", adminTyped: "admin", auditLog: "on",
+	f.run = run{kind: kind, step: firstStep[kind], errs: map[string]string{}, domainKind: "custom", adminTyped: "admin", autoUpdate: "on", auditLog: "on",
 		connect: ConnectForm{Host: strings.TrimSpace(launch["host"]), Port: 22, User: "root", Auth: "password"}}
 	if kind == Recover {
 		f.account = strings.TrimSpace(launch["account"])

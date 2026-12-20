@@ -863,6 +863,56 @@ func TestOnlyANewVolumeRecordsTheAutomaticUpdateChoice(t *testing.T) {
 	}
 }
 
+// A new volume booted as main boots it starts with automatic updates on when
+// its install chose nothing and off when it chose 0; a volume that already
+// stored off keeps it whatever a later boot's environment says.
+func TestANewVolumeStartsWithAutomaticUpdatesOnUnlessItsInstallChoseOff(t *testing.T) {
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	boot := func(dir string, env map[string]string) {
+		t.Helper()
+		// The bootstrap unsets the password once it has read it.
+		t.Setenv("HYPERDROP_ADMIN_PASSWORD", "pw")
+		env["HYPERDROP_ALLOW_PRIVATE"] = "1"
+		bc, err := resolveBoot(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		if err != nil {
+			t.Fatal(err)
+		}
+		bc.DataDir = dir
+		vol, _, l := openServingVolume(bc)
+		l.Close()
+		if err := vol.DB.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auto := func(dir string) bool {
+		t.Helper()
+		db, err := metadb.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		on, err := selfupdate.AutoIn(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	unset := t.TempDir()
+	boot(unset, map[string]string{})
+	if !auto(unset) {
+		t.Fatal("a new volume whose install chose nothing started with automatic updates off")
+	}
+	off := t.TempDir()
+	boot(off, map[string]string{"HYPERDROP_AUTO_UPDATE": "0"})
+	if auto(off) {
+		t.Fatal("a new volume installed with HYPERDROP_AUTO_UPDATE=0 started with automatic updates on")
+	}
+	boot(off, map[string]string{})
+	if auto(off) {
+		t.Fatal("a later boot with HYPERDROP_AUTO_UPDATE unset turned on a volume's stored off")
+	}
+}
+
 // auto-update prints the switch, turns it on or off, and never creates a
 // database.
 func TestRunAutoUpdateReadsAndTurnsTheSwitch(t *testing.T) {
