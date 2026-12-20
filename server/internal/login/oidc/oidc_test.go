@@ -453,7 +453,7 @@ func TestDiscoveryNamesEveryEndpoint(t *testing.T) {
 	}
 }
 
-// An issuer whose address ends in a slash, as an authentik application's
+// An issuer whose address ends in a slash, as an Authentik application's
 // does, is discovered from the address without its slash and reported with
 // it, and a login built on the reported issuer signs a person in. The issuer
 // without its slash is another issuer: New refuses it as a mismatch, not as

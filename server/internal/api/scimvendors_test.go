@@ -41,10 +41,10 @@ var (
 		DisplayName: "Carl Diaz", Email: "carl@acme.example"}
 )
 
-// The people the authentik scenes push, named a and b as authentik-initial's
+// The people the Authentik scenes push, named a and b as authentik-initial's
 // member PATCH names them. Each externalId is the user's uid, the hashed
-// user id authentik's OAuth2/OpenID provider signs in with as sub in its
-// default Subject mode; userName is the authentik username.
+// user id Authentik's OAuth2/OpenID provider signs in with as sub in its
+// default Subject mode; userName is the Authentik username.
 var (
 	authentikAda = scimtest.Person{Name: "a", UserName: "ada", ExternalID: "b5d6ad4f25fd77e802231ca7c7dd3f4d99be49e62e9102974d0b8f264a5f2be4",
 		DisplayName: "Ada Admin", Email: "ada.admin@idp.example"}
@@ -52,7 +52,7 @@ var (
 		DisplayName: "Dana Ortiz", Email: "dana.ortiz@idp.example"}
 )
 
-// authentikGroup is the group the authentik rehearsal's provider pushed.
+// authentikGroup is the group the Authentik rehearsal's provider pushed.
 const authentikGroup = "hyperdrop-users"
 
 // goneSubject is a person signed in through the login whom the directory
@@ -748,7 +748,7 @@ func TestTheAccountStaysWhenThePersonLeaves(t *testing.T) {
 }
 
 // Revoking the SCIM token signs nobody out: each person the directory
-// vouched for keeps every sign-in, as the browser and authentik specs walk
+// vouched for keeps every sign-in, as the browser and Authentik specs walk
 // it (activated, set inactive and active again, signed in again, out of the
 // pushed group), and each sign-in the login made is given an end counted
 // from the revoke, the day the person's Account names to sign in again by:

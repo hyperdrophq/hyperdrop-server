@@ -37,7 +37,7 @@ HyperDrop does not do, one line each.
 - **Galleries, text notes, static sites, link previews and push notifications.**
 
 **Single sign-on (SSO) is in closed testing**, as a paid add-on called Work Accounts, by invitation:
-with Slack, Keycloak, authentik or any other OpenID Connect provider, and SCIM with authentik. Google
+with Slack, Keycloak, Authentik or any other OpenID Connect provider, and SCIM with Authentik. Google
 Workspace, Microsoft Entra ID, Okta and SAML 2.0 are not offered yet. This source holds code for
 them, which is not a sign that they can be set up.
 

@@ -68,7 +68,7 @@ func normalFormOf(typed string) string {
 	})
 }
 
-// The issuer a Keycloak or authentik login takes is what a paste link's
+// The issuer a Keycloak or Authentik login takes is what a paste link's
 // holder chose. Whatever the rules accept is the address they were given,
 // cut: the same scheme, host (never empty) and user info, no query,
 // fragment, the same answer when the rule is run on its own output, each

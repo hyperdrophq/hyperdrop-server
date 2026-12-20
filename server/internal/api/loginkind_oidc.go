@@ -20,7 +20,7 @@ import (
 )
 
 // The OpenID Connect kinds: Google Workspace, Microsoft Entra ID, Okta,
-// Keycloak, authentik and any other OpenID Connect provider ("oidc"), one
+// Keycloak, Authentik and any other OpenID Connect provider ("oidc"), one
 // provider package for the six (login/oidc), each kind a profile of rules
 // and words (oidcProfile). Credentials an administrator types, or someone
 // else pastes through a paste link, land in the login's pending slot,
@@ -79,7 +79,7 @@ const (
 const (
 	symmetricOnlyGeneric = "This provider signs its tokens only with the client secret. " +
 		"Choose a signing key for the app in your provider, then save again."
-	symmetricOnlyAuthentik = "authentik signs this application's tokens with its client secret. " +
+	symmetricOnlyAuthentik = "Authentik signs this application's tokens with its client secret. " +
 		"Choose a Signing Key on the provider, like the authentik Self-signed Certificate, then save again."
 )
 
@@ -125,7 +125,7 @@ func oidcProfiles() map[string]oidcProfile {
 			example: keycloakExample,
 			dottedClaim: "Keycloak nests a claim whose name has a dot, like realm_access.roles, and HyperDrop reads only a " +
 				"claim at the top of the ID token. Add a mapper whose token claim name has no dot, like groups."},
-		"authentik": {row: row("", "authentik", dirPush, true), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
+		"authentik": {row: row("", "Authentik", dirPush, true), labelRequired: true, claim: claimOptional, issuer: authentikIssuer,
 			example:       authentikExample,
 			symmetricOnly: symmetricOnlyAuthentik, reported: authentikReported},
 	}
@@ -148,7 +148,7 @@ func oidcKinds() map[string]loginKind {
 	return out
 }
 
-// The addresses a Keycloak and an authentik login's refusals show.
+// The addresses a Keycloak and an Authentik login's refusals show.
 const (
 	keycloakExample  = "https://sso.acme.example/realms/acme"
 	authentikExample = "https://auth.acme.example/application/o/hyperdrop/"
@@ -158,7 +158,7 @@ const (
 	authentikIssuerExample = "Enter the application's issuer, like " + authentikExample + "."
 )
 
-// authentikShared are the slugs of authentik's addresses under
+// authentikShared are the slugs of Authentik's addresses under
 // /application/o/ that are the same for every application.
 var authentikShared = map[string]bool{"authorize": true, "token": true, "userinfo": true, "introspect": true,
 	"revoke": true, "device": true}
@@ -286,7 +286,7 @@ func keycloakIssuer(raw string) (string, error) {
 	return cut, nil
 }
 
-// authentikIssuer is an authentik login's issuer rule: the application's
+// authentikIssuer is an Authentik login's issuer rule: the application's
 // issuer without its trailing slash, which discovery gives back
 // (discoverIssuer), what comes before /application/o/ kept and everything
 // after the slug dropped. An address it cannot cut (cutAfter), or one of
@@ -298,17 +298,17 @@ func authentikIssuer(raw string) (string, error) {
 	case !ok:
 		return "", invalid(authentikIssuerExample)
 	case authentikShared[kept[len(kept)-1]]:
-		return "", invalid("That address is the same for every authentik application. " + authentikIssuerExample)
+		return "", invalid("That address is the same for every Authentik application. " + authentikIssuerExample)
 	}
 	return cut, nil
 }
 
-// authentikReported is an authentik login's refusal of a reported issuer
+// authentikReported is an Authentik login's refusal of a reported issuer
 // other than the one asked: an issuer whose path is empty or "/" is the
 // provider's global Issuer mode; "" for any other.
 func authentikReported(reported string) string {
 	if u, err := url.Parse(reported); err == nil && (u.Path == "" || u.Path == "/") {
-		return "This authentik provider gives every application the same issuer. " +
+		return "This Authentik provider gives every application the same issuer. " +
 			"Set its Issuer mode to the one based on the application slug, then save again."
 	}
 	return ""
@@ -685,7 +685,7 @@ func oidcPasteRead(pending oidcReader) func(h *handler, ctx context.Context, p m
 // oidcAppSteps are, by kind, the steps of the text an administrator sends
 // whoever creates the provider's app (oidcSetupRequest), with %[1]s the
 // redirect address, %[2]s the start address and %[3]s the paste link.
-// Keycloak's and authentik's name each field under the label its console
+// Keycloak's and Authentik's name each field under the label its console
 // shows.
 var oidcAppSteps = map[string]string{
 	"google": "1. In the Google Cloud console, create an OAuth client ID of the type Web application, " +
@@ -707,7 +707,7 @@ var oidcAppSteps = map[string]string{
 		"and put the people who sign in into one group.\n" +
 		"3. Paste the realm's address (like https://sso.acme.example/realms/acme), the Client ID and the Client Secret, " +
 		"with a name for the sign-in button, the claim groups and the group's full path (like /hyperdrop-users), here: %[3]s\n",
-	"authentik": "1. In authentik, create an application with an OAuth2/OpenID Provider: " +
+	"authentik": "1. In Authentik, create an application with an OAuth2/OpenID Provider: " +
 		"the Authorization Flow default-provider-authorization-implicit-consent, Client Type Confidential, a Signing Key chosen, " +
 		"this address in Redirect URIs/Origins (RegEx), matching Strict: %[1]s and this one in Launch URL: %[2]s. " +
 		"Bind the group of the people who sign in to the application.\n" +

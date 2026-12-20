@@ -790,7 +790,7 @@ func TestAnOIDCLoginTakesADottedClaim(t *testing.T) {
 	}
 }
 
-// An authentik address pasted as its provider page shows it is saved as the
+// An Authentik address pasted as its provider page shows it is saved as the
 // application's issuer, with the trailing slash its discovery document
 // reports.
 func TestAuthentikIssuerSpellings(t *testing.T) {
@@ -834,11 +834,11 @@ func TestAnIssuerDifferingByItsSlashIsReadOnce(t *testing.T) {
 }
 
 // A provider whose discovery document advertises only symmetric signing
-// algorithms is refused at save, in authentik's words for an authentik
+// algorithms is refused at save, in Authentik's words for an Authentik
 // login, and nothing is stored; a paste of it leaves the link usable.
 func TestASymmetricOnlyIssuerIsRefused(t *testing.T) {
 	const (
-		authentik = "authentik signs this application's tokens with its client secret. Choose a Signing Key on the provider, " +
+		authentik = "Authentik signs this application's tokens with its client secret. Choose a Signing Key on the provider, " +
 			"like the authentik Self-signed Certificate, then save again."
 		generic = "This provider signs its tokens only with the client secret. Choose a signing key for the app in your provider, " +
 			"then save again."
@@ -897,8 +897,8 @@ func TestASymmetricOnlyIssuerIsRefused(t *testing.T) {
 	}
 }
 
-// An authentik provider in its global Issuer mode reports the bare host as
-// its issuer: an authentik login is told to change the mode, any other
+// An Authentik provider in its global Issuer mode reports the bare host as
+// its issuer: an Authentik login is told to change the mode, any other
 // kind the reported issuer.
 func TestAnAuthentikGlobalIssuerIsRefused(t *testing.T) {
 	s := newOIDCFixture(t, true)
@@ -906,7 +906,7 @@ func TestAnAuthentikGlobalIssuerIsRefused(t *testing.T) {
 	s.op.DiscoveryIssuer(s.op.Base() + "/")
 	id := s.createKind(t, "authentik")
 	refusalSays(t, "an authentik save", s.credentials(t, id, typedIssuer(t, "authentik", s.op.Issuer())),
-		"This authentik provider gives every application the same issuer. Set its Issuer mode to the one based on the "+
+		"This Authentik provider gives every application the same issuer. Set its Issuer mode to the one based on the "+
 			"application slug, then save again.")
 	if s.stored(t, id).HasPending {
 		t.Fatal("a refused issuer was stored")
@@ -918,7 +918,7 @@ func TestAnAuthentikGlobalIssuerIsRefused(t *testing.T) {
 }
 
 // The text an administrator sends whoever creates the provider's app names
-// the product, and Keycloak's and authentik's name the steps their consoles
+// the product, and Keycloak's and Authentik's name the steps their consoles
 // take and each field under the label its console shows.
 func TestTheSetupRequestNamesTheProduct(t *testing.T) {
 	s := newOIDCFixture(t, false)
@@ -928,7 +928,7 @@ func TestTheSetupRequestNamesTheProduct(t *testing.T) {
 	}{
 		{"keycloak", []string{"Group Membership mapper", "the Client ID and the Client Secret"}},
 		{"authentik", []string{
-			"sign-in with authentik", "an OAuth2/OpenID Provider", "Authorization Flow default-provider-authorization-implicit-consent",
+			"sign-in with Authentik", "an OAuth2/OpenID Provider", "Authorization Flow default-provider-authorization-implicit-consent",
 			"Signing Key chosen", "its Client ID and its Client Secret",
 		}},
 		{"okta", []string{"sign-in with Okta"}},
@@ -963,7 +963,7 @@ func TestTheSetupRequestNamesTheProduct(t *testing.T) {
 	}
 }
 
-// A Keycloak or authentik login answers its required claim, waiting and
+// A Keycloak or Authentik login answers its required claim, waiting and
 // live; an Okta login, which takes none, answers none even when its stored
 // details carry one.
 func TestAKindsClaimIsDescribed(t *testing.T) {

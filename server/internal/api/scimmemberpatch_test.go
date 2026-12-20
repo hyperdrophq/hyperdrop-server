@@ -75,8 +75,8 @@ func TestAMemberPatchWritesOnlyItsMembers(t *testing.T) {
 		write      string
 		members    []string
 	}{
-		{"authentik's add", patchBody("add", "members", []map[string]string{{"value": bob}}), "members", both},
-		{"authentik's remove", patchBody("remove", `members[value eq "`+bob+`"]`, nil), "members", []string{ann}},
+		{"Authentik's add", patchBody("add", "members", []map[string]string{{"value": bob}}), "members", both},
+		{"Authentik's remove", patchBody("remove", `members[value eq "`+bob+`"]`, nil), "members", []string{ann}},
 		{"Entra's Add", patchBody("Add", "members", []map[string]any{{"$ref": nil, "value": bob}}), "members", both},
 		{"Entra's Remove", patchBody("Remove", "members", []map[string]string{{"value": ann}}), "members", []string{bob}},
 		{"a replace of members", patchBody("replace", "members", []map[string]string{{"value": ann}}), "whole", []string{ann}},
