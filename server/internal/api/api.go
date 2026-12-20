@@ -35,6 +35,9 @@ type handler struct {
 	whoAnswers whoAnswerBook
 	// signIns holds the browsers' phone sign-in requests, in memory only.
 	signIns webSignIns
+	// handoffs holds the codes an app opens the web client with
+	// (webhandoff.go), in memory only.
+	handoffs handoffBook
 	// desktopSignIns holds the computers' phone sign-in requests
 	// (desktopsignin.go), a book of their own, in memory only.
 	desktopSignIns webSignIns
@@ -305,6 +308,11 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/web/session", h.webAuth(h.webServed(h.webSessionInfo)))
 	mux.HandleFunc("DELETE /api/web/session", h.webSignOut)
 	mux.Handle("POST /api/web/session/elevate", h.webAuth(h.webServed(h.webElevate)))
+	// Opening the web client from an app (webhandoff.go): the app's device
+	// token asks for a one-time code, and the web client's hand-off page
+	// trades it for a session. Literal segments, no wildcard.
+	mux.Handle("POST /api/web/handoff", h.auth(h.webServed(h.mintWebHandoff)))
+	mux.HandleFunc("POST /api/web/session/handoff", h.webServed(h.redeemWebHandoff))
 	// Signing a browser in with a company login (loginflow.go): the logins
 	// the sign-in page offers, and the two steps a sign-in parked after the
 	// callback finishes with.

@@ -38,12 +38,50 @@ func decodeTwoFactorBody(w http.ResponseWriter, r *http.Request) (twoFactorBody,
 	return b, decodeOptionalJSONBody(w, r, 64<<10, &b)
 }
 
+// What a 403 step-up-required asks the client to send on its next try, as
+// its "stepUp" field.
+const (
+	// askCode is the second-factor code alone (requireStepUp, an account
+	// with a confirmed factor).
+	askCode = "code"
+	// askPassword is the caller's own password alone (an account without a
+	// factor).
+	askPassword = "password"
+	// askPasswordAndCode is the password and the code, on the routes that
+	// change what they guard (requireCurrentPasswordAndCode).
+	askPasswordAndCode = "password-and-code"
+)
+
 // writeStepUpRequired is the one refusal of a route that needs the caller's
-// own password and was sent none: 403 step-up-required, coded so a client
-// asks for the password (and code) and sends the request again.
-func writeStepUpRequired(w http.ResponseWriter) {
-	writeErrorCode(w, http.StatusForbidden, "step-up-required",
-		"confirm with your own password (and authenticator code)")
+// step-up and was sent none: 403 step-up-required, coded so a client asks
+// for what ask names (the "stepUp" field) and sends the request again.
+func writeStepUpRequired(w http.ResponseWriter, ask string) {
+	msg := "confirm with your own password (and authenticator code)"
+	switch ask {
+	case askCode:
+		msg = "confirm with your authenticator code (or a recovery code)"
+	case askPassword:
+		msg = "confirm with your own password"
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": msg, "code": "step-up-required", "stepUp": ask})
+}
+
+// stepUpAsk is what requireStepUp asks of u: the code alone when u has a
+// confirmed second factor, the password alone when it has none.
+func stepUpAsk(u metadb.User) string {
+	if u.TwoFactorEnabled() {
+		return askCode
+	}
+	return askPassword
+}
+
+// ownStepUpAsk is what requireCurrentPasswordAndCode asks of u: the password,
+// and the code when u has a confirmed second factor.
+func ownStepUpAsk(u metadb.User) string {
+	if u.TwoFactorEnabled() {
+		return askPasswordAndCode
+	}
+	return askPassword
 }
 
 // requireCurrentPassword re-authenticates the caller by password alone, for
@@ -52,7 +90,7 @@ func writeStepUpRequired(w http.ResponseWriter) {
 // false when the caller must stop.
 func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request, password string) bool {
 	if password == "" {
-		writeStepUpRequired(w)
+		writeStepUpRequired(w, askPassword)
 		return false
 	}
 	return h.stepUp(w, r, password, "", false)
@@ -60,30 +98,79 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request,
 
 // requireCurrentPasswordAndCode re-authenticates the caller by password and,
 // when the account has a second factor, its code, and writes the failure
-// response itself, returning false when the caller must stop. No password is
-// 403 step-up-required, a wrong one 401 wrong-password, a missing or wrong
-// code 401 totp-required or totp-invalid (all coded, so a client asks again
-// rather than giving up); a code, once accepted, cannot be replayed, and
-// wrong guesses count on the login lockout (stepUp). On an admin route, an
-// elevated web session (webElevated) is asked the password alone.
+// response itself, returning false when the caller must stop. It guards the
+// changes of what the password or the factor itself protects (the
+// password, the factor turned off or replaced, new recovery codes, a
+// company login connected in the password's place); every other step-up is
+// requireStepUp. No password is 403 step-up-required, a wrong one 401
+// wrong-password, a missing or wrong code 401 totp-required or
+// totp-invalid (all coded, so a client asks again rather than giving up); a
+// code, once accepted, cannot be replayed, and wrong guesses count on the
+// login lockout (stepUp).
 func (h *handler) requireCurrentPasswordAndCode(w http.ResponseWriter, r *http.Request, password, code string) bool {
 	if password == "" {
-		writeStepUpRequired(w)
+		writeStepUpRequired(w, ownStepUpAsk(reqUser(r)))
 		return false
 	}
 	return h.stepUp(w, r, password, code, !h.webElevated(r))
 }
 
+// requireStepUp re-confirms a caller already signed in, for a change a
+// stolen device token or web session must not make on its own (an admin
+// change, the server's settings and address, an update), and writes the
+// failure response itself, returning false when the caller must stop.
+//
+// An account with a confirmed second factor confirms with the code alone
+// (a recovery code too), counted on the step-up's keys like an approval's
+// code (stepUpCode); one without a factor confirms with its password. A
+// request that also sends the password is checked as
+// requireCurrentPasswordAndCode checks it, so a client that sends both
+// keeps working and a wrong password is refused. On an admin route, a web
+// session elevated now (webElevated) is asked nothing: the elevation
+// proved the account's factor, or its password without one, within
+// webElevateFor. A request carrying nothing this accepts is 403
+// step-up-required naming what to send (stepUpAsk).
+func (h *handler) requireStepUp(w http.ResponseWriter, r *http.Request, password, code string) bool {
+	if h.stepUpUnsent(w, r, password, code) {
+		return false
+	}
+	if password == "" {
+		if h.webElevated(r) {
+			return true
+		}
+		return h.stepUpCode(w, r, code)
+	}
+	return h.stepUp(w, r, password, code, !h.webElevated(r))
+}
+
+// stepUpUnsent reports whether a request carries nothing requireStepUp could
+// accept, answering 403 step-up-required (stepUpAsk) itself: no password,
+// and no code on an account with a second factor, from anything but a web
+// session elevated now on an admin route. A route checks it first when it
+// must refuse a request that sends no step-up before deciding anything
+// that spends the code.
+func (h *handler) stepUpUnsent(w http.ResponseWriter, r *http.Request, password, code string) bool {
+	if password != "" || h.webElevated(r) {
+		return false
+	}
+	u := reqUser(r)
+	if code != "" && u.TwoFactorEnabled() {
+		return false
+	}
+	writeStepUpRequired(w, stepUpAsk(u))
+	return true
+}
+
 // webElevated reports whether the request is on an admin route (h.admin
 // marked it adminRouteKey) from a web session elevated now
 // (POST /api/web/session/elevate). The elevation proved the account's
-// password and second factor within webElevateFor, so an admin route's own
-// step-up does not ask that session for a code again: one admin change
-// from the web never needs two codes. Every other route's step-up (the
-// caller's own password, its second factor, its recovery codes) asks the
-// code of every caller. The elevation itself always asks for the code
-// (webElevate calls stepUp directly), so it cannot extend itself on the
-// password alone.
+// second factor, or its password when it has none, within webElevateFor,
+// so an admin route's own step-up asks that session nothing more
+// (requireStepUp, stepUpCode): one admin change from the web never needs
+// two codes. Every other route's step-up (the caller's own password, its
+// second factor, its recovery codes) asks every caller. The elevation
+// itself always asks (webElevate is no admin route), so it cannot extend
+// itself.
 func (h *handler) webElevated(r *http.Request) bool {
 	if onAdmin, _ := r.Context().Value(adminRouteKey).(bool); !onAdmin {
 		return false
@@ -449,8 +536,9 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 // another admin's reset or by Server Management's SSH reset (reset2fa); a
 // recovery code signs in but clears nothing.
 //
-// Clearing ANOTHER admin's factor needs the caller's step-up
-// ({"currentPassword","totp"} in the body), for the same reason: with the
+// Clearing ANOTHER account's factor needs the caller's step-up
+// (requireStepUp: {"totp"}, or {"currentPassword"} without a factor, in the
+// body), for the same reason: with the
 // factor gone, a bearer token that can also set that admin's password holds
 // an admin identity it chose.
 func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
@@ -469,7 +557,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
+	if !h.requireStepUp(w, r, creds.CurrentPassword, creds.TOTP) {
 		return
 	}
 	// An account read as not an admin is cleared only if it still is not
@@ -481,7 +569,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch err := disable(name); {
 	case errors.Is(err, metadb.ErrIsAdmin):
-		writeStepUpRequired(w)
+		writeStepUpRequired(w, stepUpAsk(reqUser(r)))
 		return
 	case err != nil:
 		writeRefusal(w, err)

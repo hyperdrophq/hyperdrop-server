@@ -170,7 +170,7 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.CurrentPassword == "" {
-		writeStepUpRequired(w)
+		writeStepUpRequired(w, ownStepUpAsk(u))
 		return
 	}
 	p, err := h.readyRecord(r.PathValue("provider"), u.IsAdmin())
@@ -326,7 +326,7 @@ func (h *handler) connectParked(w http.ResponseWriter, r *http.Request, u metadb
 // is not bound to another account (409 identity-taken); the caller's
 // step-up is sent (403 step-up-required); the login's directory calls the
 // person a member now (personNow); and then the step-up is checked
-// (requireCurrentPasswordAndCode), so a refusal the request would get
+// (requireStepUp), so a refusal the request would get
 // anyway spends no code. The binding's own transaction refuses the account
 // again when it was suspended or signed off meanwhile (403 no-access). The
 // binding stores the name and email the directory answered and keeps an
@@ -385,8 +385,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if req.CurrentPassword == "" {
-		writeStepUpRequired(w)
+	if h.stepUpUnsent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), loginFinishTimeout)
@@ -396,7 +395,7 @@ func (h *handler) linkUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	called := m.RealName

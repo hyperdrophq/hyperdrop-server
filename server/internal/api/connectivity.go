@@ -23,7 +23,7 @@ func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 128<<10, &in) {
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, in.Password, in.TOTP) {
+	if !h.requireStepUp(w, r, in.Password, in.TOTP) {
 		return
 	}
 	if err := h.ddns.ConfigureHTTP(in.Config); err != nil {

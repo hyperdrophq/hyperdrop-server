@@ -26,7 +26,7 @@ const (
 	// cookieNever: the route mints or answers a bearer token, or exists
 	// for installed apps alone (device links, push, console activity, the
 	// relay of a Live Share, the LAN shortcut, the binary and web bundle
-	// uploads).
+	// uploads, the code an app opens the web client with).
 	cookieNever cookieClass = iota
 	// cookieBytes: the route answers file bytes or other non-JSON content
 	// on the app origin.
@@ -50,6 +50,8 @@ var cookieRoutes = map[string]cookieClass{
 	"GET /api/web/session":          cookieJSON,
 	"DELETE /api/web/session":       cookieJSON,
 	"POST /api/web/session/elevate": cookieJSON,
+	"POST /api/web/session/handoff": cookieJSON,
+	"POST /api/web/handoff":         cookieNever,
 
 	"GET /api/web/login-options":         cookieJSON,
 	"POST /api/web/login/choose":         cookieJSON,

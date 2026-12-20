@@ -168,15 +168,17 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	password := r.Header.Get("X-HyperDrop-Password")
 	code := r.Header.Get("X-HyperDrop-TOTP")
 
-	// 2FA is REQUIRED here, whatever the account's own preference. This route
-	// hands over root, so the one capability that must not rest on a single
-	// factor is this one.
+	// 2FA is REQUIRED here, whatever the account's own preference: this route
+	// installs a binary that runs as the server, so it is never confirmed by
+	// a password alone. The step-up is the code (requireStepUp); the binary
+	// already installed verifies the release signature before anything
+	// staged runs.
 	if !u.TwoFactorEnabled() {
 		writeErrorCode(w, http.StatusForbidden, "totp-setup-required",
 			"set up two-factor authentication before updating the server over the network")
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, password, code) {
+	if !h.requireStepUp(w, r, password, code) {
 		return
 	}
 	// The client sends what the server's own /api/health reported, so a

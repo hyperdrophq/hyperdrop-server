@@ -637,7 +637,7 @@ func oidcCredentials(pending oidcReader) func(h *handler, w http.ResponseWriter,
 			writeRefusal(w, err)
 			return
 		}
-		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 			return
 		}
 		digest, err := h.db.SavePendingSlot(p.ID, pc)

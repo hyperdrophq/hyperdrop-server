@@ -177,6 +177,60 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 	return u, raw, nil
 }
 
+// MintWebHandoffSession mints the public web session the account's device
+// token deviceID opened in a browser (a hand-off), answering the account and
+// the session's raw value. deviceID must still be one of the account's
+// device tokens (not a web session or an AI app's connection) and not ended
+// at now (ErrNoSuchToken otherwise: it was signed out, or the password
+// changed, since the hand-off was asked for), the account active
+// (ErrInactive) and, when the pushed directory of the login it is bound to
+// is active, assigned there (accountAssignedTx: ErrNotAssigned), all read in
+// the transaction that mints. A computer a phone signed in may open one,
+// since a session approves nothing. The session records deviceID as its
+// via_token, so a revoke of that device ends it (RevokeTokenCascade), and its
+// label as approved_by_label; its sign_in_method is SignInMethodHandoff. A
+// session opened by a device token with an end is limited and ends no later
+// (approverEnd).
+func (db *DB) MintWebHandoffSession(name, deviceID, label string, now time.Time) (u User, raw string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL`,
+			deviceID, name).Scan(&n); err != nil {
+			return err
+		}
+		end, ended, err := approverEnd(tx, deviceID, now)
+		if err != nil {
+			return err
+		}
+		if n == 0 || ended {
+			return ErrNoSuchToken
+		}
+		if u, err = scanUser(tx, name); err != nil {
+			return err
+		}
+		if !u.Active(now) {
+			return ErrInactive
+		}
+		if err := accountAssignedTx(tx, u); err != nil {
+			return err
+		}
+		if raw, err = mintWebSessionTx(tx, name, label, false, webEnd{By: end}, now, now); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2,
+			approved_by_label = (SELECT label FROM tokens WHERE id = ?1) WHERE sha256 = ?3`,
+			deviceID, SignInMethodHandoff, WebSessionHash(raw)); err != nil {
+			return err
+		}
+		u, err = scanUser(tx, name)
+		return err
+	})
+	if err != nil {
+		return User{}, "", err
+	}
+	return u, raw, nil
+}
+
 // SetPasswordMintingWebSession is SetPassword for a change made from a web
 // session: every token and session of the account is revoked and a new web
 // session with label and keep is minted for the browser, in one

@@ -13,7 +13,7 @@ package compatwindow
 
 // Contract is core/api.ExpectedServerVersion: the server contract this
 // client ships.
-const Contract = "1.11.0"
+const Contract = "1.12.0"
 
 // OldestServer is core/api.OldestServer: the lowest server MAJOR.MINOR any
 // client accepts.

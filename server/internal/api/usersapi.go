@@ -27,9 +27,10 @@ import (
 //
 // The second rule is STEP-UP on every edit that hands out an admin identity:
 // creating an admin, promoting an account to admin, setting an admin's
-// password, and clearing an admin's second factor all need the CALLER's own
-// password (and authenticator code, when the caller has a second factor) in
-// the body as currentPassword and totp. A bearer token alone must not be able
+// password, and clearing an admin's second factor all need the CALLER's
+// step-up in the body (requireStepUp): its authenticator code as totp when
+// it has a second factor, else its password as currentPassword. A bearer
+// token alone must not be able
 // to produce an admin whose password and factor the token holder chose,
 // because such an account passes the step-up on POST /api/server/update, and
 // that route grants root on the box.
@@ -191,7 +192,9 @@ func writeSelfTarget(w http.ResponseWriter) {
 // stepUpCreds is the caller's own proof of identity on a change a stolen device
 // token must not be able to make: one that hands out an account, an admin
 // identity or a server folder, or that destroys an account or takes another
-// admin's access away. It names the CALLER, never the account being edited.
+// admin's access away. It names the CALLER, never the account being edited:
+// the code alone on an account with a second factor, the password alone on
+// one without (requireStepUp).
 type stepUpCreds struct {
 	CurrentPassword string `json:"currentPassword"`
 	TOTP            string `json:"totp"`
@@ -284,7 +287,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	password, generated := req.Password, false
@@ -415,15 +418,14 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	// Turning an account's sign-in off or back on takes the step-up; asking
 	// for the state it is already in asks nothing.
 	changesSignIn := req.SignInOff != nil && *req.SignInOff != (current.SignInOffAt != nil)
-	// A missing password is refused before anything else is decided, but the
+	// A missing step-up is refused before anything else is decided, but the
 	// credentials are only CHECKED after the revoke question below: checking
 	// spends the authenticator code, and a 409 that the client answers with
 	// confirmRevoke must not leave it holding a code the server has already
 	// accepted.
 	stepUp := grantsAdminIdentity(current, req.Role, setsPassword) ||
 		widensSources(current, s) || locksOutAdmin(current, req.userSettingsReq) || changesSignIn
-	if stepUp && req.CurrentPassword == "" {
-		writeStepUpRequired(w)
+	if stepUp && h.stepUpUnsent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	flips, losses, err := h.sourceAccessChanges(current, s)
@@ -437,12 +439,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			"code":  "revokes-shares", "shares": losses})
 		return
 	}
-	if stepUp && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if stepUp && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// A new password for any account takes the caller's step-up.
 	if !stepUp && setsPassword &&
-		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		!h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// The password is set in the transaction that applies the settings, so
@@ -467,7 +469,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	unstepped := !stepUp && (password != "" || locksOutCaller(req.userSettingsReq))
 	u, err := h.db.UpdateUserAccess(name, s, flips, unstepped)
 	if errors.Is(err, metadb.ErrStepUpRequired) {
-		writeStepUpRequired(w)
+		writeStepUpRequired(w, stepUpAsk(reqUser(r)))
 		return
 	}
 	if err != nil {
@@ -563,7 +565,7 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Last of the checks, since it spends the caller's code.
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// The shares go first: an account that still owns one cannot be

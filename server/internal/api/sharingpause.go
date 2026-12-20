@@ -36,7 +36,7 @@ func (h *handler) postSharingPause(w http.ResponseWriter, r *http.Request) {
 		writeInvalidBody(w, err, `expected {"paused": true or false, "currentPassword": "...", "totp": "..."}`)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, in.CurrentPassword, in.TOTP) {
+	if !h.requireStepUp(w, r, in.CurrentPassword, in.TOTP) {
 		return
 	}
 	change := h.db.ResumeSharing

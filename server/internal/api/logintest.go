@@ -222,7 +222,7 @@ func (h *handler) startSaved(w http.ResponseWriter, r *http.Request, th *testHol
 // is fetched (holdTest: 429 locked-out, or 503); the provider is built from
 // the slot (buildPending: provider-unavailable when it cannot be reached),
 // never kept and never answered from a failed build's memory; and the
-// step-up holds (requireCurrentPasswordAndCode). Only then is the start
+// step-up holds (requireStepUp). Only then is the start
 // stored for that save (beginTest) → 200 {"url": "<the provider's page>"},
 // which the web client sends the browser to. The login's being off or unverified does not matter
 // here. A save of the credentials route with "test" starts its test through
@@ -252,8 +252,7 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if req.CurrentPassword == "" {
-		writeStepUpRequired(w)
+	if h.stepUpUnsent(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	if req.Pending == "" {
@@ -281,7 +280,7 @@ func (h *handler) testLoginProvider(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	authURL, err := h.beginTest(w, r, th, prov, p, pc, digest)

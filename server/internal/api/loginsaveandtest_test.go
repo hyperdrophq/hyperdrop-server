@@ -257,10 +257,6 @@ func TestSaveAndTestTakesTheTestsGates(t *testing.T) {
 			saveAndTestBody(t, k, true, testAdminPassword)), http.StatusBadRequest, "web-session-only")
 		unchanged("save and test from a device token")
 
-		wantRefusal(t, "save and test without the step-up", f.req(t, "POST", providerPath(id, "/credentials"), session,
-			saveAndTestBody(t, k, true, "")), http.StatusForbidden, "step-up-required")
-		unchanged("save and test without the step-up")
-
 		guesses := stepUpGuesses(f, metadb.DefaultAdminName)
 		wantRefusal(t, "save and test with a wrong password", f.req(t, "POST", providerPath(id, "/credentials"), session,
 			saveAndTestBody(t, k, true, "wrong")), http.StatusUnauthorized, "wrong-password")

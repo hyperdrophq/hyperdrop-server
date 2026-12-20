@@ -70,7 +70,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "name-permanent", ddns.ErrNamePermanent.Error())
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// Detached from the request context for the same reason PUT /api/domain
@@ -154,7 +154,7 @@ func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 	// clearing a free name the server no longer serves; clearing the name it
 	// serves does.
 	if r.URL.Query().Get("pendingName") == "" && h.servesFreeName() &&
-		!h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		!h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	if h.ddns != nil {

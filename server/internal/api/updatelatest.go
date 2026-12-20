@@ -15,8 +15,8 @@ import (
 // server (a browser has no binary to upload). The step-up is
 // updateServer's, with the credentials in the JSON body since there is no
 // binary in it: a second factor is required on the account, and the
-// caller's password and code are checked (a web session elevated now
-// skips only the code).
+// caller's code is checked (requireStepUp; a web session elevated now is
+// asked nothing more).
 //
 // 202 {"version"} when a release was staged (the swap, restart and health
 // check happen after this response), 200 {"updated":false,"reason":"already
@@ -39,7 +39,7 @@ func (h *handler) updateLatest(w http.ResponseWriter, r *http.Request) {
 			"set up two-factor authentication before updating the server over the network")
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	version, err := h.updates.InstallLatest(r.Context())

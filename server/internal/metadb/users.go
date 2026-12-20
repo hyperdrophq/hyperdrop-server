@@ -46,7 +46,8 @@ type Token struct {
 	// approved (desktopsignin.go), SignInMethodApproved for a browser or a
 	// phone another device approved, SignInMethodPassword for a web session
 	// the password signed in, SignInMethodProvider for an app or a web session
-	// a company login signed in, and "" for any other sign-in.
+	// a company login signed in, SignInMethodHandoff for a web session one of
+	// the account's apps opened, and "" for any other sign-in.
 	// ApprovedByLabel is the approving device's label at the approval, or
 	// for an app a company login signed in by a typed code who approved it
 	// ("a browser with a typed code"); it stays after that device goes,

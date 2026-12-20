@@ -121,15 +121,16 @@ func (h *handler) webCSP() string {
 }
 
 // setWebSwitch turns the web client on or off. Off is stored first and
-// then every phone sign-in request is dropped and every web session
-// revoked, so no session outlives the switch; on forgets the setting and
-// asks the fetcher for a bundle at once.
+// then every phone sign-in request and every app's hand-off code is dropped
+// and every web session revoked, so no session outlives the switch; on
+// forgets the setting and asks the fetcher for a bundle at once.
 func (h *handler) setWebSwitch(on bool) error {
 	if !on {
 		if err := h.db.SetSetting(webSwitchKey, "off"); err != nil {
 			return err
 		}
 		h.signIns.clear()
+		h.handoffs.clear()
 		n, err := h.db.RevokeWebSessions()
 		if n > 0 {
 			log.Printf("web client: turned off, %d web sessions signed out", n)
@@ -209,7 +210,7 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		writeWebBundleRefusal(w, err)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
+	if !h.requireStepUp(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
 		return
 	}
 	was := h.auditWebVersion()

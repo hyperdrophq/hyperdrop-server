@@ -1,5 +1,10 @@
 package apibase
 
+import (
+	"encoding/json"
+	"errors"
+)
+
 const RoleAdmin = "admin"
 
 // StepUp is the CALLER's own proof of identity. The server requires it on
@@ -26,6 +31,48 @@ type StepUp struct {
 
 // Empty reports whether the StepUp carries no password and no code.
 func (s StepUp) Empty() bool { return s.CurrentPassword == "" && s.TOTP == "" }
+
+// CodeAlone reports whether the StepUp carries the code and no password, the
+// step-up a server of contract 1.12 or newer takes from an account with a
+// second factor (StepUpAsksCode) and an older server refuses 403
+// step-up-required.
+func (s StepUp) CodeAlone() bool { return s.CurrentPassword == "" && s.TOTP != "" }
+
+// What a step-up asks, as a server of contract 1.12 or newer names it in the
+// "stepUp" field of its 403 step-up-required and the CLI forwards it on its
+// own refusal.
+const (
+	// StepUpAsksCode is the second-factor code alone (a recovery code too).
+	StepUpAsksCode = "code"
+	// StepUpAsksPassword is the caller's own password alone: an account with
+	// no second factor.
+	StepUpAsksPassword = "password"
+	// StepUpAsksPasswordAndCode is the password and the code: an account with
+	// a second factor on a server older than 1.12, or the changes of what the
+	// password and the factor themselves guard.
+	StepUpAsksPasswordAndCode = "password-and-code"
+)
+
+// StepUpAskOf is the "stepUp" field of a 403 step-up-required refusal err
+// carries, "" when it carries none (a server older than 1.12, or another
+// refusal).
+func StepUpAskOf(err error) string {
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != "step-up-required" || len(he.Body) == 0 {
+		return ""
+	}
+	var body struct {
+		StepUp string `json:"stepUp"`
+	}
+	if json.Unmarshal(he.Body, &body) != nil {
+		return ""
+	}
+	switch body.StepUp {
+	case StepUpAsksCode, StepUpAsksPassword, StepUpAsksPasswordAndCode:
+		return body.StepUp
+	}
+	return ""
+}
 
 // With adds the StepUp's fields to body when it is not empty.
 func (s StepUp) With(body map[string]any) map[string]any {

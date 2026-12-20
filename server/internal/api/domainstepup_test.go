@@ -77,11 +77,13 @@ func TestAWrongDomainStepUpCountsOnTheLoginLockout(t *testing.T) {
 	}
 }
 
-func TestACodeWithoutAPasswordIsStepUpRequired(t *testing.T) {
+// The code alone is the step-up of an account with a second factor, so a
+// wrong one is refused as a wrong code.
+func TestACodeAloneIsCheckedAsTheStepUp(t *testing.T) {
 	h, hd, _ := domainPutAPI(t)
-	rec := doReqBare(t, h, "PUT", "/api/domain", testToken, domainPutBody(`,"totp":"123456"`))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"step-up-required"`) {
-		t.Fatalf("code only = %d %s, want 403 step-up-required", rec.Code, rec.Body)
+	rec := doReqBare(t, h, "PUT", "/api/domain", testToken, domainPutBody(`,"totp":"000000"`))
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":"totp-invalid"`) {
+		t.Fatalf("a wrong code alone = %d %s, want 401 totp-invalid", rec.Code, rec.Body)
 	}
 	if hd.dom.Current() != "" {
 		t.Fatalf("Current = %q, want unchanged", hd.dom.Current())

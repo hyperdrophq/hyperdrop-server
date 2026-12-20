@@ -20,7 +20,8 @@ import (
 // Reading and exporting the audit log, for an administrator. A web session
 // reads only while elevated (requireElevatedRead), even on GET, since the
 // answers hold strangers' addresses and the whole company's activity; a
-// device token reads with the bearer alone. The export is a download, so the
+// device token reads with the bearer alone, and so does a web session that
+// device token opened from the app (a hand-off). The export is a download, so the
 // web session never reaches it: the web client trades its elevated session
 // for a ticket (POST /api/audit/export-ticket) and the browser downloads with
 // that.
@@ -218,10 +219,15 @@ func (b auditExportBody) request() (auditExportRequest, error) {
 }
 
 // requireElevatedRead reports whether the request may read the audit log:
-// a device token, or a web session elevated now, even on GET. Otherwise it
-// writes 403 web-elevation-required and reports false.
+// a device token, a web session elevated now, or a web session an app's
+// device token opened (a hand-off, webhandoff.go), even on GET. A hand-off
+// session reads the list the device token that opened it reads with the
+// bearer alone, and it ends when that token does; its export ticket is an
+// admin POST, which the admin middleware holds to the elevation first. Otherwise it writes 403
+// web-elevation-required and reports false.
 func (h *handler) requireElevatedRead(w http.ResponseWriter, r *http.Request) bool {
-	if tok := h.callerToken(r); tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) {
+	if tok := h.callerToken(r); tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) &&
+		tok.SignInMethod != metadb.SignInMethodHandoff {
 		writeErrorCode(w, http.StatusForbidden, "web-elevation-required",
 			"confirm your password to read the audit log from the web")
 		return false

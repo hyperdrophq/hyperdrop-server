@@ -759,3 +759,35 @@ func TestAuditExportRefusesHead(t *testing.T) {
 		t.Fatalf("%d audit-exported entries, want only the GET's", exported)
 	}
 }
+
+func TestAHandoffSessionReadsTheAuditLogButWritesNothingUnelevated(t *testing.T) {
+	t.Parallel()
+	f := newWebFixture(t, true)
+	seedAuditFile(t, f.dir, seededAudit())
+	h := mintHandoff(t, f, testToken, `{"path":"/app/admin/audit"}`)
+	code, body, session := redeemHandoff(t, f, h.Code, true)
+	if code != http.StatusOK || session == "" {
+		t.Fatalf("redeem: %d %s", code, body)
+	}
+	if rec := f.req(t, "GET", "/api/web/session", session, ""); !strings.Contains(rec.Body.String(), `"openedFromApp":true`) {
+		t.Fatalf("the session info names no hand-off: %d %s", rec.Code, rec.Body)
+	}
+	if typed := f.signInAs(t, metadb.DefaultAdminName, testAdminPassword); strings.Contains(f.req(t, "GET", "/api/web/session", typed, "").Body.String(), "openedFromApp") {
+		t.Fatal("a typed sign-in's session claims a hand-off")
+	}
+	// The device token that opened it reads the log with the bearer alone,
+	// and so does the session.
+	if rec := f.req(t, "GET", "/api/audit", session, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the list from a hand-off session = %d %s", rec.Code, rec.Body)
+	}
+	// An export ticket is an admin POST, which asks the elevation as every
+	// admin write from the web does.
+	wantRefusal(t, "a ticket from a hand-off session", f.req(t, "POST", "/api/audit/export-ticket", session, `{"format":"csv"}`), http.StatusForbidden, "web-elevation-required")
+	// An admin write still asks the elevation.
+	wantRefusal(t, "an admin write from a hand-off session",
+		f.req(t, "POST", "/api/users", session, `{"username":"bob","password":"a-long-password-1"}`),
+		http.StatusForbidden, "web-elevation-required")
+	// A typed sign-in's unelevated session still asks it before it reads.
+	typed := f.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
+	wantRefusal(t, "the list from a typed, unelevated session", f.req(t, "GET", "/api/audit", typed, ""), http.StatusForbidden, "web-elevation-required")
+}

@@ -245,7 +245,7 @@ func slackCredentials(h *handler, w http.ResponseWriter, r *http.Request, p meta
 		writeRefusal(w, metadb.ErrTenantMismatch)
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	defer h.logins.forget(id)

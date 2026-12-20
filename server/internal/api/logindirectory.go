@@ -73,7 +73,7 @@ func (h *handler) postLoginDirectory(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, invalid(loginName(p)+" has no directory to remove."))
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	if !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	old := h.directoryOf(p).State
