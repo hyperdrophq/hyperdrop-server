@@ -50,8 +50,10 @@ certificate. A second origin is the only fix; no response header is.
   computer" on the password form; each kind is signed under its own scope, so an unticked cookie
   cannot be made a kept one, every visit it admits renews it, and a password change ends both. A
   file link's cookie, `hdf_<fileKey>`, is host-only on the files origin with `Path=/f/<fileKey>`,
-  lives 24 hours or 400 days the same way, renews the same way and ends with a password change; a
-  web sign-out does not clear it. On the files origin the cookie is honoured
+  lives 24 hours or 400 days the same way, renews the same way and ends with a password change.
+  It is signed over the value of the browser's unlocks cookie (`__Host-hdu`, host-only, `Path=/`,
+  random), which the web sign-out's clear removes, so a sign-out ends every file link's unlock in
+  that browser as well. On the files origin the cookie is honoured
   only for the request shapes a person produces (a navigation, an image or media load, "save link
   as"; never a frame, script, style or `fetch()`), so an uploaded page cannot use the visitor's
   cookies to read another protected share's bytes

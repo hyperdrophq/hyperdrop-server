@@ -267,13 +267,12 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 		refresh bool
 		want    time.Duration
 	}{
-		{"unticked, under an hour old", hh.signFileAccess(key, gen, now.Add(accessTTL-30*time.Minute), false), false, 0},
-		{"unticked, older", hh.signFileAccess(key, gen, now.Add(accessTTL-2*time.Hour), false), true, accessTTL},
-		{"kept, under an hour old", hh.signFileAccess(key, gen, now.Add(accessKeepTTL-30*time.Minute), true), false, 0},
-		{"kept, older", hh.signFileAccess(key, gen, now.Add(accessKeepTTL-48*time.Hour), true), true, accessKeepTTL},
-		{"the 12-hour format", hh.signScoped(fileLinkScope, key, gen, now.Add(11*time.Hour)), true, accessTTL},
+		{"unticked, under an hour old", hh.signFileAccess(key, testUnlocks, gen, now.Add(accessTTL-30*time.Minute), false), false, 0},
+		{"unticked, older", hh.signFileAccess(key, testUnlocks, gen, now.Add(accessTTL-2*time.Hour), false), true, accessTTL},
+		{"kept, under an hour old", hh.signFileAccess(key, testUnlocks, gen, now.Add(accessKeepTTL-30*time.Minute), true), false, 0},
+		{"kept, older", hh.signFileAccess(key, testUnlocks, gen, now.Add(accessKeepTTL-48*time.Hour), true), true, accessKeepTTL},
 	} {
-		rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: name, Value: tc.value})
+		rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: name, Value: tc.value}, plainUnlocks())
 		if rec.Body.String() != "data" {
 			t.Fatalf("%s: not admitted (%d)", tc.name, rec.Code)
 		}
@@ -290,17 +289,17 @@ func TestAFileLinkCookieFollowsTheSameRules(t *testing.T) {
 		}
 	}
 
-	_, mac, _ := strings.Cut(hh.signFileAccess(key, gen, now.Add(20*time.Hour), false), ".")
+	_, mac, _ := strings.Cut(hh.signFileAccess(key, testUnlocks, gen, now.Add(20*time.Hour), false), ".")
 	redated := &http.Cookie{Name: name, Value: strconv.FormatInt(now.Add(accessKeepTTL).Unix(), 10) + "." + mac}
-	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, redated); rec.Body.String() == "data" {
+	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, redated, plainUnlocks()); rec.Body.String() == "data" {
 		t.Fatal("a re-dated unticked file-link cookie was admitted")
 	}
 
-	kept := &http.Cookie{Name: name, Value: hh.signFileAccess(key, gen, now.Add(300*24*time.Hour), true)}
+	kept := &http.Cookie{Name: name, Value: hh.signFileAccess(key, testUnlocks, gen, now.Add(300*24*time.Hour), true)}
 	if rec := patchShare(t, h, id, `{"password":"another-share"}`); rec.Code != 200 {
 		t.Fatalf("change: %d %s", rec.Code, rec.Body)
 	}
-	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, kept); rec.Body.String() == "data" || cookieNamed(rec, name) != nil {
+	if rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, kept, plainUnlocks()); rec.Body.String() == "data" || cookieNamed(rec, name) != nil {
 		t.Fatal("a kept file-link cookie outlived a password change")
 	}
 }
@@ -473,8 +472,8 @@ func TestNoOtherSignedValueOpensAShareOrAFileLink(t *testing.T) {
 	for name, value := range map[string]string{
 		"an unticked hop token":    hh.signAccessHop(id, gen, exp, false),
 		"a kept hop token":         hh.signAccessHop(id, gen, exp, true),
-		"an unticked hdf_ value":   hh.signFileAccess(id, gen, exp, false),
-		"a kept hdf_ value":        hh.signFileAccess(id, gen, exp, true),
+		"an unticked hdf_ value":   hh.signFileAccess(id, testUnlocks, gen, exp, false),
+		"a kept hdf_ value":        hh.signFileAccess(id, testUnlocks, gen, exp, true),
 		"another share's kept hd_": hh.signAccess(other, passwordGen(t, hh, other), exp, true),
 		"a site grant":             hh.signGrant(id, gen, exp),
 		"the file key's kept hd_":  hh.signAccess(key, gen, exp, true),
@@ -490,7 +489,7 @@ func TestNoOtherSignedValueOpensAShareOrAFileLink(t *testing.T) {
 		"a kept hd_ over the key":   hh.signAccess(key, gen, exp, true),
 		"a kept hop token over key": hh.signAccessHop(key, gen, exp, true),
 	} {
-		rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: value})
+		rec := fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: value}, plainUnlocks())
 		if rec.Body.String() == "data" || cookieNamed(rec, "hdf_"+key) != nil {
 			t.Errorf("%s opened the file link as hdf_<key>", name)
 		}
@@ -504,11 +503,11 @@ func TestTheReadOnlyRoutesRenewNothing(t *testing.T) {
 	gen := passwordGen(t, hh, id)
 	due := time.Now().Add(2 * time.Hour)
 	hd := &http.Cookie{Name: "hd_" + id, Value: hh.signAccess(id, gen, due, false)}
-	hdf := &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, gen, due, false)}
+	hdf := &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, testUnlocks, gen, due, false)}
 	if rec := fileLinkReq(t, h, "GET", "/share/"+id+"/status", nil, hd); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
 		t.Errorf("share status = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
 	}
-	if rec := fileLinkReq(t, h, "GET", "/f/"+key+"/status", nil, hdf); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
+	if rec := fileLinkReq(t, h, "GET", "/f/"+key+"/status", nil, hdf, plainUnlocks()); rec.Code != 200 || len(rec.Header().Values("Set-Cookie")) != 0 {
 		t.Errorf("file link status = %d, Set-Cookie %q", rec.Code, rec.Header().Values("Set-Cookie"))
 	}
 	inbox := createInbox(t, h, `{"name":"drop","receive":true,"password":"s3cret-share"}`)
@@ -533,7 +532,7 @@ func TestAnAdmittedAnswerIsPrivate(t *testing.T) {
 	if rec.Code != 404 || len(hdSetCookies(rec, "hd_"+id)) != 1 || !sharedCacheRefuses(rec) {
 		t.Errorf("admitted 404 = %d, Cache-Control %q, Set-Cookie %q", rec.Code, rec.Header().Get("Cache-Control"), rec.Header().Values("Set-Cookie"))
 	}
-	rec = fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, gen, due, false)})
+	rec = fileLinkReq(t, h, "GET", "/f/"+key, nil, &http.Cookie{Name: "hdf_" + key, Value: hh.signFileAccess(key, testUnlocks, gen, due, false)}, plainUnlocks())
 	if len(hdSetCookies(rec, "hdf_"+key)) != 1 || !sharedCacheRefuses(rec) {
 		t.Errorf("admitted file link: Cache-Control %q, Set-Cookie %q", rec.Header().Get("Cache-Control"), rec.Header().Values("Set-Cookie"))
 	}

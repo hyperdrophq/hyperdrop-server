@@ -406,12 +406,14 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 	if c == nil {
 		t.Fatal("the right guess set no cookie")
 	}
-	check("unlocked view", fileLinkReq(t, h, "GET", "/f/"+lk, nil, c), 200, lw)
+	check("unlocked view", fileLinkReq(t, h, "GET", "/f/"+lk, nil, c, unlocksOf(t, right)), 200, lw)
 	lpk := locked.keys[pending]
-	pc := cookieNamed(fileLinkUnlock(t, h, lpk, password, ""), "hdf_"+lpk)
+	pendingUnlock := fileLinkUnlock(t, h, lpk, password, "")
+	pc := cookieNamed(pendingUnlock, "hdf_"+lpk)
 	if pc == nil {
 		t.Fatal("unlocking the pending file set no cookie")
 	}
+	pu := unlocksOf(t, pendingUnlock)
 	lockedPending := append(words(locked), "report.pdf")
 	for i, s := range lockedPending {
 		if s == "pending.mp4" {
@@ -419,8 +421,8 @@ func TestAFileLinkNeverNamesItsShare(t *testing.T) {
 			break
 		}
 	}
-	check("unlocked waiting", fileLinkReq(t, h, "GET", "/f/"+lpk, nil, pc), 200, lockedPending)
-	check("unlocked poll", fileLinkReq(t, h, "GET", "/f/"+lpk+"/status", nil, pc), 200, lockedPending)
+	check("unlocked waiting", fileLinkReq(t, h, "GET", "/f/"+lpk, nil, pc, pu), 200, lockedPending)
+	check("unlocked poll", fileLinkReq(t, h, "GET", "/f/"+lpk+"/status", nil, pc, pu), 200, lockedPending)
 
 	// The 404s: a key of the wrong shape, one that names nothing, and one
 	// the owner stopped.
