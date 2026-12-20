@@ -757,7 +757,22 @@
 
   wireCopy(document.getElementById("log-copy"), "Copy", () => document.getElementById("log").textContent);
 
-  document.getElementById("job-close").addEventListener("click", () => window.close());
+  document.getElementById("job-close").addEventListener("click", () => closeJobWindow(window, document.getElementById("job-close-tab")));
+
+  // closeJobWindow closes a finished job's window. The program's window
+  // binds hdpCloseWindow, which ends the window from the program's side:
+  // no system webview closes its window on window.close(), and the job's
+  // page server has already closed, so nothing else can. A browser tab gets
+  // window.close(), which a browser may refuse for a tab no script opened;
+  // a tab still showing a moment later says to close it by hand.
+  function closeJobWindow(win, tabHint) {
+    if (typeof win.hdpCloseWindow === "function") {
+      win.hdpCloseWindow("");
+      return;
+    }
+    win.close();
+    win.setTimeout(() => { tabHint.hidden = false; }, 300);
+  }
 
   // Escape closes a sheet with its Cancel. Return inside a text field fires
   // the one action the screen marks enter; a screen with none does nothing.
