@@ -45,6 +45,7 @@ var acceptedScans = sqlscan.Accepted{
 
 		// Reads that stop early.
 		{"(*DB).People", "users"}:               "walks the accounts by name up to the picker's limit; a name's start can match a username or a login's display name",
+		{"peopleTx", "users"}:                   "People's walk of the accounts, as the tests that cut the groups' members elsewhere run it",
 		{"(*DB).People", "groups"}:              "reads the groups to put Everyone first, up to the picker's limit",
 		{"(*DB).SeesAnyone", "users"}:           "stops at the first other account that can sign in",
 		{"(*DB).CreateUser", "users"}:           "reads three rows at most, to tell two accounts from more",

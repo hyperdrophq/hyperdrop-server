@@ -252,20 +252,6 @@ func seenScope(tx *sql.Tx, viewer User) (int, error) {
 	return seesNobody, nil
 }
 
-// prefixEnd answers the smallest string greater than every string that
-// starts with prefix, and false when there is none (an empty prefix, or
-// one of 0xFF bytes alone).
-func prefixEnd(prefix string) (string, bool) {
-	b := []byte(prefix)
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] < 0xFF {
-			b[i]++
-			return string(b[:i+1]), true
-		}
-	}
-	return "", false
-}
-
 // wordStart is true when the name column col, ignoring case, holds a word
 // that starts with the argument it takes (lower case); words are separated by
 // the ASCII space, so an argument with a space inside matches across words.
@@ -274,38 +260,78 @@ func wordStart(col string) string {
 	return `instr(' ' || hd_lower(` + col + `), ' ' || ?) > 0`
 }
 
-// matesNamed selects, as name, each once, a set of the viewer's groupMates
-// that holds the first limit, by username, of those that can sign in at now
-// and whose username starts with q (lower case) or whose display name, an
-// identity's or the one an administrator set, has a word that does, and
-// answers the statement's arguments. By username it takes the first limit
-// such members of each of the viewer's groups, a range of the group's
-// members, so its work grows with the viewer's groups and not with their
-// sizes; by display name, when q is not empty, it reads every mate's
-// identities and users row.
-func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
-	first := `SELECT b.username AS n FROM group_members b CROSS JOIN users u ON u.username = b.username
-		WHERE b.group_id = a.group_id AND b.username <> ? AND ` + activeCond
-	args := []any{viewer, now}
+// accountNamed is true for the account u whose username starts with q or
+// whose name, the one an administrator set or an identity's, has a word that
+// does; its arguments are q four times.
+var accountNamed = `(substr(u.username, 1, length(?)) = ? OR ` + wordStart("u.display_name") + `
+	OR EXISTS (SELECT 1 FROM user_identities i WHERE i.username = u.username AND ` + wordStart("i.display_name") + `))`
+
+// matesHead is how many of a group's members, the first by username, are
+// its head in matesPeople.
+const matesHead = 1000
+
+// matesPeople is the statement People reads the accounts with while viewer
+// sees its groupMates, and its arguments: the first limit, by username, of
+// the mates other than viewer that can sign in at now and that q (lower
+// case) names (accountNamed; every mate when q is empty), each with its name.
+//
+// Each of the viewer's matesGroups is a head, its first head members by
+// username, and a tail, the rest: a range of the group's key from its cut,
+// the member after the head. The heads, each mate once, are sorted together
+// and tested in that order until limit of them pass; each tail is tested in
+// order until limit of its members pass. Every mate is in a head or a tail,
+// so the first limit of the two answers together are the first limit of
+// all. A test reads the mate's users row and, when neither its username nor
+// the administrator's name passes, its identities; names are read for the
+// answer's rows alone. The work stops at the limit-th match: it grows with
+// the mates tested before it, and with every mate, the heads' sort included,
+// when fewer than limit match.
+func matesPeople(viewer, q string, now int64, limit, head int) (string, []any) {
+	// passes is the test of the mate u, and passArgs its arguments.
+	passes, passArgs := activeCond, []any{now}
 	if q != "" {
-		first += ` AND b.username >= ? AND substr(b.username, 1, length(?)) = ?`
-		args = append(args, q, q, q)
-		if end, ok := prefixEnd(q); ok {
-			first += ` AND b.username < ?`
-			args = append(args, end)
-		}
+		passes += ` AND ` + accountNamed
+		passArgs = append(passArgs, q, q, q, q)
 	}
-	byName := ` j.value AS name FROM ` + matesGroups + `,
-		json_each((SELECT json_group_array(n) FROM (` + first + ` ORDER BY b.username LIMIT ?))) j
-		WHERE a.username = ?`
-	args = append(args, limit, viewer)
-	if q == "" {
-		return `SELECT DISTINCT` + byName, args
+	args := append([]any{head, viewer, viewer}, passArgs...)
+	args = append(append(append(args, limit, viewer), passArgs...), limit, limit)
+	return `WITH mg AS MATERIALIZED (SELECT a.group_id AS id, (SELECT c.username FROM group_members c
+			WHERE c.group_id = a.group_id ORDER BY c.username LIMIT 1 OFFSET ?) AS cut
+			FROM ` + matesGroups + ` WHERE a.username = ?),
+		heads AS (SELECT b.username AS n FROM mg CROSS JOIN group_members b ON b.group_id = mg.id WHERE mg.cut IS NULL
+			UNION SELECT b.username FROM mg CROSS JOIN group_members b ON b.group_id = mg.id AND b.username < mg.cut
+			ORDER BY 1)
+		SELECT u.username, ` + displayNameOf + ` FROM (
+			SELECT n FROM (SELECT h.n FROM heads h CROSS JOIN users u ON u.username = h.n
+				WHERE h.n <> ? AND ` + passes + ` ORDER BY h.n LIMIT ?)
+			UNION SELECT j.value FROM mg CROSS JOIN json_each((SELECT json_group_array(n) FROM (SELECT b.username AS n
+				FROM group_members b CROSS JOIN users u ON u.username = b.username
+				WHERE b.group_id = mg.id AND b.username >= mg.cut AND b.username <> ? AND ` + passes + `
+				ORDER BY b.username LIMIT ?))) j
+			WHERE mg.cut IS NOT NULL
+			ORDER BY 1 LIMIT ?) s
+		CROSS JOIN users u ON u.username = s.n ORDER BY s.n`, args
+}
+
+// peopleTx is People's accounts inside the caller's transaction, for q
+// already in lower case and limit within peopleLimit, judging who can sign
+// in at now; head is the size of each group's head (matesPeople).
+func peopleTx(tx *sql.Tx, viewer User, q string, limit int, now time.Time, head int) ([]Person, error) {
+	scope, err := seenScope(tx, viewer)
+	if err != nil {
+		return nil, err
 	}
-	return `SELECT` + byName + ` UNION SELECT b.username ` + groupMates + ` AND (EXISTS (SELECT 1 FROM user_identities i
-		WHERE i.username = b.username AND ` + wordStart("i.display_name") + `)
-		OR EXISTS (SELECT 1 FROM users n WHERE n.username = b.username AND ` + wordStart("n.display_name") + `))`,
-		append(args, viewer, q, q)
+	ns := toNS(now)
+	switch scope {
+	case seesAll:
+		return queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM users u
+			WHERE u.username <> ? AND `+activeCond+` AND `+accountNamed+`
+			ORDER BY u.username LIMIT ?`, viewer.Username, ns, q, q, q, q, limit)
+	case seesMates:
+		query, args := matesPeople(viewer.Username, q, ns, limit, head)
+		return queryPeople(tx, query, args...)
+	}
+	return nil, nil
 }
 
 // People answers what viewer may pick, ignoring case: the accounts viewer
@@ -314,37 +340,15 @@ func matesNamed(viewer, q string, now int64, limit int) (string, []any) {
 // never viewer itself, by username, and the groups viewer may grant to
 // (seesGroupTx) whose name starts with q, Everyone first then by name; at
 // most limit of each, and never more than 50. The accounts are read as
-// seenScope says: every account, the viewer's groupMates alone (matesNamed),
-// or none without a read.
+// seenScope says: every account, the viewer's groupMates alone
+// (matesPeople), or none without a read.
 func (db *DB) People(viewer User, q string, limit int) (people []Person, groups []Group, err error) {
 	if limit <= 0 || limit > peopleLimit {
 		limit = peopleLimit
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
-	// named is true for the account u whose username starts with q or whose
-	// name, an identity's or the administrator's, has a word that does; its
-	// arguments are q four times.
-	named := `(substr(u.username, 1, length(?)) = ? OR EXISTS (SELECT 1 FROM user_identities i
-		WHERE i.username = u.username AND ` + wordStart("i.display_name") + `)
-		OR ` + wordStart("u.display_name") + `)`
 	err = db.read(func(tx *sql.Tx) error {
-		scope, err := seenScope(tx, viewer)
-		if err != nil {
-			return err
-		}
-		now := toNS(time.Now())
-		switch scope {
-		case seesAll:
-			people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM users u
-				WHERE u.username <> ? AND `+activeCond+` AND `+named+`
-				ORDER BY u.username LIMIT ?`, viewer.Username, now, q, q, q, q, limit)
-		case seesMates:
-			mates, args := matesNamed(viewer.Username, q, now, limit)
-			people, err = queryPeople(tx, `SELECT u.username, `+displayNameOf+` FROM (`+mates+`) s
-				CROSS JOIN users u ON u.username = s.name
-				WHERE u.username <> ? AND `+activeCond+` AND `+named+`
-				ORDER BY s.name LIMIT ?`, append(args, viewer.Username, now, q, q, q, q, limit)...)
-		}
+		people, err = peopleTx(tx, viewer, q, limit, time.Now(), matesHead)
 		if err != nil {
 			return err
 		}

@@ -11,9 +11,8 @@ import (
 )
 
 // scanSeenCond is who sees whom as one condition on the account %s names,
-// read row by row: the definition People and SeesAnyone answered from when
-// each scanned every account. The test holds the statements that drive from
-// the viewer's memberships to it.
+// read row by row: the definition the test holds People's and SeesAnyone's
+// statements, which drive from the viewer's memberships, to.
 const scanSeenCond = `(` + whoEveryoneLive + ` OR (` + whoGroupLive + ` AND EXISTS (SELECT 1 FROM group_members a
 	JOIN group_members b ON a.group_id = b.group_id
 	JOIN groups g ON g.id = a.group_id AND g.enabled = 1 AND g.builtin IS NOT 'everyone'
@@ -66,7 +65,8 @@ func peopleWorld(t *testing.T, db *DB, r *rand.Rand, now time.Time) []string {
 			names = append(names, n)
 		}
 	}
-	display := []string{"Zoë Carter", "ZOË", "zoë b", "Émile", "ÉMILE Z", "alan", "Alan B", "ab", "B", "", "0x"}
+	display := []string{"Zoë Carter", "ZOË", "zoë b", "Émile", "ÉMILE Z", "alan", "Alan B", "ab", "B", "", "0x",
+		"100% Kate", "under_score", "\u212Aate Kelvin", "\u0130lker", "\u01C5emal", "a%b_c"}
 	err := db.write(func(tx *sql.Tx) error {
 		for _, p := range []string{"p1", "p2"} {
 			if _, err := tx.Exec(`INSERT INTO login_providers(id, kind, label, issuer, default_quota_bytes, created_at)
@@ -137,9 +137,17 @@ func peopleWorld(t *testing.T, db *DB, r *rand.Rand, now time.Time) []string {
 	return names
 }
 
+// peopleQueries are the picker queries the equivalence tests ask: empty,
+// short and long, both cases, non-ASCII letters (some whose lower case is
+// ASCII or longer than the letter), LIKE's wildcards, and spaces inside and
+// around.
+var peopleQueries = []string{"", "a", "A", "ab", " b ", "é", "É", "zo", "ZOË", "zoë c", "émile z", "0", "z", "ala", "alan b", "q",
+	"aé", "éé", "b", "carter", "ÉMILE", "x", "a b", "%", "_", "a%", "%a", "_b", "a_b", "a%b_c", "100%", "100% k", "under_",
+	"k", "kate", "KATE KELVIN", "\u212A", "i\u0307", "\u0130lker", "\u01C6", "\u01C5emal", "zoë carter alan b émile 0x",
+	"alan b alan b alan b alan b alan b alan b alan b alan b"}
+
 func TestPeopleAndSeesAnyoneAnswerAsAScanOfEveryAccountDoes(t *testing.T) {
 	t.Parallel()
-	queries := []string{"", "a", "A", "ab", " b ", "é", "É", "zo", "ZOË", "zoë c", "émile z", "0", "z", "ala", "alan b", "q", "aé", "éé", "b", "carter", "ÉMILE", "z", "x", "a b"}
 	limits := []int{0, 1, 3, 50, 1000}
 	t.Run("seeds", func(t *testing.T) {
 		for seed := uint64(1); seed <= 6; seed++ {
@@ -164,7 +172,12 @@ func TestPeopleAndSeesAnyoneAnswerAsAScanOfEveryAccountDoes(t *testing.T) {
 						if got, err := db.SeesAnyone(viewer); err != nil || got != want {
 							t.Fatalf("seed %d mode %q: SeesAnyone(%s) = %v, %v; a scan answers %v", seed, mode, n, got, err, want)
 						}
-						for _, q := range queries {
+						for _, q := range peopleQueries {
+							// About half the queries for each viewer, a different
+							// half each time.
+							if r.IntN(2) == 0 {
+								continue
+							}
 							limit := limits[r.IntN(len(limits))]
 							want, err := scanPeople(db, viewer, q, limit, now)
 							if err != nil {
@@ -173,6 +186,17 @@ func TestPeopleAndSeesAnyoneAnswerAsAScanOfEveryAccountDoes(t *testing.T) {
 							got, _, err := db.People(viewer, q, limit)
 							if err != nil || !reflect.DeepEqual(got, want) {
 								t.Fatalf("seed %d mode %q: People(%s, %q, %d) = %+v, %v; a scan answers %+v", seed, mode, n, q, limit, got, err, want)
+							}
+							if mode != "group" {
+								continue
+							}
+							// Every split of the groups' members between the
+							// sorted head and the walked tail answers the same.
+							for _, head := range []int{0, 3} {
+								got, err := db.people(viewer, q, limit, head)
+								if err != nil || !reflect.DeepEqual(got, want) {
+									t.Fatalf("seed %d mode %q: people(%s, %q, %d, head %d) = %+v, %v; a scan answers %+v", seed, mode, n, q, limit, head, got, err, want)
+								}
 							}
 						}
 					}
