@@ -67,7 +67,7 @@ func TestAnIssuerUnderAPath(t *testing.T) {
 }
 
 // A fake whose issuer path ends in a slash names the issuer with it and
-// answers under the path without it, as an Authentik application does.
+// answers under the path without it, as an authentik application does.
 func TestAnIssuerUnderAPathEndingInASlash(t *testing.T) {
 	f := oidctest.New(t)
 	f.IssuerPath("/application/o/hyperdrop/")

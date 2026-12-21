@@ -35,7 +35,7 @@ var noDirectoryKinds = []string{"google", "microsoft", "okta", "oidc", "keycloak
 
 // The fixed values the OpenID Connect flows sign people in with: the
 // Google login's domain, the Entra login's tenant id, the path of the
-// Keycloak realm's issuer and of the Authentik application's, and the group
+// Keycloak realm's issuer and of the authentik application's, and the group
 // the Keycloak login requires.
 const (
 	flowDomain = "example.test"
@@ -308,7 +308,7 @@ func (k *slackKindFlow) tamper(on bool) {
 // and a fake issuer: Google's issuer at the fake's base, admitting
 // flowDomain; Entra's at <base>/<flowTenant>/v2.0, admitting flowTenant;
 // Okta's and "oidc"'s at the fake's base, Keycloak's at <base><flowRealm>
-// and Authentik's at <base><flowApp>, each admitting its issuer.
+// and authentik's at <base><flowApp>, each admitting its issuer.
 type oidcKindFlow struct {
 	flowSteps
 	f    webFixture
@@ -389,7 +389,7 @@ func (k *oidcKindFlow) live(t *testing.T, autoCreate bool) {
 // person sets the claims the fake's next ID tokens carry: the subject in
 // the kind's own claim (Entra's oid, with a pairwise sub beside it), and
 // what admits the person (Google's hd, Entra's tid and acct 0, Keycloak's
-// and Authentik's groups holding flowGroup).
+// and authentik's groups holding flowGroup).
 func (k *oidcKindFlow) person(subject, email, name string) {
 	k.personWith(subject, email, name, nil)
 }

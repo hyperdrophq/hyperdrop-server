@@ -111,7 +111,7 @@ func TestSCIMWritesItsEntries(t *testing.T) {
 	}
 }
 
-// A person deleted and pushed again, as Authentik does when someone leaves
+// A person deleted and pushed again, as authentik does when someone leaves
 // its scope and comes back, returns under the account they had: the log
 // records member-left at the DELETE and member-returned at the new create.
 func TestACreateAfterADeleteIsAReturn(t *testing.T) {
