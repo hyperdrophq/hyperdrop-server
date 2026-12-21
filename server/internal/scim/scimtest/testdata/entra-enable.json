@@ -1,0 +1,31 @@
+{
+  "name": "entra-enable",
+  "source": "A user enabled again. Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/how-provisioning-works, ms.date 2026-11-03): \"When a user goes from soft-deleted to active, the Microsoft Entra provisioning service activates the user in the target app\", and a disable is \"a request to set the active property to false\". Not documented: the enable request itself. The step is the documented flagged disable request (Microsoft, \"Known issues and resolutions with SCIM 2.0 protocol compliance of the Microsoft Entra user provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility, ms.date 2025-08-25)) with active true, until a live rehearsal records the real one. The user lookup that opens the scene is the matching query the service sends for a user in scope (Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\", initial and incremental cycles, steps 3 to 5: it queries the matching attribute and caches the target id); the scene sends it because it replays on its own and keeps no id from an earlier replay. A cycle that already holds the id sends the later requests alone.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "path": "active",
+            "value": true
+          }
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}
