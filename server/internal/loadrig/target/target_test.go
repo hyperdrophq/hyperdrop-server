@@ -166,6 +166,11 @@ func TestRestartWaitsForTheNewProcessLog(t *testing.T) {
 func TestKilledChildIsNotAliveAndDoFails(t *testing.T) {
 	tg, _ := startTarget(t)
 	l := tg.(*local)
+	// The reading after the kill is the last one taken while the server ran;
+	// a server killed before the sampler's first reading has none to keep.
+	if cur, _, ok := tg.Memory(); !ok || cur <= 0 {
+		t.Fatalf("Memory() of the running server = %d, %v", cur, ok)
+	}
 	l.cmd.Process.Kill()
 	<-l.done
 	if tg.Alive() {

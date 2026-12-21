@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -96,70 +97,79 @@ func sharedLines(rows []SharedRow) []string {
 // share a page for some accounts), and its count are what a read of every grant reaching the account answers, on
 // random volumes: with Everyone enabled and not, and with sharing paused.
 func TestSharedWithMeAnswersAsAReadOfEveryGrantDoes(t *testing.T) {
-	listed, pages := 0, 0
-	for seed := uint64(1); seed <= 4; seed++ {
-		r := rand.New(rand.NewPCG(seed, 17))
-		db := openTest(t)
-		now := time.Now()
-		names := sharedWorld(t, db, r, now)
-		for _, state := range []string{"", "everyone off", "paused"} {
-			switch state {
-			case "everyone off":
-				execRaw(t, db, `UPDATE groups SET enabled = 0 WHERE id = ?`, EveryoneID)
-			case "paused":
-				execRaw(t, db, `UPDATE groups SET enabled = 1 WHERE id = ?`, EveryoneID)
-				if err := db.PauseSharing(now); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for i, n := range append([]string{"nobody"}, names...) {
-				want, err := scanSharedCount(db, n, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, more, err := db.SharedCount(n)
-				if err != nil || got != want || more {
-					t.Fatalf("seed %d %q: SharedCount(%s) = %d, %v, %v; a read of every grant answers %d", seed, state, n, got, more, err, want)
-				}
-				listed += want
-				limits := []int{2, 7, 16, 17, 100}
-				if i < 7 {
-					limits = append(limits, 1)
-				}
-				for _, limit := range limits {
-					after, seen := "", 0
-					for {
-						q := SharedQuery{Grantee: n, After: after, Limit: limit}
-						want, wantNext, err := scanSharedWithMe(db, q, now)
+	t.Parallel()
+	var listed, pages atomic.Int64
+	t.Run("seeds", func(t *testing.T) {
+		for seed := uint64(1); seed <= 4; seed++ {
+			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(rand.NewPCG(seed, 17))
+				db := openTest(t)
+				now := time.Now()
+				names := sharedWorld(t, db, r, now)
+				for _, state := range []string{"", "everyone off", "paused"} {
+					switch state {
+					case "everyone off":
+						execRaw(t, db, `UPDATE groups SET enabled = 0 WHERE id = ?`, EveryoneID)
+					case "paused":
+						execRaw(t, db, `UPDATE groups SET enabled = 1 WHERE id = ?`, EveryoneID)
+						if err := db.PauseSharing(now); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for i, n := range append([]string{"nobody"}, names...) {
+						want, err := scanSharedCount(db, n, now)
 						if err != nil {
 							t.Fatal(err)
 						}
-						got, next, err := db.SharedWithMe(q)
-						if err != nil || next != wantNext || !reflect.DeepEqual(sharedLines(got), sharedLines(want)) {
-							t.Fatalf("seed %d %q: SharedWithMe(%s, after %q, limit %d) = %v, %q, %v; a read of every grant answers %v, %q",
-								seed, state, n, after, limit, sharedLines(got), next, err, sharedLines(want), wantNext)
+						got, more, err := db.SharedCount(n)
+						if err != nil || got != want || more {
+							t.Fatalf("seed %d %q: SharedCount(%s) = %d, %v, %v; a read of every grant answers %d", seed, state, n, got, more, err, want)
 						}
-						for _, row := range got {
-							if row.Share.Owner == "" {
-								t.Fatalf("seed %d: the row of %s carries no share", seed, row.Share.ID)
+						listed.Add(int64(want))
+						limits := []int{2, 7, 16, 17, 100}
+						if i < 7 {
+							limits = append(limits, 1)
+						}
+						for _, limit := range limits {
+							after, seen := "", 0
+							for {
+								q := SharedQuery{Grantee: n, After: after, Limit: limit}
+								want, wantNext, err := scanSharedWithMe(db, q, now)
+								if err != nil {
+									t.Fatal(err)
+								}
+								got, next, err := db.SharedWithMe(q)
+								if err != nil || next != wantNext || !reflect.DeepEqual(sharedLines(got), sharedLines(want)) {
+									t.Fatalf("seed %d %q: SharedWithMe(%s, after %q, limit %d) = %v, %q, %v; a read of every grant answers %v, %q",
+										seed, state, n, after, limit, sharedLines(got), next, err, sharedLines(want), wantNext)
+								}
+								for _, row := range got {
+									if row.Share.Owner == "" {
+										t.Fatalf("seed %d: the row of %s carries no share", seed, row.Share.ID)
+									}
+								}
+								pages.Add(1)
+								seen += len(got)
+								if after = next; after == "" {
+									break
+								}
+							}
+							if seen != want {
+								t.Fatalf("seed %d %q: the pages of %s at limit %d hold %d shares, the count says %d", seed, state, n, limit, seen, want)
 							}
 						}
-						pages++
-						seen += len(got)
-						if after = next; after == "" {
-							break
-						}
-					}
-					if seen != want {
-						t.Fatalf("seed %d %q: the pages of %s at limit %d hold %d shares, the count says %d", seed, state, n, limit, seen, want)
 					}
 				}
-			}
+			})
 		}
+	})
+	if t.Failed() {
+		return
 	}
-	t.Logf("%d shares listed over %d pages", listed, pages)
-	if listed < 5000 || pages < 10000 {
-		t.Fatalf("the worlds list %d shares over %d pages: too few to compare", listed, pages)
+	t.Logf("%d shares listed over %d pages", listed.Load(), pages.Load())
+	if listed.Load() < 5000 || pages.Load() < 10000 {
+		t.Fatalf("the worlds list %d shares over %d pages: too few to compare", listed.Load(), pages.Load())
 	}
 }
 
