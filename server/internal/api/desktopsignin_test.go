@@ -413,6 +413,83 @@ func TestDesktopClaimRefusesAFreshDevice(t *testing.T) {
 	claimDesktop(t, f, f.aliceDevice, s.Code)
 }
 
+// claimDesktopWith is the phone, signed in with token, claiming the code
+// with the body members extra after the secret.
+func claimDesktopWith(t *testing.T, f webFixture, token, code, extra string) *httptest.ResponseRecorder {
+	t.Helper()
+	_, _, secret := desktopCodeSecret(t, code)
+	return approverReq(t, f, "/api/me/desktop-sign-ins/claim", token, `{"secret":"`+secret+`"`+extra+`}`)
+}
+
+// A fresh device on an account without a second factor claims a computer's
+// request with the account's password. The switch, the administrator's
+// refusal and the daily limit answer before the password is looked at, so a
+// refused request spends no guess; a wrong password is counted and leaves
+// the request waiting; the password claims it, and the approval and the
+// computer's poll run as for any device.
+func TestDesktopClaimTakesAFreshDevicesPassword(t *testing.T) {
+	withFreshDeviceRule(t)
+	f := newWebFixture(t, true)
+	s := newDesktopSignIn(t, f, "alice", "Mac")
+	wantLockoutUntouched(t, f, "the claim without a password", func() {
+		wantRefusal(t, "no password", claimDesktopWith(t, f, f.aliceDevice, s.Code, ""), 403, "device-too-new")
+	})
+	wantWaiting(t, f, s)
+
+	if err := f.hd.setDesktopSwitch(false); err != nil {
+		t.Fatal(err)
+	}
+	wantLockoutUntouched(t, f, "the claim while the switch is off", func() {
+		wantRefusal(t, "the password while off", claimDesktopWith(t, f, f.aliceDevice, s.Code, withPassword("alice-pw")), 403, "desktop-sign-in-off")
+		wantRefusal(t, "no password while off", claimDesktopWith(t, f, f.aliceDevice, s.Code, ""), 403, "desktop-sign-in-off")
+	})
+	if err := f.hd.setDesktopSwitch(true); err != nil {
+		t.Fatal(err)
+	}
+	admin := newDesktopSignIn(t, f, metadb.DefaultAdminName, "Mac")
+	wantLockoutUntouched(t, f, "an administrator's claim", func() {
+		wantRefusal(t, "an admin's wrong password", claimDesktopWith(t, f, testToken, admin.Code, withPassword("wrong")), 403, "desktop-sign-in-admin")
+	})
+
+	s = newDesktopSignIn(t, f, "alice", "Mac")
+	wantFailureCounted(t, f, "a wrong password", func() {
+		wantRefusal(t, "a wrong password", claimDesktopWith(t, f, f.aliceDevice, s.Code, withPassword("wrong")), 401, "wrong-password")
+	})
+	wantWaiting(t, f, s)
+	rec := claimDesktopWith(t, f, f.aliceDevice, s.Code, withPassword("alice-pw"))
+	if rec.Code != 200 {
+		t.Fatalf("the password: %d %s, want 200", rec.Code, rec.Body)
+	}
+	var claim desktopClaimOut
+	unmarshal(t, rec, &claim)
+	_, out := pollDesktop(t, f, s)
+	if rec := approveDesktop(t, f, f.aliceDevice, claim.ID, out.Number, ""); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	if rec, done := pollDesktop(t, f, s); rec.Code != 200 || done.Token == "" {
+		t.Fatalf("poll after the approval: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A fresh device on an account with a second factor claims and expects a
+// computer without a password, and gives the code at the approval.
+func TestAFreshDeviceWithASecondFactorSignsAComputerInWithItsCode(t *testing.T) {
+	withFreshDeviceRule(t)
+	f := newWebFixture(t, true)
+	secret, _ := enableTOTP(t, f.h, f.aliceDevice, "alice-pw")
+	s := newDesktopSignIn(t, f, "alice", "Mac")
+	claim := claimDesktop(t, f, f.aliceDevice, s.Code)
+	_, out := pollDesktop(t, f, s)
+	wantRefusal(t, "no code", approveDesktop(t, f, f.aliceDevice, claim.ID, out.Number, ""), 401, "totp-required")
+	if rec := approveDesktop(t, f, f.aliceDevice, claim.ID, out.Number, nextCode(t, secret)); rec.Code != 204 {
+		t.Fatalf("number and code: %d %s", rec.Code, rec.Body)
+	}
+	k := newComputerKey(t)
+	exp := expectDesktop(t, f, f.aliceDevice, k, "Mac")
+	arr := arriveDesktop(t, f, k)
+	wantRefusal(t, "no code at the phone-first approval", approveDesktop(t, f, f.aliceDevice, exp.ID, arr.Number, ""), 401, "totp-required")
+}
+
 func TestDesktopClaimRefusesAPhoneSignedInToken(t *testing.T) {
 	f := newWebFixture(t, true)
 	computer := phoneSignedIn(t, f)

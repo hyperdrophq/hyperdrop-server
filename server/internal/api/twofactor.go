@@ -85,9 +85,11 @@ func ownStepUpAsk(u metadb.User) string {
 }
 
 // requireCurrentPassword re-authenticates the caller by password alone, for
-// the one step-up that runs before the account can have a second factor
-// (enrolment's start), and writes the failure response itself, returning
-// false when the caller must stop.
+// a step-up that never asks the code: enrolment's start, which runs before
+// the account can have a second factor, and a fresh device's proof of its
+// owner at a sign-in claim or expect (ownerProved), whose approval asks the
+// code of an account that has one. It writes the failure response itself,
+// returning false when the caller must stop.
 func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request, password string) bool {
 	if password == "" {
 		writeStepUpRequired(w, askPassword)

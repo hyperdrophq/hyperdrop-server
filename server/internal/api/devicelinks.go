@@ -25,14 +25,15 @@ import (
 // account, gets device-link-invalid.
 
 // freshDeviceAge is how long a device token must have been signed in before
-// it may revoke another token (DELETE /api/me/tokens/{id}), and before it
-// may approve a new sign-in or mint a device link without proof of the
-// owner. The proof is what a stolen token cannot give: on an account with a
-// second factor the code every approval asks for (stepUpCode), so the floor
-// does not apply there; on an account without one the password, which the
-// device-link mint takes as its step-up. A password change that signs other
-// devices out is outside the rule: it proves the password and code, and it
-// is the owner's recovery path.
+// it may revoke another token (DELETE /api/me/tokens/{id}), whatever it
+// proves, and before it may claim a browser's or a computer's sign-in, expect
+// a phone-first computer or mint a device link without proof of the owner.
+// The proof is what a stolen token cannot give: on an account with a second
+// factor the code every approval asks for (stepUpCode), so the floor does not
+// apply there; on an account without one the password, which the device-link
+// mint, the two claims and the expect take (ownerProved). A password change
+// that signs other devices out is outside the rule: it proves the password
+// and code, and it is the owner's recovery path.
 var freshDeviceAge = 24 * time.Hour
 
 // callerToken is the calling token's own row as auth found it, the device
@@ -56,20 +57,24 @@ func tooNew(tok metadb.Token) bool {
 	return time.Since(tok.CreatedAt) < freshDeviceAge
 }
 
-// approverToken is the calling token when it may claim a sign-in it will
-// approve. It refuses, in this order and answering itself, what
-// signInToken refuses and a token that owes proof of its owner
-// (owesOwnerProof), since these claims carry none.
-func (h *handler) approverToken(w http.ResponseWriter, r *http.Request) (metadb.Token, bool) {
-	tok, ok := h.signInToken(w, r)
-	if !ok {
-		return tok, false
+// ownerProved reports whether tok may claim a sign-in it will approve, or
+// expect a computer, answering the refusal itself. With no password, a token
+// that owes proof of its owner (owesOwnerProof) is refused device-too-new
+// before anything is checked, so the refusal counts no lockout. A password
+// is checked as the password-alone step-up checks it (requireCurrentPassword)
+// and is that proof, whatever the token's age and whether the account has a
+// second factor: the approval still asks the code of an account that has
+// one. The caller runs every cheaper refusal first, so a request refused
+// anyway spends no guess.
+func (h *handler) ownerProved(w http.ResponseWriter, r *http.Request, tok metadb.Token, password string) bool {
+	if password == "" {
+		if owesOwnerProof(tok, reqUser(r)) {
+			writeDeviceTooNew(w)
+			return false
+		}
+		return true
 	}
-	if owesOwnerProof(tok, reqUser(r)) {
-		writeDeviceTooNew(w)
-		return tok, false
-	}
-	return tok, true
+	return h.requireCurrentPassword(w, r, password)
 }
 
 // signInToken is the calling token when its kind may start or approve a

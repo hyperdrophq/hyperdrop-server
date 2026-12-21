@@ -68,6 +68,14 @@ func expectReq(t *testing.T, f webFixture, token string, k computerKey, label st
 	return approverReq(t, f, "/api/me/desktop-sign-ins/expect", token, body, edit...)
 }
 
+// expectReqWith is expectReq with the body members extra after the
+// platform.
+func expectReqWith(t *testing.T, f webFixture, token string, k computerKey, label, extra string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := `{"key":"` + k.pub + `","label":` + strconv.Quote(label) + `,"platform":"macos"` + extra + `}`
+	return approverReq(t, f, "/api/me/desktop-sign-ins/expect", token, body)
+}
+
 func expectDesktop(t *testing.T, f webFixture, token string, k computerKey, label string) desktopExpectOut {
 	t.Helper()
 	rec := expectReq(t, f, token, k, label)
@@ -271,10 +279,44 @@ func TestExpectAppliesTheClaimsRules(t *testing.T) {
 		}
 		wantNoExpected(t, "the expectation the switch dropped", arriveReq(t, f, k.pub, k.proof(f.hd.fs.ServerID())))
 	})
+	// A fresh device on an account without a second factor expects with the
+	// account's password: without it, and for a body or a switch that
+	// refuses the expect anyway, nothing is checked or counted; a wrong one
+	// is counted and expects nothing.
 	t.Run("a token younger than a day", func(t *testing.T) {
 		withFreshDeviceRule(t)
 		f := newWebFixture(t, true)
-		wantRefusal(t, "a fresh device's expect", expectReq(t, f, f.aliceDevice, newComputerKey(t), "Mac"), 403, "device-too-new")
+		wantLockoutUntouched(t, f, "the expect without a password", func() {
+			wantRefusal(t, "a fresh device's expect", expectReq(t, f, f.aliceDevice, newComputerKey(t), "Mac"), 403, "device-too-new")
+		})
+		k := newComputerKey(t)
+		wantFailureCounted(t, f, "a wrong password", func() {
+			wantRefusal(t, "a wrong password", expectReqWith(t, f, f.aliceDevice, k, "Mac", withPassword("wrong")), 401, "wrong-password")
+		})
+		wantNoExpected(t, "the arrival after a wrong password", arriveReq(t, f, k.pub, k.proof(f.hd.fs.ServerID())))
+		wantLockoutUntouched(t, f, "a bad key with the password", func() {
+			body := `{"key":"AAAA","label":"Mac","platform":"macos"` + withPassword("alice-pw") + `}`
+			wantRefusal(t, "a bad key", approverReq(t, f, "/api/me/desktop-sign-ins/expect", f.aliceDevice, body), 400, "invalid")
+		})
+		if err := f.hd.setDesktopSwitch(false); err != nil {
+			t.Fatal(err)
+		}
+		wantLockoutUntouched(t, f, "the expect while the switch is off", func() {
+			wantRefusal(t, "the password while off", expectReqWith(t, f, f.aliceDevice, k, "Mac", withPassword("alice-pw")), 403, "desktop-sign-in-off")
+		})
+		if err := f.hd.setDesktopSwitch(true); err != nil {
+			t.Fatal(err)
+		}
+		rec := expectReqWith(t, f, f.aliceDevice, k, "Mac", withPassword("alice-pw"))
+		if rec.Code != 201 {
+			t.Fatalf("the password: %d %s, want 201", rec.Code, rec.Body)
+		}
+		var exp desktopExpectOut
+		unmarshal(t, rec, &exp)
+		arr := arriveDesktop(t, f, k)
+		if rec := approveDesktop(t, f, f.aliceDevice, exp.ID, arr.Number, ""); rec.Code != 204 {
+			t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+		}
 		oldDevice(t, f, f.aliceDevice)
 		expectDesktop(t, f, f.aliceDevice, newComputerKey(t), "Mac")
 	})

@@ -204,8 +204,11 @@ func (b *webSignIns) arrival(id, user, tokenID string, now time.Time) (webSignIn
 
 // expectDesktopSignIn is a signed-in phone telling its server to expect the
 // computer whose hddesk2 code it scanned: the computer's public key, its
-// label and its system. The token and account must pass
-// desktopApproverRefused. The answer is the request's id, with which the
+// label and its system, with the account's password when it has one to
+// give. The token and account must pass desktopApproverRefused, the body
+// must name a well-formed key and a computer's system, and the token must
+// then prove its owner (ownerProved) as the hddesk1 claim's does; a refused
+// expect expects nothing. The answer is the request's id, with which the
 // phone reads the arrival and approves or denies it, and when the
 // expectation runs out.
 func (h *handler) expectDesktopSignIn(w http.ResponseWriter, r *http.Request) {
@@ -214,9 +217,10 @@ func (h *handler) expectDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Key      string `json:"key"`
-		Label    string `json:"label"`
-		Platform string `json:"platform"`
+		Key             string `json:"key"`
+		Label           string `json:"label"`
+		Platform        string `json:"platform"`
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
@@ -227,6 +231,9 @@ func (h *handler) expectDesktopSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if !computerPlatforms[req.Platform] {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", "platform: macos, windows or linux")
+		return
+	}
+	if !h.ownerProved(w, r, tok, req.CurrentPassword) {
 		return
 	}
 	now := h.desktopSignIns.now()
