@@ -138,40 +138,46 @@ func peopleWorld(t *testing.T, db *DB, r *rand.Rand, now time.Time) []string {
 }
 
 func TestPeopleAndSeesAnyoneAnswerAsAScanOfEveryAccountDoes(t *testing.T) {
+	t.Parallel()
 	queries := []string{"", "a", "A", "ab", " b ", "é", "É", "zo", "ZOË", "zoë c", "émile z", "0", "z", "ala", "alan b", "q", "aé", "éé", "b", "carter", "ÉMILE", "z", "x", "a b"}
 	limits := []int{0, 1, 3, 50, 1000}
-	for seed := uint64(1); seed <= 6; seed++ {
-		r := rand.New(rand.NewPCG(seed, 9))
-		db := openTest(t)
-		now := time.Now()
-		names := peopleWorld(t, db, r, now)
-		for _, mode := range []string{"", "nobody", "group", "everyone", "anything"} {
-			if mode == "" {
-				execRaw(t, db, `DELETE FROM meta WHERE key = ?`, settingPrefix+whoSeesWhomSetting)
-			} else if err := db.SetSetting(whoSeesWhomSetting, mode); err != nil {
-				t.Fatal(err)
-			}
-			for _, n := range names {
-				viewer := mustUserRow(t, db, n)
-				want, err := scanSeesAnyone(db, viewer, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got, err := db.SeesAnyone(viewer); err != nil || got != want {
-					t.Fatalf("seed %d mode %q: SeesAnyone(%s) = %v, %v; a scan answers %v", seed, mode, n, got, err, want)
-				}
-				for _, q := range queries {
-					limit := limits[r.IntN(len(limits))]
-					want, err := scanPeople(db, viewer, q, limit, now)
-					if err != nil {
+	t.Run("seeds", func(t *testing.T) {
+		for seed := uint64(1); seed <= 6; seed++ {
+			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(rand.NewPCG(seed, 9))
+				db := openTest(t)
+				now := time.Now()
+				names := peopleWorld(t, db, r, now)
+				for _, mode := range []string{"", "nobody", "group", "everyone", "anything"} {
+					if mode == "" {
+						execRaw(t, db, `DELETE FROM meta WHERE key = ?`, settingPrefix+whoSeesWhomSetting)
+					} else if err := db.SetSetting(whoSeesWhomSetting, mode); err != nil {
 						t.Fatal(err)
 					}
-					got, _, err := db.People(viewer, q, limit)
-					if err != nil || !reflect.DeepEqual(got, want) {
-						t.Fatalf("seed %d mode %q: People(%s, %q, %d) = %+v, %v; a scan answers %+v", seed, mode, n, q, limit, got, err, want)
+					for _, n := range names {
+						viewer := mustUserRow(t, db, n)
+						want, err := scanSeesAnyone(db, viewer, now)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got, err := db.SeesAnyone(viewer); err != nil || got != want {
+							t.Fatalf("seed %d mode %q: SeesAnyone(%s) = %v, %v; a scan answers %v", seed, mode, n, got, err, want)
+						}
+						for _, q := range queries {
+							limit := limits[r.IntN(len(limits))]
+							want, err := scanPeople(db, viewer, q, limit, now)
+							if err != nil {
+								t.Fatal(err)
+							}
+							got, _, err := db.People(viewer, q, limit)
+							if err != nil || !reflect.DeepEqual(got, want) {
+								t.Fatalf("seed %d mode %q: People(%s, %q, %d) = %+v, %v; a scan answers %+v", seed, mode, n, q, limit, got, err, want)
+							}
+						}
 					}
 				}
-			}
+			})
 		}
-	}
+	})
 }

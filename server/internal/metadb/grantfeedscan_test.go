@@ -2,9 +2,11 @@ package metadb
 
 import (
 	"database/sql"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -83,45 +85,54 @@ func scanGrantSince(db *DB, cursor, grantee string, limit int) (b GrantBatch, er
 }
 
 func TestTheFeedByTwoSearchesIsTheFeedByAScanOfTheJournal(t *testing.T) {
-	compared, entries := 0, 0
-	for seed := uint64(11); seed <= 14; seed++ {
-		w := newGrantWorld(t, seed)
-		for round := range 5 {
-			for range 60 {
-				w.step(t)
-			}
-			if round == 3 {
-				// A prune moves the watermark, so cursors below it reset.
-				if _, err := w.db.PruneChanges(w.now.Add(-150 * time.Second)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			head := journalHead(t, w.db)
-			cursors := []string{"0", "", "x", strconv.Itoa(head), strconv.Itoa(head + 1)}
-			for range 10 {
-				cursors = append(cursors, strconv.Itoa(w.r.IntN(head+1)))
-			}
-			for _, grantee := range append([]string{"", "*", "nobody"}, w.users...) {
-				for _, cursor := range cursors {
-					for _, limit := range []int{1, 3, 0} {
-						want, err := scanGrantSince(w.db, cursor, grantee, limit)
-						if err != nil {
+	t.Parallel()
+	var compared, entries atomic.Int64
+	t.Run("seeds", func(t *testing.T) {
+		for seed := uint64(11); seed <= 14; seed++ {
+			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+				t.Parallel()
+				w := newGrantWorld(t, seed)
+				for round := range 5 {
+					for range 60 {
+						w.step(t)
+					}
+					if round == 3 {
+						// A prune moves the watermark, so cursors below it reset.
+						if _, err := w.db.PruneChanges(w.now.Add(-150 * time.Second)); err != nil {
 							t.Fatal(err)
 						}
-						got, err := w.db.GrantSince(cursor, grantee, limit)
-						if err != nil || !reflect.DeepEqual(got, want) {
-							t.Fatalf("seed %d: GrantSince(%q, %q, %d) = %+v, %v; a scan answers %+v", seed, cursor, grantee, limit, got, err, want)
+					}
+					head := journalHead(t, w.db)
+					cursors := []string{"0", "", "x", strconv.Itoa(head), strconv.Itoa(head + 1)}
+					for range 10 {
+						cursors = append(cursors, strconv.Itoa(w.r.IntN(head+1)))
+					}
+					for _, grantee := range append([]string{"", "*", "nobody"}, w.users...) {
+						for _, cursor := range cursors {
+							for _, limit := range []int{1, 3, 0} {
+								want, err := scanGrantSince(w.db, cursor, grantee, limit)
+								if err != nil {
+									t.Fatal(err)
+								}
+								got, err := w.db.GrantSince(cursor, grantee, limit)
+								if err != nil || !reflect.DeepEqual(got, want) {
+									t.Fatalf("seed %d: GrantSince(%q, %q, %d) = %+v, %v; a scan answers %+v", seed, cursor, grantee, limit, got, err, want)
+								}
+								compared.Add(1)
+								entries.Add(int64(len(got.Changes)))
+							}
 						}
-						compared++
-						entries += len(got.Changes)
 					}
 				}
-			}
+			})
 		}
+	})
+	if t.Failed() {
+		return
 	}
-	t.Logf("%d feeds compared holding %d entries", compared, entries)
-	if compared < 10000 || entries < 10000 {
-		t.Fatalf("%d feeds compared holding %d entries", compared, entries)
+	t.Logf("%d feeds compared holding %d entries", compared.Load(), entries.Load())
+	if compared.Load() < 10000 || entries.Load() < 10000 {
+		t.Fatalf("%d feeds compared holding %d entries", compared.Load(), entries.Load())
 	}
 }
 
