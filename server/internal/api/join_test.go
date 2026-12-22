@@ -22,6 +22,9 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 		}, []string{"Get HyperDrop", "hyperdrop://join", "hdjoin1."}},
 		{"/join", []string{
 			"Get HyperDrop",
+			"Open in HyperDrop",
+			"choose your sign-in method",
+			"copy the server address",
 			// The downloads page, not one platform's: the page speaks to
 			// whoever was invited, on whatever they have.
 			"https://gethyperdrop.com/downloads/",
@@ -31,7 +34,7 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 			`id="server">https://share.example.com<`,
 			"hdjoin1.", "hdjoin2.",
 			"Powered by",
-		}, nil},
+		}, []string{"login and password you were sent", "you enter your login and password"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			rec := req(t, h, http.MethodGet, "share.example.com", tc.path)

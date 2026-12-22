@@ -134,9 +134,8 @@ type pasteSetup struct {
 	// spaced: read fetches an address the paste names, so a read that
 	// failed holds the link's next one back (pasteReadBook).
 	spaced bool
-	// values answers the addresses the paste page shows, when addresses is
-	// set, for a login on base whose redirect and start addresses are
-	// redirect and start: added to redirectUrl and startUrl; nil adds none.
+	// values adds any kind-specific addresses the paste page shows,
+	// including a Slack event subscription URL or SAML service addresses.
 	values func(base, redirect, start string) map[string]string
 }
 

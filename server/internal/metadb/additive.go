@@ -68,6 +68,10 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"scim_users", "email_type", "TEXT"},
 	{"login_providers", "scim_match_done", "INTEGER"},
 	{"users", "display_name", "TEXT"},
+	{"login_providers", "slack_signing_sealed", "BLOB"},
+	{"login_providers", "slack_signing_at", "INTEGER"},
+	{"user_identities", "slack_event_id", "TEXT"},
+	{"user_identities", "slack_check_due", "INTEGER"},
 }
 
 // retiredObjects are objects the base schema does not hold and no statement
@@ -177,7 +181,8 @@ var additiveObjects = []string{
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
   setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT,
-  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER, scim_match_done INTEGER
+  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER, scim_match_done INTEGER,
+  slack_signing_sealed BLOB, slack_signing_at INTEGER
 ) STRICT, WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
@@ -188,12 +193,13 @@ var additiveObjects = []string{
   subject TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   email TEXT, display_name TEXT, bound_at INTEGER NOT NULL,
-  last_check_at INTEGER, last_check TEXT,
+  last_check_at INTEGER, last_check TEXT, slack_event_id TEXT, slack_check_due INTEGER,
   PRIMARY KEY (provider_id, subject), UNIQUE (provider_id, username)
 ) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS user_identities_user ON user_identities(username)`,
 	`CREATE INDEX IF NOT EXISTS user_identities_name ON user_identities(username, display_name)`,
 	`CREATE INDEX IF NOT EXISTS user_identities_due ON user_identities(provider_id, last_check_at)`,
+	`CREATE INDEX IF NOT EXISTS user_identities_slack_due ON user_identities(slack_check_due) WHERE slack_check_due IS NOT NULL`,
 	`CREATE TABLE IF NOT EXISTS login_picks (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
   subject TEXT NOT NULL, display_name TEXT, email TEXT, quota_bytes INTEGER NOT NULL,

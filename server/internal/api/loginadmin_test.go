@@ -181,15 +181,35 @@ func TestTheManifestNamesTheRedirectURL(t *testing.T) {
 	}
 }
 
-// The bot reads the workspace's user groups, so a group can follow one.
-func TestTheManifestAsksForUserGroups(t *testing.T) {
+// Slack requires team:read for team.info during setup, even on a single workspace.
+func TestSlackManifestBotScopes(t *testing.T) {
 	m := slackManifest(webAppHost, "https://"+webAppHost+"/login/p1/callback")
-	const bot = "    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n"
+	const bot = "    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n      - team:read\n"
 	if !strings.Contains(m, bot) {
 		t.Fatalf("the manifest's bot scopes are not %q:\n%s", bot, m)
 	}
-	if strings.Count(m, "usergroups:read") != 1 {
-		t.Fatalf("the manifest names usergroups:read other than once:\n%s", m)
+	for _, scope := range slacktest.DefaultScopes {
+		if strings.Count(m, "      - "+scope+"\n") != 1 {
+			t.Fatalf("the manifest must name %s exactly once:\n%s", scope, m)
+		}
+	}
+}
+
+func TestSlackSetupWithoutTeamRead(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.create(t).ID
+	s.fake.SetScopes("users:read", "users:read.email", "chat:write", "usergroups:read")
+	rec := s.admin(t, "POST", providerPath(id, "/credentials"), credsBody(t))
+	wantRefusal(t, "Slack app without team:read", rec, http.StatusBadRequest, "invalid")
+	for _, hint := range []string{"team:read", "Bot Token Scopes", "reinstall"} {
+		if !strings.Contains(rec.Body.String(), hint) {
+			t.Errorf("missing %q in %s", hint, rec.Body)
+		}
+	}
+	var p providerOut
+	unmarshal(t, s.admin(t, "GET", providerPath(id, ""), ""), &p)
+	if p.HasCredentials || p.Enabled {
+		t.Fatal("an unverified Slack login must stay unconfigured and off")
 	}
 }
 
@@ -746,6 +766,45 @@ func TestDeletingALoginNeedsTheStepUpAndNoAccounts(t *testing.T) {
 	wantRefusal(t, "an unknown login", s.admin(t, "GET", providerPath(id, ""), ""), http.StatusNotFound, "not-found")
 }
 
+// Slack can return the same token on reinstall. Seed different, obsolete
+// credentials so this test also catches a save that keeps the old pair.
+func TestReplaceSlackCredentialsWhileSignInIsOn(t *testing.T) {
+	s := newSetupFixture(t)
+	id := s.enabled(t)
+	p := s.stored(t, id)
+	if err := s.f.db.BindIdentity(metadb.Identity{ProviderID: id, Subject: anna.ID, Username: "alice"}, true, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	old := metadb.ProviderSecrets{ClientSecret: "former-secret", RosterToken: "xoxb-former"}
+	if err := s.f.db.SetProviderCredentials(id, p.ClientID, p.Label, p.EnterpriseID, p.Tenants, old, p.RedirectURL, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	path := providerPath(id, "/credentials")
+	body := credsBody(t)
+	wrong := strings.Replace(body, slacktest.BotToken, "xoxb-wrong", 1)
+	wantRefusal(t, "invalid replacement", s.admin(t, "POST", path, wrong), http.StatusBadRequest, "invalid")
+	if got, err := s.f.db.ProviderSecrets(id); err != nil || got.ClientSecret != old.ClientSecret || got.RosterToken != old.RosterToken {
+		t.Fatalf("refused replacement did not preserve the previous credentials (read error %v)", err)
+	}
+	rec := s.admin(t, "POST", path, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replacement = %d %s", rec.Code, rec.Body)
+	}
+	noSecretIn(t, "replacement response", rec)
+	if got, err := s.f.db.ProviderSecrets(id); err != nil || got.ClientSecret != slacktest.ClientSecret || got.RosterToken != slacktest.BotToken {
+		t.Fatalf("replacement did not save both credentials (read error %v)", err)
+	}
+	if after := s.stored(t, id); !after.Enabled || after.AutoCreate || after.DefaultQuotaBytes != p.DefaultQuotaBytes {
+		t.Fatalf("sign-in policy changed on replacement: %+v", after)
+	}
+	for _, m := range s.members(t, id, "") {
+		if m.Subject == anna.ID && m.State == "account" && m.Account == "alice" {
+			return
+		}
+	}
+	t.Fatal("the replaced credentials did not return the linked account")
+}
+
 // Cleared credentials keep the workspace the accounts belong to, so
 // another workspace's are refused while accounts are bound.
 func TestAnotherWorkspaceIsRefusedWhileAccountsAreBound(t *testing.T) {
@@ -939,6 +998,10 @@ func TestTheAnnouncementNamesTheSignInPage(t *testing.T) {
 		Text string `json:"text"`
 	}
 	unmarshal(t, s.admin(t, "GET", providerPath(id, "/announcement"), ""), &out)
+	app, browser := strings.Index(out.Text, "https://"+webAppHost+"/join"), strings.Index(out.Text, "https://"+webAppHost+"/app/sign-in")
+	if app < 0 || app >= browser {
+		t.Fatalf("expected the app link before the browser link in %q", out.Text)
+	}
 	for _, want := range []string{webAppHost, "https://" + webAppHost + "/app/sign-in",
 		// The two buttons the sign-in page shows, named as the page names them.
 		"now works with Slack.", "choose Continue with Slack.",

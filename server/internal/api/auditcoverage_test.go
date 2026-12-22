@@ -57,11 +57,12 @@ var byteRoutes = map[string]string{
 	"GET /reaccess/{id}":        "none",
 	"GET /access/clear":         "none",
 	// The upload page; the uploads themselves are the PUT.
-	"GET /receive/{id}":        "none",
-	"GET /login/{id}/start":    "none",
-	"GET /login/{id}/callback": "none",
-	"POST /login/{id}/acs":     "none",
-	"GET /login/{id}/metadata": "none",
+	"GET /receive/{id}":             "none",
+	"GET /login/{id}/start":         "none",
+	"GET /login/{id}/callback":      "none",
+	"POST /login/{id}/acs":          "none",
+	"POST /login/{id}/slack-events": "none",
+	"GET /login/{id}/metadata":      "none",
 	// An AI app's endpoint, its discovery and its sign-in. A tool that reads
 	// a file reaches it through the /api route it calls in process, which
 	// writes the entry (apiByteRoutes, the AI app's rows).

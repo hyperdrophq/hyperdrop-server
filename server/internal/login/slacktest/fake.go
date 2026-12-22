@@ -53,11 +53,12 @@ type User struct {
 
 // DefaultScopes are the bot scopes the fake's token holds until SetScopes: the ones HyperDrop's
 // app manifest asks for.
-var DefaultScopes = []string{"users:read", "users:read.email", "chat:write", "usergroups:read"}
+var DefaultScopes = []string{"users:read", "users:read.email", "chat:write", "usergroups:read", "team:read"}
 
 // methodScopes names the bot scope each Web API method of the fake needs; a method missing here
 // needs none.
 var methodScopes = map[string]string{
+	"team.info":             "team:read",
 	"users.info":            "users:read",
 	"users.list":            "users:read",
 	"chat.postMessage":      "chat:write",

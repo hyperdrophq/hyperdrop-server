@@ -504,3 +504,43 @@ func TestThePreviousReleaseKeepsTheCopyingIndexRight(t *testing.T) {
 		})
 	}
 }
+
+// An earlier server can replace the bot token, but cannot update the new
+// signing secret. Its credential generation must invalidate the old key.
+func TestSlackEventKeyAfterRollback(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newProvider(t, db)
+	s := ProviderSecrets{ClientSecret: "client", RosterToken: "bot", SlackSigningSecret: "signing-secret"}
+	if err = db.SetProviderCredentials(p.ID, "app", "Example", "", []LoginTenant{{ID: "T1"}}, s, "", loginNow); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = prev.SetProviderCredentials(p.ID, "app", "Example", "", []prevrelease.LoginTenant{{ID: "T1"}},
+		prevrelease.ProviderSecrets{ClientSecret: "client", RosterToken: "replacement"}, "", loginNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err = prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got, err := db.ProviderSecrets(p.ID); err != nil || got.SlackSigningSecret != "" || got.RosterToken != "replacement" {
+		t.Fatalf("stale signing key after rollback or read failed: %v", err)
+	}
+	if p, err := db.LoginProvider(p.ID); err != nil || p.HasSlackSigningSecret {
+		t.Fatal("stale event configuration")
+	}
+}

@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -51,12 +53,15 @@ func slackKind() loginKind {
 		publish:               slackPublish,
 		refused:               slackRefused,
 		paste: &pasteSetup{request: slackSetupRequest, read: slackPasteRead,
+			values: func(_, redirect, _ string) map[string]string {
+				return map[string]string{"slackEventsUrl": slackEventsURL(redirect)}
+			},
 			refusal: `expected {"clientId", "clientSecret", "rosterToken"}`},
 	}
 }
 
 // slackShape takes a Slack credentials request in one of its three shapes:
-// the three typed values, {"confirmPending": true}, or "tenants" alone,
+// the three typed values with optional Signing Secret, {"confirmPending": true}, or "tenants" alone,
 // with at most tenantsMax workspaces, and none of the fields only the other
 // kinds take. A Slack login's credentials are proven by its bot token when
 // they are saved, so it takes no "test".
@@ -66,6 +71,9 @@ func slackShape(_ *handler, req *credentialsRequest) error {
 			"A Slack login's details are proven when they are saved, so there is no test to start.")
 	}
 	typed := req.ClientID != "" || req.ClientSecret != "" || req.RosterToken != ""
+	if key := req.SlackSigningSecret; key != "" && (!typed || len(key) < 16 || len(key) > 256 || strings.ContainsAny(key, " \r\n\t") || key == req.ClientSecret || key == req.RosterToken) {
+		return invalid("Use the Signing Secret from Basic Information, or leave it blank for scheduled checks.")
+	}
 	foreign := req.Issuer != "" || req.TenantID != "" || req.Label != "" || req.RequiredClaim != "" ||
 		req.RequiredValue != "" || req.Domains != nil || samlFieldsIn(*req)
 	if foreign || (typed && (req.ConfirmPending || !credentialsShaped(req.ClientID, req.ClientSecret, req.RosterToken))) ||
@@ -94,9 +102,92 @@ func slackRefused(err error) (string, bool) {
 	return "", false
 }
 
+func slackEventsURL(redirect string) string {
+	return strings.TrimSuffix(redirect, "/callback") + "/slack-events"
+}
+
+// POST /login/{id}/slack-events is independent of browser authentication.
+// The challenge can precede enablement. A signed event only schedules a
+// Web API read. Commit that work before acknowledging Slack's delivery.
+func (h *handler) slackEvent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	if len(r.Header.Values("X-Slack-Signature")) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if err != nil {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	p, err := h.db.LoginProvider(r.PathValue("id"))
+	if err != nil && !errors.Is(err, metadb.ErrNoSuchProvider) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if p.Kind != "slack" || !p.HasSlackSigningSecret || p.VerifiedAt == nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	keys, err := h.db.ProviderSecrets(p.ID)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	msg, err := slack.ParseSignedEvent(r.Header, body, keys.SlackSigningSecret, time.Now())
+	if errors.Is(err, slack.ErrEventSignature) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if msg.Type == "url_verification" {
+		if msg.Challenge == "" || len(msg.Challenge) > 1024 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"challenge": msg.Challenge})
+		return
+	}
+	if !p.Enabled || msg.Type != "event_callback" || msg.Event.Type != "user_change" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if !slices.Contains(tenantIDs(p), msg.Team) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	subject := msg.Event.User.ID
+	if len(subject) == 0 || len(subject) > 256 || len(msg.EventID) == 0 || len(msg.EventID) > 128 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	queued, err := h.db.QueueSlackCheck(p.ID, subject, msg.EventID, *p.VerifiedAt, time.Now())
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if queued {
+		select {
+		case h.slackEvents.wake <- struct{}{}:
+		default:
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // slackPublish adds the app's manifest and the link that creates the app
 // from it to out.
-func slackPublish(_ *handler, _ metadb.LoginProvider, base, redirect string, out *providerOut) {
+func slackPublish(_ *handler, p metadb.LoginProvider, base, redirect string, out *providerOut) {
+	out.SlackEventsURL = slackEventsURL(redirect)
+	out.HasSlackSigningSecret = p.HasSlackSigningSecret
 	out.Manifest = slackManifest(serverName(base), redirect)
 	out.CreateAppURL = slackCreateAppURL(out.Manifest)
 }
@@ -108,8 +199,8 @@ func slackSetupRequest(p metadb.LoginProvider, server, redirect, _, paste string
 	return "I'm setting up sign-in with " + kindName(p) + " for our HyperDrop server " + server + ". Could you create the app for it?\n\n" +
 		"1. Open this link, choose our workspace and create the app: " + slackCreateAppURL(slackManifest(server, redirect)) + "\n" +
 		"2. Install the app to the workspace.\n" +
-		"3. Paste its Client ID, Client Secret and Bot User OAuth Token here: " + paste + "\n\n" +
-		"The paste link works once, for 7 days.", nil
+		"3. For prompt membership checks, include the Signing Secret from Basic Information. Paste the Client ID, Client Secret and Bot User OAuth Token here: " + paste + "\n\n" +
+		"The paste link works once, for 7 days. If you include the Signing Secret, copy the Request URL before closing the page. After I confirm the details, use that URL in Event Subscriptions and add user_change as a bot event.", nil
 }
 
 // slackPasteRead verifies a pasted client id, secret and bot token by the
@@ -121,7 +212,7 @@ func slackPasteRead(h *handler, ctx context.Context, p metadb.LoginProvider, req
 	if err != nil {
 		return metadb.PendingCredentials{}, nil, err
 	}
-	pc := metadb.PendingCredentials{ClientID: req.ClientID, ClientSecret: req.ClientSecret, RosterToken: req.RosterToken,
+	pc := metadb.PendingCredentials{ClientID: req.ClientID, ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, SlackSigningSecret: req.SlackSigningSecret,
 		Workspace: metadb.PendingWorkspace{TeamID: ws.TeamID, Name: ws.Name, EnterpriseID: ws.EnterpriseID,
 			EnterpriseName: ws.EnterpriseName}}
 	return pc, map[string]any{"workspace": workspaceName(ws)}, nil
@@ -130,7 +221,7 @@ func slackPasteRead(h *handler, ctx context.Context, p metadb.LoginProvider, req
 // slackManifest is the Slack app manifest (YAML) a company login on server
 // is created with: its name, a bot named HyperDrop whose messages tab takes
 // no replies, the one redirect address, the sign-in's user scopes and the
-// directory's bot scopes (the members, their emails, the app's messages
+// directory's bot scopes (workspace details, members, emails, messages
 // and the user groups), and installable across an organisation. It never
 // turns PKCE on: Slack's PKCE makes the app a public client for good. A
 // name past Slack's limit is HyperDrop alone.
@@ -145,7 +236,7 @@ func slackManifest(server, redirect string) string {
 	b.WriteString("  bot_user:\n    display_name: HyperDrop\n")
 	b.WriteString("oauth_config:\n  redirect_urls:\n    - " + strconv.Quote(redirect) + "\n")
 	b.WriteString("  scopes:\n    user:\n      - openid\n      - email\n      - profile\n")
-	b.WriteString("    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n")
+	b.WriteString("    bot:\n      - users:read\n      - users:read.email\n      - chat:write\n      - usergroups:read\n      - team:read\n")
 	b.WriteString("settings:\n  org_deploy_enabled: true\n")
 	return b.String()
 }
@@ -162,6 +253,10 @@ func (h *handler) verifyCredentials(ctx context.Context, kind, token string) (sl
 	ws, choices, err := slack.Verify(ctx, h.logins.endpoints, token)
 	if err != nil {
 		return ws, nil, providerFault(err, "verifying credentials", func(code string) error {
+			if code == "missing_scope" {
+				return refuse(http.StatusBadRequest, "invalid",
+					"Slack needs permission to verify the workspace (missing_scope). In OAuth & Permissions, add team:read under Bot Token Scopes, reinstall the app, then paste the current Bot User OAuth Token.")
+			}
 			return refuse(http.StatusBadRequest, "invalid",
 				loginKinds[kind].name+" refused these details ("+code+"). Check the bot token and try again.")
 		})
@@ -187,7 +282,7 @@ func slackCredentials(h *handler, w http.ResponseWriter, r *http.Request, p meta
 		writeRefusal(w, err)
 		return
 	}
-	clientID, secrets := req.ClientID, metadb.ProviderSecrets{ClientSecret: req.ClientSecret, RosterToken: req.RosterToken}
+	clientID, secrets := req.ClientID, metadb.ProviderSecrets{ClientSecret: req.ClientSecret, RosterToken: req.RosterToken, SlackSigningSecret: req.SlackSigningSecret}
 	var pasted *metadb.PendingWorkspace
 	switch {
 	case req.ConfirmPending:
@@ -200,7 +295,7 @@ func slackCredentials(h *handler, w http.ResponseWriter, r *http.Request, p meta
 			writeErrorCode(w, http.StatusNotFound, "not-found", "No details are waiting for confirmation.")
 			return
 		}
-		clientID, secrets = pc.ClientID, metadb.ProviderSecrets{ClientSecret: pc.ClientSecret, RosterToken: pc.RosterToken}
+		clientID, secrets = pc.ClientID, metadb.ProviderSecrets{ClientSecret: pc.ClientSecret, RosterToken: pc.RosterToken, SlackSigningSecret: pc.SlackSigningSecret}
 		pasted = &pc.Workspace
 	case !typed:
 		if !p.HasCredentials {

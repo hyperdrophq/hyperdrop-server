@@ -177,7 +177,8 @@ type handler struct {
 	// failed (loginsetup.go), in memory only.
 	pasteReads pasteReadBook
 	// rechecks is the membership recheck's loop (rostercheck.go).
-	rechecks passLoop
+	rechecks    passLoop
+	slackEvents slackEventLoop
 	// recheckBudget bounds one login's recheck pass; zero is
 	// recheckPassLimit.
 	recheckBudget time.Duration
@@ -621,6 +622,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /login/{id}/start", h.loginStart)
 	mux.HandleFunc("GET /login/{id}/callback", h.loginCallback)
 	mux.HandleFunc("POST /login/{id}/acs", h.loginACS)
+	mux.HandleFunc("POST /login/{id}/slack-events", h.slackEvent)
 	mux.HandleFunc("GET /login/{id}/metadata", h.loginSPMetadata)
 	// The SCIM endpoint a company login's directory pushes its people and
 	// groups to (scim.go), each route behind the directory's token

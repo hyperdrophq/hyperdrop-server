@@ -162,7 +162,7 @@ func TestAFreeWorkspaceSaysPlan(t *testing.T) {
 
 func TestAnOldInstallSaysScope(t *testing.T) {
 	p, eng := newFollowFix(t)
-	p.fake.SetScopes("users:read", "users:read.email", "chat:write")
+	p.fake.SetScopes("users:read", "users:read.email", "chat:write", "team:read")
 	rec := p.do(t, "GET", "/api/login-providers/"+p.login+"/usergroups", "admin", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `{"unavailable":"scope","userGroups":[]}`) {
 		t.Fatalf("list without the scope = %d %s", rec.Code, rec.Body)
@@ -171,7 +171,7 @@ func TestAnOldInstallSaysScope(t *testing.T) {
 	// its members.
 	p.fake.SetScopes(slacktest.DefaultScopes...)
 	p.follow(t, eng.ID, "T1/S1")
-	p.fake.SetScopes("users:read", "users:read.email", "chat:write")
+	p.fake.SetScopes("users:read", "users:read.email", "chat:write", "team:read")
 	rec = p.syncNow(t, eng.ID)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"syncError":"scope"`) {
 		t.Fatalf("sync without the scope = %d %s", rec.Code, rec.Body)

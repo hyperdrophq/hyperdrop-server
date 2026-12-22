@@ -156,7 +156,7 @@ func samlShape(h *handler, req *credentialsRequest) error {
 		set  bool
 	}{
 		{"clientId", req.ClientID != ""}, {"clientSecret", req.ClientSecret != ""},
-		{"rosterToken", req.RosterToken != ""}, {"tenants", req.Tenants != nil}, {"issuer", req.Issuer != ""},
+		{"slackSigningSecret", req.SlackSigningSecret != ""}, {"rosterToken", req.RosterToken != ""}, {"tenants", req.Tenants != nil}, {"issuer", req.Issuer != ""},
 		{"tenantId", req.TenantID != ""}, {"domains", req.Domains != nil}, {"confirmPending", req.ConfirmPending},
 	} {
 		if f.set {

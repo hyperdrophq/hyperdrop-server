@@ -102,7 +102,7 @@ func TestTheGroupPassKeepsTheMembersOfAFailingDirectory(t *testing.T) {
 	}{
 		{"down", groupSyncUnavailable, func(f *slacktest.Fake) { f.Down(true) }},
 		{"a free plan", groupSyncPlan, func(f *slacktest.Fake) { f.SetPlan("free") }},
-		{"without the scope", groupSyncScope, func(f *slacktest.Fake) { f.SetScopes("users:read", "users:read.email", "chat:write") }},
+		{"without the scope", groupSyncScope, func(f *slacktest.Fake) { f.SetScopes("users:read", "users:read.email", "chat:write", "team:read") }},
 		{"the user group deleted", groupSyncGone, func(f *slacktest.Fake) { f.RemoveUserGroup("S1") }},
 		{"a members read Slack refuses", groupSyncUnavailable, func(f *slacktest.Fake) {
 			f.Refuse("usergroups.users.list", "fatal_error")

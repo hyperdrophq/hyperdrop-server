@@ -46,31 +46,33 @@ type tenantOut struct {
 // credentials wait for the administrator, pendingWorkspace names the
 // workspace they were verified to reach.
 type providerOut struct {
-	ID                  string      `json:"id"`
-	Kind                string      `json:"kind"`
-	Name                string      `json:"name"`
-	Label               string      `json:"label"`
-	Issuer              string      `json:"issuer"`
-	ClientID            string      `json:"clientId"`
-	EnterpriseID        string      `json:"enterpriseId"`
-	AutoCreate          bool        `json:"autoCreate"`
-	Enabled             bool        `json:"enabled"`
-	DefaultQuotaBytes   int64       `json:"defaultQuotaBytes"`
-	CreatedAt           time.Time   `json:"createdAt"`
-	VerifiedAt          *time.Time  `json:"verifiedAt"`
-	HasCredentials      bool        `json:"hasCredentials"`
-	HasPending          bool        `json:"hasPending"`
-	NeedsRedirect       string      `json:"needsRedirect"`
-	UnknownSince        *time.Time  `json:"unknownSince"`
-	Tenants             []tenantOut `json:"tenants"`
-	VerifiedRedirectURL string      `json:"verifiedRedirectURL"`
-	MatchDone           bool        `json:"matchDone"`
-	Accounts            int         `json:"accounts"`
-	LinkedWithPassword  int         `json:"linkedWithPassword"`
-	RedirectURL         string      `json:"redirectURL,omitempty"`
-	Manifest            string      `json:"manifest,omitempty"`
-	CreateAppURL        string      `json:"createAppURL,omitempty"`
-	NotReady            string      `json:"notReady,omitempty"`
+	ID                    string      `json:"id"`
+	Kind                  string      `json:"kind"`
+	Name                  string      `json:"name"`
+	Label                 string      `json:"label"`
+	Issuer                string      `json:"issuer"`
+	ClientID              string      `json:"clientId"`
+	EnterpriseID          string      `json:"enterpriseId"`
+	AutoCreate            bool        `json:"autoCreate"`
+	Enabled               bool        `json:"enabled"`
+	DefaultQuotaBytes     int64       `json:"defaultQuotaBytes"`
+	CreatedAt             time.Time   `json:"createdAt"`
+	VerifiedAt            *time.Time  `json:"verifiedAt"`
+	HasCredentials        bool        `json:"hasCredentials"`
+	HasPending            bool        `json:"hasPending"`
+	NeedsRedirect         string      `json:"needsRedirect"`
+	UnknownSince          *time.Time  `json:"unknownSince"`
+	Tenants               []tenantOut `json:"tenants"`
+	VerifiedRedirectURL   string      `json:"verifiedRedirectURL"`
+	MatchDone             bool        `json:"matchDone"`
+	Accounts              int         `json:"accounts"`
+	LinkedWithPassword    int         `json:"linkedWithPassword"`
+	RedirectURL           string      `json:"redirectURL,omitempty"`
+	Manifest              string      `json:"manifest,omitempty"`
+	SlackEventsURL        string      `json:"slackEventsUrl,omitempty"`
+	HasSlackSigningSecret bool        `json:"hasSlackSigningSecret,omitempty"`
+	CreateAppURL          string      `json:"createAppURL,omitempty"`
+	NotReady              string      `json:"notReady,omitempty"`
 	// DefaultGroups are the ids of the groups an account this login creates
 	// joins besides Everyone; an empty list means none.
 	DefaultGroups    *[]string            `json:"defaultGroups,omitempty"`
@@ -173,10 +175,11 @@ type syncRunOut struct {
 // name), of an organisation when enterpriseId is set, or an organisation
 // alone (id empty, name the organisation's).
 type pendingWorkspaceOut struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	EnterpriseID   string `json:"enterpriseId,omitempty"`
-	EnterpriseName string `json:"enterpriseName,omitempty"`
+	HasSlackSigningSecret bool   `json:"hasSlackSigningSecret,omitempty"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	EnterpriseID          string `json:"enterpriseId,omitempty"`
+	EnterpriseName        string `json:"enterpriseName,omitempty"`
 }
 
 func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
@@ -226,7 +229,7 @@ func (h *handler) providerOut(p metadb.LoginProvider) (providerOut, error) {
 			if ws.TeamID == "" {
 				name = ws.EnterpriseName
 			}
-			out.PendingWorkspace = &pendingWorkspaceOut{ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
+			out.PendingWorkspace = &pendingWorkspaceOut{pc.SlackSigningSecret != "", ws.TeamID, name, ws.EnterpriseID, ws.EnterpriseName}
 		}
 	}
 	if known {
@@ -685,11 +688,12 @@ type credentialsOut struct {
 // credentialsRequest is the body of POST
 // /api/login-providers/{id}/credentials (postProviderCredentials).
 type credentialsRequest struct {
-	ClientID       string   `json:"clientId"`
-	ClientSecret   string   `json:"clientSecret"`
-	RosterToken    string   `json:"rosterToken"`
-	ConfirmPending bool     `json:"confirmPending"`
-	Tenants        []string `json:"tenants"`
+	ClientID           string   `json:"clientId"`
+	ClientSecret       string   `json:"clientSecret"`
+	RosterToken        string   `json:"rosterToken"`
+	SlackSigningSecret string   `json:"slackSigningSecret"`
+	ConfirmPending     bool     `json:"confirmPending"`
+	Tenants            []string `json:"tenants"`
 	// Issuer is an Okta or OpenID Connect login's issuer address, TenantID
 	// an Entra login's directory (tenant) id and Domains a Google login's
 	// domains; Label names the login, and RequiredClaim and RequiredValue an

@@ -126,7 +126,7 @@ func providerName(p metadb.LoginProvider) string {
 // account it takes named by the workspace's label and the login's kind
 // ("your Acme Slack account", or "your Slack account" for a login without a
 // label), and how the apps sign in, by the button they show.
-func pickMessage(name, server string, p metadb.LoginProvider, signIn string) string {
+func pickMessage(name, base string, p metadb.LoginProvider) string {
 	greeting := "Hi"
 	if name != "" {
 		greeting += " " + name
@@ -136,32 +136,39 @@ func pickMessage(name, server string, p metadb.LoginProvider, signIn string) str
 	if p.Label != "" && p.Label != kind {
 		account = p.Label + " " + kind
 	}
-	return greeting + ", you can now sign in to " + server + " with your " + account + " account: " + signIn +
-		"\nIn the HyperDrop app on your phone or computer, enter " + server +
-		" as the server address and choose Continue with " + kind + "."
+	return greeting + ", you can now sign in to " + serverName(base) + " with your " + account + " account.\n" +
+		signInInstructions(base, kind)
+}
+
+// Both links use the configured origin. The app starts its own sign-in
+// after /join fills in the server, while /app/sign-in signs in the browser.
+func signInInstructions(base, kind string) string {
+	return "On your phone or computer, go to " + base + "/join and choose Open in HyperDrop. In the app, choose Continue with " + kind + "." +
+		"\nTo use just your browser, go to " + signInURL(base) + " and choose Continue with " + kind + "."
 }
 
 // announcementText is what an administrator posts to the company when the
 // login creates accounts on its own, naming the login by its kind as the
 // sign-in button does.
-func announcementText(server, kind, signIn string) string {
-	return "Our HyperDrop server " + server + " now works with " + kind + ". Open " + signIn +
-		" and choose Continue with " + kind + ". Already have a HyperDrop account? Choose I already have an account."
+func announcementText(base, kind string) string {
+	return "Our HyperDrop server " + serverName(base) + " now works with " + kind + ".\n" +
+		signInInstructions(base, kind) + "\nAlready have a HyperDrop account? Choose I already have an account."
 }
 
 // setupRequest is the body of POST /api/web/login-setup/{token}: the
 // details the provider's app was created with, the fields of every kind;
 // the kind's shape refuses one it does not take.
 type setupRequest struct {
-	ClientID      string   `json:"clientId"`
-	ClientSecret  string   `json:"clientSecret"`
-	RosterToken   string   `json:"rosterToken"`
-	Issuer        string   `json:"issuer"`
-	TenantID      string   `json:"tenantId"`
-	Domains       []string `json:"domains"`
-	Label         string   `json:"label"`
-	RequiredClaim string   `json:"requiredClaim"`
-	RequiredValue string   `json:"requiredValue"`
+	ClientID           string   `json:"clientId"`
+	ClientSecret       string   `json:"clientSecret"`
+	RosterToken        string   `json:"rosterToken"`
+	SlackSigningSecret string   `json:"slackSigningSecret"`
+	Issuer             string   `json:"issuer"`
+	TenantID           string   `json:"tenantId"`
+	Domains            []string `json:"domains"`
+	Label              string   `json:"label"`
+	RequiredClaim      string   `json:"requiredClaim"`
+	RequiredValue      string   `json:"requiredValue"`
 	// The SAML details (credentialsRequest).
 	MetadataURL    string  `json:"metadataUrl"`
 	MetadataXML    string  `json:"metadataXml"`
@@ -173,7 +180,7 @@ type setupRequest struct {
 // credentials is the paste as a credentials request, carrying no
 // confirmation, workspaces, SCIM match or step-up.
 func (s setupRequest) credentials() credentialsRequest {
-	return credentialsRequest{ClientID: s.ClientID, ClientSecret: s.ClientSecret, RosterToken: s.RosterToken,
+	return credentialsRequest{ClientID: s.ClientID, ClientSecret: s.ClientSecret, RosterToken: s.RosterToken, SlackSigningSecret: s.SlackSigningSecret,
 		Issuer: s.Issuer, TenantID: s.TenantID, Domains: s.Domains, Label: s.Label,
 		RequiredClaim: s.RequiredClaim, RequiredValue: s.RequiredValue, MetadataURL: s.MetadataURL,
 		MetadataXML: s.MetadataXML, EmailAttribute: s.EmailAttribute, NameAttribute: s.NameAttribute}
@@ -258,16 +265,17 @@ func (h *handler) loginSetupInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]string{"server": serverName(base), "name": kindName(p), "kind": p.Kind}
-	if k, ok := kindOf(p.Kind); ok && k.paste != nil && k.paste.addresses {
-		start := startURL(base, p.ID)
+	k, known := kindOf(p.Kind)
+	start := startURL(base, p.ID)
+	if known && k.paste != nil && k.paste.addresses {
 		out["redirectUrl"], out["startUrl"] = redirect, start
-		if k.paste.values != nil {
-			for key, v := range k.paste.values(base, redirect, start) {
-				out[key] = v
-			}
-		}
 	} else {
 		out["workspaceHint"] = p.Label
+	}
+	if known && k.paste != nil && k.paste.values != nil {
+		for key, v := range k.paste.values(base, redirect, start) {
+			out[key] = v
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

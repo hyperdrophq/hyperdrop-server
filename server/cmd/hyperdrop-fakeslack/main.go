@@ -15,6 +15,7 @@
 //	GET  /fake/users                 the directory: [{"id","name","realName","email","deleted"}]
 //	POST /fake/next-sign-in          {"user":"<id>"}: the person the authorize page signs in next
 //	POST /fake/users/{id}/deactivate the person leaves the workspace (deleted, as Slack answers it)
+//	POST /fake/users/{id}/reactivate the same person returns to the workspace
 //	GET  /fake/messages              every message the app posted: [{"to","text"}]
 //	POST /fake/user-groups           {"team","id","handle","name","members":["<id>"]}: adds or replaces a user group ("team" defaults to the workspace)
 //	DELETE /fake/user-groups/{id}    the user group is gone (no_such_subteam)
@@ -146,7 +147,8 @@ func (c *control) register(f *slacktest.Fake) {
 	f.Handle("GET /fake/app", http.HandlerFunc(c.app))
 	f.Handle("GET /fake/users", http.HandlerFunc(c.list))
 	f.Handle("POST /fake/next-sign-in", http.HandlerFunc(c.nextSignIn))
-	f.Handle("POST /fake/users/{id}/deactivate", http.HandlerFunc(c.deactivate))
+	f.Handle("POST /fake/users/{id}/deactivate", http.HandlerFunc(c.changeActivation))
+	f.Handle("POST /fake/users/{id}/reactivate", http.HandlerFunc(c.changeActivation))
 	f.Handle("GET /fake/messages", http.HandlerFunc(c.messages))
 	f.Handle("POST /fake/user-groups", http.HandlerFunc(c.addUserGroup))
 	f.Handle("DELETE /fake/user-groups/{id}", http.HandlerFunc(c.removeUserGroup))
@@ -349,7 +351,7 @@ func (c *control) nextSignIn(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (c *control) deactivate(w http.ResponseWriter, r *http.Request) {
+func (c *control) changeActivation(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	i := c.find(r.PathValue("id"))
@@ -357,7 +359,7 @@ func (c *control) deactivate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nobody with that id", http.StatusNotFound)
 		return
 	}
-	c.users[i].Deleted = true
+	c.users[i].Deleted = strings.HasSuffix(r.URL.Path, "/deactivate")
 	c.f.AddUser(c.users[i])
 	w.WriteHeader(http.StatusNoContent)
 }

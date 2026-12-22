@@ -360,6 +360,8 @@ func oidcShape(kind string, pr oidcProfile) func(h *handler, req *credentialsReq
 		switch {
 		case req.ConfirmPending:
 			return invalid("This login's details are typed in here, so there are no pasted details to confirm.")
+		case req.SlackSigningSecret != "":
+			return invalid(title + " takes no Slack signing secret.")
 		case req.RosterToken != "":
 			return invalid(title + " takes no bot token.")
 		case req.Tenants != nil:

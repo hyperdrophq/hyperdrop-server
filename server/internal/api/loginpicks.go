@@ -336,7 +336,6 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	on := cur.Enabled
-	signIn, server := signInURL(base), serverName(base)
 	// The picks are stored, so their messages go even when the caller has
 	// gone; each answers in the result whether it went.
 	mctx, mcancel := context.WithTimeout(context.WithoutCancel(r.Context()), pickMessagesTimeout)
@@ -350,7 +349,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 			sent := false
 			if on {
 				// A claim lost to another sender is a send under way.
-				_, err := h.sendPickMessage(mctx, s, cur, fresh[res.Subject], server, signIn, nil)
+				_, err := h.sendPickMessage(mctx, s, cur, fresh[res.Subject], base, nil)
 				sent = err == nil || errors.Is(err, errPickClaimed)
 			}
 			results[i].Messaged = &sent
@@ -359,7 +358,7 @@ func (h *handler) addPicks(w http.ResponseWriter, r *http.Request) {
 			notMessaged = append(notMessaged, res.Subject)
 		}
 	}
-	out := map[string]any{"results": results, "notMessaged": notMessaged, "signInURL": signIn}
+	out := map[string]any{"results": results, "notMessaged": notMessaged, "signInURL": signInURL(base)}
 	if !on {
 		out["heldUntilOn"] = true
 	}
@@ -431,7 +430,7 @@ func (h *handler) loginMessenger(ctx context.Context, p metadb.LoginProvider) (c
 // before it; the failure is logged and answered with claimed true. A pick
 // marked left is sent nothing and answers claimed false with
 // metadb.ErrPickLeft.
-func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger, p metadb.LoginProvider, k metadb.Pick, server, signIn string,
+func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger, p metadb.LoginProvider, k metadb.Pick, base string,
 	olderThan *time.Time) (claimed bool, err error) {
 	claim, claimed, err := h.db.ClaimPickMessage(p.ID, k.Subject, olderThan, time.Now())
 	if errors.Is(err, metadb.ErrPickLeft) {
@@ -444,7 +443,7 @@ func (h *handler) sendPickMessage(ctx context.Context, s companylogin.Messenger,
 	if !claimed {
 		return false, errPickClaimed
 	}
-	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, server, p, signIn)); err != nil {
+	if err := s.Message(ctx, k.Subject, pickMessage(k.DisplayName, base, p)); err != nil {
 		log.Printf("company login %s: the sign-in message to a picked person was not sent: %s", p.ID, logCause(err))
 		if rerr := h.db.ReleasePickMessage(p.ID, k.Subject, claim); rerr != nil {
 			log.Printf("company login %s: giving back a message claim: %v", p.ID, rerr)
@@ -489,7 +488,7 @@ func (h *handler) messageWaitingPicks(ctx context.Context, p metadb.LoginProvide
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pickMessagesTimeout)
 	defer cancel()
 	for _, k := range waiting {
-		claimed, err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base), nil)
+		claimed, err := h.sendPickMessage(ctx, s, p, k, base, nil)
 		switch {
 		case err == nil:
 			sent++
@@ -542,7 +541,7 @@ func (h *handler) messagePick(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), setupCallTimeout)
 	defer cancel()
 	olderThan := time.Now().Add(-pickMessageEvery)
-	switch _, err := h.sendPickMessage(ctx, s, p, k, serverName(base), signInURL(base), &olderThan); {
+	switch _, err := h.sendPickMessage(ctx, s, p, k, base, &olderThan); {
 	case errors.Is(err, metadb.ErrPickLeft):
 		writeRefusal(w, errPickLeft)
 		return
@@ -598,5 +597,5 @@ func (h *handler) providerAnnouncement(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(serverName(base), kindName(p), signInURL(base))})
+	writeJSON(w, http.StatusOK, map[string]string{"text": announcementText(base, kindName(p))})
 }

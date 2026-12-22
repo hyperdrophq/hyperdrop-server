@@ -163,13 +163,13 @@ func TestTheControlRoutesShapeTheSync(t *testing.T) {
 	}
 	post(t, base+"/fake/plan", `{"plan":""}`)
 
-	if code := post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write"]}`); code != http.StatusNoContent {
+	if code := post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write","team:read"]}`); code != http.StatusNoContent {
 		t.Fatalf("scopes = %d", code)
 	}
 	if _, err := s.UserGroups(ctx, []string{slacktest.Team}); !errors.Is(err, login.ErrGroupsScope) {
 		t.Fatalf("user groups without the scope = %v", err)
 	}
-	post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write","usergroups:read"]}`)
+	post(t, base+"/fake/scopes", `{"scopes":["users:read","users:read.email","chat:write","usergroups:read","team:read"]}`)
 
 	if code := post(t, base+"/fake/rate-limit", `{"method":"usergroups.list","times":1,"retryAfterSeconds":7}`); code != http.StatusNoContent {
 		t.Fatalf("rate-limit = %d", code)
@@ -287,6 +287,15 @@ func TestNextSignInDeactivateAndMessages(t *testing.T) {
 		Tenants: []string{slacktest.Team}, Endpoints: slack.Endpoints{APIBase: base + "/api/"}})
 	if status, _ := s.Check(context.Background(), login.Identity{Subject: "U0001"}); status != login.StatusDeactivated {
 		t.Fatalf("the directory calls the person %q", status)
+	}
+	if code := post(t, base+"/fake/users/U9/reactivate", ""); code != http.StatusNotFound {
+		t.Fatalf("reactivate nobody = %d", code)
+	}
+	if code := post(t, base+"/fake/users/U0001/reactivate", ""); code != http.StatusNoContent {
+		t.Fatalf("reactivate = %d", code)
+	}
+	if status, err := s.Check(context.Background(), login.Identity{Subject: "U0001"}); err != nil || status != login.StatusMember {
+		t.Fatalf("after reactivation the directory calls the person %q, %v", status, err)
 	}
 	// What the app posts is listed.
 	if err := s.Message(context.Background(), "U0001", "hello"); err != nil {

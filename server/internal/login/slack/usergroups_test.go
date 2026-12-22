@@ -121,7 +121,7 @@ func TestMissingScopeFromTheError(t *testing.T) {
 func TestAnAppWithoutTheGroupScopeKeepsWorking(t *testing.T) {
 	f, _ := setUp(t)
 	f.AddUserGroup(slacktest.Team, "S1", "design", "Design", anna.ID)
-	f.SetScopes("users:read", "users:read.email", "chat:write")
+	f.SetScopes("users:read", "users:read.email", "chat:write", "team:read")
 	s := clocked(f, newClock())
 	if idn, res := signIn(t, f, s); res != login.ResultOK || idn.Subject != anna.ID {
 		t.Fatalf("sign-in %v, %+v", res, idn)

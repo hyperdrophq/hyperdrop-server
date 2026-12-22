@@ -47,6 +47,7 @@ func (s *Server) Drain() {
 	if s.h.push != nil {
 		s.h.push.stop()
 	}
+	s.h.slackEvents.stop()
 	s.h.stopRechecks()
 	s.h.stopSyncs()
 	s.h.stopGroupPasses()
@@ -200,6 +201,7 @@ func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater
 	go h.visits.run(visitFlushInterval)
 	h.startVisitSummaries()
 	h.updates.Start()
+	h.startSlackEvents()
 	h.startRechecks()
 	h.startSyncs()
 	h.startGroupPasses()
@@ -268,6 +270,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	h.auditSwitch = make(chan struct{}, 1)
 	h.recheckGap = recheckGap
+	h.slackEvents.wake = make(chan struct{}, 1)
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
 	}

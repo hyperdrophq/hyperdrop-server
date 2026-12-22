@@ -95,6 +95,7 @@ var routeOrigins = map[string]originClass{
 	"/login/{id}/start":              onApp,
 	"/login/{id}/callback":           onApp,
 	"/login/{id}/acs":                onApp,
+	"/login/{id}/slack-events":       onApp,
 	"/login/{id}/metadata":           onApp,
 	"/scim/v2/ServiceProviderConfig": onApp,
 	"/scim/v2/ResourceTypes":         onApp,

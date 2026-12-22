@@ -419,7 +419,7 @@ func (h *handler) auditProvisioned(name string, groups []metadb.SCIMGroupChange)
 }
 
 // auditMembership records the directory's answer about the account name,
-// found by by (the recheck or the daily sync; SCIM's pushes are recorded by
+// found by by (the recheck, Slack events or the daily sync; SCIM's pushes are recorded by
 // auditSCIMEffect): member-left for a person it does not call a member
 // (leaver) who was one or held a sign-in it ended (left), member-returned
 // for a member whose last recorded answer was not (wasMember false). Any

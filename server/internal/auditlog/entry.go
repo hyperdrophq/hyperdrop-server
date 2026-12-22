@@ -385,7 +385,7 @@ type Uploaded struct {
 }
 
 // MemberChange is a directory member leaving or returning: By names what
-// found it (the recheck, the daily sync or SCIM).
+// found it (the recheck, Slack events, the daily sync or SCIM).
 type MemberChange struct {
 	By string `json:"by"`
 }

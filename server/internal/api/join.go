@@ -14,7 +14,7 @@ import (
 // 404: one line saying the server's files are shared through the HyperDrop
 // app, and where to read more. /join is the steps: get HyperDrop, then a
 // button that opens the app's Join step with this server filled in
-// (joincode.ServerLink; the login and password come from the message). An
+// (joincode.ServerLink). The app offers the server's sign-in methods. An
 // invite's own link is /join with the join code in the URL FRAGMENT, which
 // the browser never sends: the page's script reads it, shows the sign-in
 // and points the same button at the hyperdrop://join link that fills every

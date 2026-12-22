@@ -345,7 +345,8 @@ CREATE TABLE login_providers (
   default_groups TEXT, enabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   verified_at INTEGER, pending_credentials_sealed BLOB, redirect_url TEXT, needs_redirect TEXT, match_done INTEGER,
   setup_link_hash TEXT UNIQUE, setup_link_expires_at INTEGER, unknown_since INTEGER, settings TEXT,
-  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER, scim_match_done INTEGER
+  directory_state TEXT, scim_token_hash TEXT, scim_token_at INTEGER, scim_last_request_at INTEGER, scim_match_done INTEGER,
+  slack_signing_sealed BLOB, slack_signing_at INTEGER
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE login_provider_tenants (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
@@ -356,12 +357,13 @@ CREATE TABLE user_identities (
   subject TEXT NOT NULL,
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   email TEXT, display_name TEXT, bound_at INTEGER NOT NULL,
-  last_check_at INTEGER, last_check TEXT,
+  last_check_at INTEGER, last_check TEXT, slack_event_id TEXT, slack_check_due INTEGER,
   PRIMARY KEY (provider_id, subject), UNIQUE (provider_id, username)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX user_identities_user ON user_identities(username);
 CREATE INDEX user_identities_name ON user_identities(username, display_name);  -- every identity's display name in one index scan, for the accounts search (userspage.go)
 CREATE INDEX user_identities_due ON user_identities(provider_id, last_check_at);
+CREATE INDEX user_identities_slack_due ON user_identities(slack_check_due) WHERE slack_check_due IS NOT NULL;
 CREATE TABLE login_picks (
   provider_id TEXT NOT NULL REFERENCES login_providers ON DELETE CASCADE,
   subject TEXT NOT NULL, display_name TEXT, email TEXT, quota_bytes INTEGER NOT NULL,

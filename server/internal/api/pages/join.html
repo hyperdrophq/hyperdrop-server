@@ -199,7 +199,7 @@
   <p class="eyebrow">HyperDrop server</p>
 {{if .Join}}
   <h1 id="title">Use this server with HyperDrop</h1>
-  <p class="lead" id="lead">Get the app, then sign in with the login and password you were sent.</p>
+  <p class="lead" id="lead">Already have the app? Go straight to step 2.</p>
 
   <ol class="steps">
     <li>
@@ -208,14 +208,14 @@
     </li>
     <li>
       <strong id="join-title">Sign in</strong>
-      <p id="join-hint">Opens HyperDrop with this server filled in; you enter your login and password.</p>
+      <p id="join-hint">Open the app with this server filled in, then choose your sign-in method. If you use Single Sign-On, choose the provider your team uses.</p>
       <a class="btn" id="open-app" href="{{.ServerLink}}">Open in HyperDrop</a>
       <div class="card">
         <div class="row"><span class="k">Server</span><span class="v" id="server">{{.Server}}</span><button type="button" data-copy="server">Copy</button></div>
         <div class="row" id="row-login" hidden><span class="k">Login</span><span class="v" id="login"></span><button type="button" data-copy="login">Copy</button></div>
         <div class="row" id="row-password" hidden><span class="k">Password</span><span class="v" id="password">••••••••••••</span><button type="button" id="reveal">Show</button><button type="button" data-copy="password">Copy</button></div>
       </div>
-      <p>If the button does nothing, HyperDrop is not installed yet: finish step 1.</p>
+      <p id="open-help">If the app doesn’t open, copy the server address and paste it into HyperDrop.</p>
     </li>
   </ol>
 {{else}}
@@ -282,6 +282,7 @@
   var invite = decode(location.hash);
   var values = { server: $('server').textContent };
   if (invite) {
+    $('open-help').textContent = 'If the app doesn’t open, install HyperDrop and open this link in your browser.';
     values = { server: invite.server, login: invite.user, password: invite.password };
     $('title').textContent = invite.device ? 'Sign in on your phone' : 'You\u2019re invited to ' + location.host;
     $('server').textContent = invite.server;

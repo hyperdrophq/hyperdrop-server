@@ -64,6 +64,7 @@ type LoginProvider struct {
 	CreatedAt                                       time.Time
 	VerifiedAt                                      *time.Time
 	HasCredentials, HasPending                      bool
+	HasSlackSigningSecret                           bool
 	NeedsRedirect                                   string // "" = none
 	UnknownSince                                    *time.Time
 	Tenants                                         []LoginTenant
@@ -139,8 +140,8 @@ type SAMLSettings struct {
 	Failure      string `json:"failure,omitempty"`
 }
 
-// ProviderSecrets are a provider's two sealed values.
-type ProviderSecrets struct{ ClientSecret, RosterToken string }
+// ProviderSecrets are a provider's sealed values. The Slack signing secret is optional.
+type ProviderSecrets struct{ ClientSecret, RosterToken, SlackSigningSecret string }
 
 // PendingCredentials are the values waiting for an administrator to prove
 // them: for Slack the three an invited person pasted through a setup link,
@@ -148,12 +149,12 @@ type ProviderSecrets struct{ ClientSecret, RosterToken string }
 // client id and secret with the issuer, label, tenants and settings. At is
 // when they were stored; the store functions ignore the value passed in.
 type PendingCredentials struct {
-	ClientID, ClientSecret, RosterToken string
-	Workspace                           PendingWorkspace
-	Issuer, Label                       string
-	Tenants                             []LoginTenant
-	Settings                            ProviderSettings
-	At                                  time.Time
+	ClientID, ClientSecret, RosterToken, SlackSigningSecret string
+	Workspace                                               PendingWorkspace
+	Issuer, Label                                           string
+	Tenants                                                 []LoginTenant
+	Settings                                                ProviderSettings
+	At                                                      time.Time
 	// Pasted is set on credentials a paste link stored
 	// (StorePendingCredentials) and clear on the administrator's own save
 	// (SavePendingCredentials); either store sets it, whatever it holds.
@@ -172,19 +173,20 @@ type PendingWorkspace struct {
 }
 
 type pendingJSON struct {
-	ClientID       string            `json:"clientId"`
-	ClientSecret   string            `json:"clientSecret"`
-	RosterToken    string            `json:"rosterToken"`
-	TeamID         string            `json:"teamId,omitempty"`
-	TeamName       string            `json:"teamName,omitempty"`
-	EnterpriseID   string            `json:"enterpriseId,omitempty"`
-	EnterpriseName string            `json:"enterpriseName,omitempty"`
-	Issuer         string            `json:"issuer,omitempty"`
-	Label          string            `json:"label,omitempty"`
-	Tenants        []pendingTenant   `json:"tenants,omitempty"`
-	Settings       *ProviderSettings `json:"settings,omitempty"`
-	At             int64             `json:"at"`
-	Pasted         bool              `json:"pasted,omitempty"`
+	ClientID           string            `json:"clientId"`
+	ClientSecret       string            `json:"clientSecret"`
+	RosterToken        string            `json:"rosterToken"`
+	SlackSigningSecret string            `json:"slackSigningSecret,omitempty"`
+	TeamID             string            `json:"teamId,omitempty"`
+	TeamName           string            `json:"teamName,omitempty"`
+	EnterpriseID       string            `json:"enterpriseId,omitempty"`
+	EnterpriseName     string            `json:"enterpriseName,omitempty"`
+	Issuer             string            `json:"issuer,omitempty"`
+	Label              string            `json:"label,omitempty"`
+	Tenants            []pendingTenant   `json:"tenants,omitempty"`
+	Settings           *ProviderSettings `json:"settings,omitempty"`
+	At                 int64             `json:"at"`
+	Pasted             bool              `json:"pasted,omitempty"`
 }
 
 type pendingTenant struct {
@@ -194,7 +196,7 @@ type pendingTenant struct {
 
 func (p PendingCredentials) json(at time.Time) pendingJSON {
 	w := p.Workspace
-	j := pendingJSON{ClientID: p.ClientID, ClientSecret: p.ClientSecret, RosterToken: p.RosterToken, TeamID: w.TeamID,
+	j := pendingJSON{ClientID: p.ClientID, ClientSecret: p.ClientSecret, RosterToken: p.RosterToken, SlackSigningSecret: p.SlackSigningSecret, TeamID: w.TeamID,
 		TeamName: w.Name, EnterpriseID: w.EnterpriseID, EnterpriseName: w.EnterpriseName, Issuer: p.Issuer,
 		Label: p.Label, At: toNS(at), Pasted: p.Pasted}
 	for _, t := range p.Tenants {
@@ -208,7 +210,7 @@ func (p PendingCredentials) json(at time.Time) pendingJSON {
 }
 
 func (j pendingJSON) credentials() PendingCredentials {
-	p := PendingCredentials{ClientID: j.ClientID, ClientSecret: j.ClientSecret, RosterToken: j.RosterToken,
+	p := PendingCredentials{ClientID: j.ClientID, ClientSecret: j.ClientSecret, RosterToken: j.RosterToken, SlackSigningSecret: j.SlackSigningSecret,
 		Workspace: PendingWorkspace{j.TeamID, j.TeamName, j.EnterpriseID, j.EnterpriseName},
 		Issuer:    j.Issuer, Label: j.Label, At: fromNS(j.At), Pasted: j.Pasted}
 	for _, t := range j.Tenants {
@@ -223,7 +225,8 @@ func (j pendingJSON) credentials() PendingCredentials {
 const providerCols = `id, kind, label, issuer, client_id, enterprise_id, auto_create, default_quota_bytes,
 	enabled, created_at, verified_at, client_secret_sealed IS NOT NULL, pending_credentials_sealed IS NOT NULL,
 	needs_redirect, unknown_since, redirect_url, match_done, default_groups, settings, directory_state,
-	scim_token_at, scim_last_request_at, scim_match_done`
+	scim_token_at, scim_last_request_at, scim_match_done,
+	kind = 'slack' AND slack_signing_sealed IS NOT NULL AND verified_at IS NOT NULL AND slack_signing_at IS verified_at`
 
 func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var p LoginProvider
@@ -233,7 +236,7 @@ func scanProvider(row interface{ Scan(...any) error }) (LoginProvider, error) {
 	var verified, unknown, matchDone, scimToken, scimRequest, scimMatch sql.NullInt64
 	err := row.Scan(&p.ID, &p.Kind, &p.Label, &p.Issuer, &clientID, &enterprise, &auto, &p.DefaultQuotaBytes,
 		&enabled, &created, &verified, &hasCreds, &hasPending, &redirect, &unknown, &verifiedRedirect, &matchDone, &groups, &settings, &directory,
-		&scimToken, &scimRequest, &scimMatch)
+		&scimToken, &scimRequest, &scimMatch, &p.HasSlackSigningSecret)
 	if err != nil {
 		return p, err
 	}
@@ -338,10 +341,11 @@ func (db *DB) LoginProviders() (out []LoginProvider, err error) {
 // ProviderSecrets opens the provider's sealed secrets; a provider with none
 // answers empty values. A seal that does not open is volsecret.ErrUnreadable.
 func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
-	var secret, roster []byte
+	var secret, roster, signing []byte
 	err := db.read(func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT client_secret_sealed, roster_token_sealed FROM login_providers WHERE id = ?`, id).
-			Scan(&secret, &roster)
+		return tx.QueryRow(`SELECT client_secret_sealed, roster_token_sealed,
+			CASE WHEN slack_signing_at = verified_at THEN slack_signing_sealed END FROM login_providers WHERE id = ?`, id).
+			Scan(&secret, &roster, &signing)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ProviderSecrets{}, ErrNoSuchProvider
@@ -364,6 +368,13 @@ func (db *DB) ProviderSecrets(id string) (ProviderSecrets, error) {
 		}
 		s.RosterToken = string(b)
 	}
+	if signing != nil {
+		b, err := openLogin(db.loginKey, id+"\x00slack-events", signing)
+		if err != nil {
+			return ProviderSecrets{}, err
+		}
+		s.SlackSigningSecret = string(b)
+	}
 	return s, nil
 }
 
@@ -383,6 +394,17 @@ func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, t
 	if err != nil {
 		return err
 	}
+	// A rollback may change the credentials while leaving additive columns
+	// untouched. Only accept a signing secret from this verification.
+	var signing []byte
+	var signingAt any
+	if s.SlackSigningSecret != "" {
+		signing, err = sealLogin(db.loginKey, id+"\x00slack-events", []byte(s.SlackSigningSecret))
+		if err != nil {
+			return err
+		}
+		signingAt = toNS(now)
+	}
 	roster, err := sealLogin(db.loginKey, id, []byte(s.RosterToken))
 	if err != nil {
 		return err
@@ -401,8 +423,8 @@ func (db *DB) SetProviderCredentials(id, clientID, label, enterpriseID string, t
 		}
 		if _, err := tx.Exec(`UPDATE login_providers SET client_id = ?, label = ?, enterprise_id = ?,
 			client_secret_sealed = ?, roster_token_sealed = ?, verified_at = ?, pending_credentials_sealed = NULL,
-			redirect_url = ?, needs_redirect = NULL WHERE id = ?`, clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now),
-			nullIfEmpty(redirectURL), id); err != nil {
+			slack_signing_sealed = ?, slack_signing_at = ?, redirect_url = ?, needs_redirect = NULL WHERE id = ?`,
+			clientID, label, nullIfEmpty(enterpriseID), secret, roster, toNS(now), signing, signingAt, nullIfEmpty(redirectURL), id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM login_provider_tenants WHERE provider_id = ?`, id); err != nil {
@@ -481,7 +503,8 @@ func (db *DB) ClearProviderCredentials(id string, now time.Time) (signedOut int,
 			return err
 		}
 		if _, err = tx.Exec(`UPDATE login_providers SET client_id = NULL, client_secret_sealed = NULL,
-			roster_token_sealed = NULL, pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
+			roster_token_sealed = NULL, slack_signing_sealed = NULL, slack_signing_at = NULL,
+			pending_credentials_sealed = NULL, verified_at = NULL, redirect_url = NULL,
 			needs_redirect = NULL, enabled = 0, scim_token_hash = NULL, scim_token_at = NULL WHERE id = ?`, id); err != nil {
 			return err
 		}

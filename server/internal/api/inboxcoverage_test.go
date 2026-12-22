@@ -118,10 +118,11 @@ var routeExposure = map[string]inboxExposure{
 	"GET /f/{fileKey}/status":   hidden,
 	"POST /f/{fileKey}/unlock":  hidden,
 	// A company login's pages: the {id} is the login's, never a share's.
-	"GET /login/{id}/start":    notShareScoped,
-	"GET /login/{id}/callback": notShareScoped,
-	"POST /login/{id}/acs":     notShareScoped,
-	"GET /login/{id}/metadata": notShareScoped,
+	"GET /login/{id}/start":         notShareScoped,
+	"GET /login/{id}/callback":      notShareScoped,
+	"POST /login/{id}/acs":          notShareScoped,
+	"POST /login/{id}/slack-events": notShareScoped,
+	"GET /login/{id}/metadata":      notShareScoped,
 	// The SCIM endpoint: its {id} names a pushed person or group, never a share.
 	"GET /scim/v2/ServiceProviderConfig": notShareScoped,
 	"GET /scim/v2/ResourceTypes":         notShareScoped,
