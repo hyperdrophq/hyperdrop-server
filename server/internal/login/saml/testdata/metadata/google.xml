@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://accounts.google.com/o/saml2?idpid=C01abcdef" validUntil="2031-12-06T12:00:00.000Z">
+  <md:IDPSSODescriptor WantAuthnRequestsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:KeyDescriptor use="signing">
+      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+        <ds:X509Data>
+          <ds:X509Certificate>MIICsDCCAZigAwIBAgICA+swDQYJKoZIhvcNAQELBQAwETEPMA0GA1UEAxMGR29vZ2xlMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowETEPMA0GA1UEAxMGR29vZ2xlMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnSSPcFE8CJiYIk1/2YwOvxxV7ScKpMNdHAkI7kaCndDsEnbPwamoEbLw4kzyvo60WxvXXoyunNEk12utROJ050+mrRytxyTLKn2POKqh6s9G4hLsG1lodMBN59Jtz6FZTKuNzfMVvv5oOzXcSqBbNbKHfw/pu+gGFK/M7UQEcQfbkCN+3QyCgRpElw+3J3PQbKrZAt+HZXQVucARg7BjdWF7+GuVefPGXe4cnwrPoS0CVaoT6OLLREwu9adolUD1eFdO4tmtzVx2lW24cILw88BLdrKy6TLYbf0i6KYJ0y9CbrwmKgG0L7ogpdZiGg1OY3o1CbHpO/uB8+lqBwhBaQIDAQABoxIwEDAOBgNVHQ8BAf8EBAMCB4AwDQYJKoZIhvcNAQELBQADggEBAASWeXTCzDiTbI3uRXN9Wo8UVxxct9FZcQSpVAJtsVX2GwMCOwUOgEd8jzmjtuZhFV3H5Rd5fKOZQ/bjjdH3kPwYePga751P+m5wqgQl7fLJzGnP5p9x6kca975fRrhkJYwDZY+nezg9uWcPnzdR/CStrCX2PEpghsTUCj/RxC/xGAVKaeSiv1uhvEsFx4XV/iTXTffvPtMMMa2a1VfkWVn22lSiNP+0MxbP7Fk05IjODti6dNQKFm1ZbhH7DTN5AiKLclgzKAgrXYvDongyXe+2Mynt80koQ1IKLQLODU12EalBgF/s441E5LOtV/IcmxKZIWqcFeJDTV+Zm/H03k4=</ds:X509Certificate>
+        </ds:X509Data>
+      </ds:KeyInfo>
+    </md:KeyDescriptor>
+    <md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat>
+    <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://accounts.google.com/o/saml2/idp?idpid=C01abcdef"/>
+    <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://accounts.google.com/o/saml2/idp?idpid=C01abcdef"/>
+  </md:IDPSSODescriptor>
+</md:EntityDescriptor>
