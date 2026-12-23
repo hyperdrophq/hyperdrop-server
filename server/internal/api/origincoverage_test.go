@@ -52,6 +52,8 @@ func (c originClass) String() string {
 // polls it with a relative fetch(), which cannot follow a 308 cross-origin.
 var routeOrigins = map[string]originClass{
 	// An AI app's endpoint, its discovery and its sign-in.
+	"/mcp/uploads":                          onApp,
+	"/mcp/{key}/uploads":                    onApp,
 	"/mcp":                                  onApp,
 	"/mcp/{key}":                            onApp,
 	"/.well-known/oauth-protected-resource": onApp,

@@ -64,12 +64,14 @@ func (e inboxExposure) String() string {
 var routeExposure = map[string]inboxExposure{
 	// An AI app's endpoint, its discovery and its sign-in name no share:
 	// a tool reads one through the owner's own /api routes.
-	"POST /mcp":         notShareScoped,
-	"POST /mcp/{key}":   notShareScoped,
-	"GET /mcp":          notShareScoped,
-	"GET /mcp/{key}":    notShareScoped,
-	"DELETE /mcp":       notShareScoped,
-	"DELETE /mcp/{key}": notShareScoped,
+	"PUT /mcp/uploads":       notShareScoped,
+	"PUT /mcp/{key}/uploads": notShareScoped,
+	"POST /mcp":              notShareScoped,
+	"POST /mcp/{key}":        notShareScoped,
+	"GET /mcp":               notShareScoped,
+	"GET /mcp/{key}":         notShareScoped,
+	"DELETE /mcp":            notShareScoped,
+	"DELETE /mcp/{key}":      notShareScoped,
 	"GET /.well-known/oauth-protected-resource":           notShareScoped,
 	"GET /.well-known/oauth-protected-resource/mcp":       notShareScoped,
 	"GET /.well-known/oauth-protected-resource/mcp/{key}": notShareScoped,

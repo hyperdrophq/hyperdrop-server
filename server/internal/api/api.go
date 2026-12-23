@@ -278,11 +278,13 @@ type handler struct {
 	countsHook func() error
 	// agentLinks holds the live connect keys and agentCodes the live
 	// authorization codes of AI apps' sign-ins (agentauth.go), in memory
-	// only. agentSwitchUnread records that the AI apps switch could not be
+	// only. agentUploads stages short-lived MCP file replacements.
+	// agentSwitchUnread records that the AI apps switch could not be
 	// read. agentMux is the route table itself, which a tool's in-process
 	// call is served by (mcp.go).
 	agentLinks        agentLinkBook
 	agentCodes        agentCodeBook
+	agentUploads      mcpUploadBook
 	agentSwitchUnread atomic.Bool
 	agentMux          *http.ServeMux
 }
@@ -602,6 +604,8 @@ func (h *handler) routes() http.Handler {
 	// the sign-in page ask Allow alone.
 	mux.HandleFunc("POST /mcp", h.mcpEndpoint)
 	mux.HandleFunc("POST /mcp/{key}", h.mcpEndpoint)
+	mux.HandleFunc("PUT /mcp/uploads", h.mcpEndpoint)
+	mux.HandleFunc("PUT /mcp/{key}/uploads", h.mcpEndpoint)
 	mux.HandleFunc("GET /mcp", h.mcpNotPost)
 	mux.HandleFunc("GET /mcp/{key}", h.mcpNotPost)
 	mux.HandleFunc("DELETE /mcp", h.mcpNotPost)

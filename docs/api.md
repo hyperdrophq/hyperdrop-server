@@ -2384,6 +2384,7 @@ route.
 | Route | |
 |---|---|
 | `POST /mcp`, `POST /mcp/{key}` | The endpoint. Without a valid agent connection → `401 agent-sign-in-required` with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp[/<key>]", scope="hyperdrop"`, which is where an AI app starts. |
+| `PUT /mcp/uploads`, `PUT /mcp/{key}/uploads` | Stage raw bytes using the same agent credential and the `HyperDrop-Upload` header from an MCP Files upload target. Returns `204` on success. Only a matching tool retry can publish the staged file. |
 | `GET /mcp`, `GET /mcp/{key}`, `DELETE /mcp`, `DELETE /mcp/{key}` | `405`: the endpoint keeps no stream and no session. |
 | `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource/mcp/{key}` | RFC 9728. `{"resource","authorization_servers":["<base>"],"scopes_supported":["hyperdrop"],"bearer_methods_supported":["header"],"resource_name":"HyperDrop"}`; `resource` is the address exactly as the app was given it, key included. |
 | `GET /.well-known/oauth-authorization-server` | RFC 8414: the endpoints below, `code` and `authorization_code` only, PKCE `S256` only, public clients only (`none`), and `authorization_response_iss_parameter_supported`. |
@@ -2428,24 +2429,54 @@ body is at most 6 MiB.
 A tool's refusal is a result with `isError: true` whose text is the route's own message and code;
 a tool's arguments are read strictly, so an argument a tool does not have is refused. No tool
 takes or answers a password or a code: a share's password is set in a HyperDrop app (a tool may
-remove one). No tool takes a path on the person's device, since the AI app's cloud holds none of
-their files.
+remove one). No tool accepts a path on the person's device.
+
+`replace_file_content` accepts UTF-8 `text` on every revision. On `2026-07-28`,
+clients declaring `io.modelcontextprotocol/files` upload support may instead
+supply `file` metadata and transfer the bytes in a separate HTTPS PUT. The
+server accepts up to 4 MiB per replacement and 16 KiB of binary arguments.
+To use [MCP Files](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md),
+check `server/discover` and advertise `{"io.modelcontextprotocol/files":{"upload":{}}}`
+in client capability extensions on `tools/list` and `tools/call`. Use the exact
+destination `path` from `show_share`. Supply `file` with `id`, `mimeType` and
+`size` in bytes. Omit inline `data`. A zero-byte file needs no PUT.
+
+For `input_required`, append the returned `/uploads` path to the MCP address.
+Use the supplied headers and the same agent credential. After a successful PUT,
+repeat the tool call with the same arguments and the returned `requestState`.
+Uploads expire in two minutes or on restart. The server stages up to two files
+per account and eight across the server. The retry checks Edit access and the
+original file identifier and hash again before writing.
 
 | Tool | Does |
 |---|---|
 | `server_status` | The account, its role, what it stores and its quota. |
 | `share_text` | Publishes text as a note (1 MB at most), or with `html` an HTML document as a page (4 MB at most). |
-| `read_text` | A note's text. |
+| `replace_file_content` | Replace one existing stored file at `id` and `path` with `text` or a negotiated `file` upload. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
+| `edit_page` | Replaces the complete HTML of the stored entry or sole HTML file, up to 4 MiB. Keeps assets and links. |
+| `read_text` | A plain note's text and file name, up to 256 KiB. |
+| `edit_text` | Replaces the whole plain note in place, up to 256 KiB, preserving its file name, links and access settings. Requires Edit on a note shared with the caller. Marked destructive. |
 | `list_shares` | The account's shares, by part of a name or by a link; with `shared_with_me`, the shares other people shared with it. |
 | `show_share` | One share or inbox with its files. |
-| `find_file` | The shares that hold a file, by part of its name (reads at most 2,000 shares). |
-| `edit_share` | Name, expiry, pin, links on or off, what the View link opens; removes a password. |
+| `find_file` | Finds a share by share or direct file URL, or searches up to 2,000 shares by part of a file name. |
+| `find_people`, `show_share_people` | Visible people and groups, or the recipients and rights visible on one share. |
+| `share_with_people`, `change_share_person`, `unshare_with_people` | Grant, change or revoke access for named people and groups. |
+| `change_share_owner` | Transfer a share the account owns to an exact username. An administrator's agent cannot transfer another account's share. |
+| `edit_share` | Name, expiry, pin, link visibility, what the View link opens and password removal. `apply_in` delays expiry changes or password removal. `cancel` cancels pending changes. |
+| `edit_shares`, `delete_shares` | Change expiry, pinning or links, remove passwords, or delete shares in bulk. Reports per-ID failures. |
 | `delete_share`, `delete_file` | Delete for good. Marked destructive. |
 | `duplicate_share` | A copy with its own links. |
-| `file_link` | Makes or stops [links to one file](#direct-links-to-one-file). |
+| `file_link` | Makes or stops [direct file links](#direct-links-to-one-file) using `paths`, `slugs` or both. |
+| `make_folder`, `remove_folder` | Create or remove an empty folder inside a share. |
 | `move_file` | Moves or renames inside a share. |
 | `create_inbox`, `list_inboxes`, `edit_inbox` | [Receive Inboxes](#receive-inboxes). |
-| `list_server_folders`, `share_server_folder` | [Linked shares](#linked-shares). |
+| `list_server_folders`, `share_server_folder` | Browse and share an allowed server source for [linked shares](#linked-shares). |
+| `add_server_folders`, `edit_server_folder` | Attach live or fixed sources, change selections, hide or show paths, or detach a source. |
+
+`share_text` and `share_server_folder` accept `with` (1 to 50 users or groups with
+`kind`, one of `id` or `name`, optional `level` and `can_share`) and `notify`. A
+successful creation returns the share even if grants fail. Check `people.results`,
+`people.not_added` and `people.error`. Named access and public links are independent.
 
 ## Push notifications
 
@@ -3253,6 +3284,8 @@ administrator.
 | `POST /api/me/agent-links` | token | [The connect address](#the-connect-address) |
 | `POST /mcp` | agent connection | [The protocol](#the-protocol) |
 | `POST /mcp/{key}` | agent connection | [The protocol](#the-protocol) |
+| `PUT /mcp/uploads` | agent connection | [The protocol](#the-protocol) |
+| `PUT /mcp/{key}/uploads` | agent connection | [The protocol](#the-protocol) |
 | `GET /mcp` | none | [Signing in an AI app](#signing-in-an-ai-app) |
 | `GET /mcp/{key}` | none | [Signing in an AI app](#signing-in-an-ai-app) |
 | `DELETE /mcp` | none | [Signing in an AI app](#signing-in-an-ai-app) |

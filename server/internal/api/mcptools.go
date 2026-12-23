@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,22 +30,32 @@ import (
 // agentCall refuses any other, and h.admin refuses an agent connection
 // whatever the route.
 var agentRoutes = map[string]bool{
-	"GET /api/me":                               true,
-	"POST /api/shares":                          true,
-	"GET /api/shares":                           true,
-	"GET /api/shares/{id}":                      true,
-	"PATCH /api/shares/{id}":                    true,
-	"DELETE /api/shares/{id}":                   true,
-	"GET /api/shares/{id}/text":                 true,
-	"PUT /api/shares/{id}/files/{path...}":      true,
-	"DELETE /api/shares/{id}/files/{path...}":   true,
-	"POST /api/shares/{id}/move":                true,
-	"POST /api/shares/{id}/duplicate":           true,
-	"POST /api/shares/{id}/file-links":          true,
-	"DELETE /api/shares/{id}/file-links/{slug}": true,
-	"GET /api/shared-with-me":                   true,
-	"GET /api/sources":                          true,
-	"GET /api/sources/browse":                   true,
+	"POST /api/shares/delete":                      true,
+	"POST /api/shares/edit":                        true,
+	"POST /api/shares/{id}/folders":                true,
+	"DELETE /api/shares/{id}/folders/{path...}":    true,
+	"GET /api/people":                              true,
+	"GET /api/shares/{id}/people":                  true,
+	"POST /api/shares/{id}/people":                 true,
+	"PATCH /api/shares/{id}/people/{kind}/{name}":  true,
+	"DELETE /api/shares/{id}/people/{kind}/{name}": true,
+	"POST /api/shares/{id}/owner":                  true,
+	"GET /api/me":                                  true,
+	"POST /api/shares":                             true,
+	"GET /api/shares":                              true,
+	"GET /api/shares/{id}":                         true,
+	"PATCH /api/shares/{id}":                       true,
+	"DELETE /api/shares/{id}":                      true,
+	"GET /api/shares/{id}/text":                    true,
+	"PUT /api/shares/{id}/files/{path...}":         true,
+	"DELETE /api/shares/{id}/files/{path...}":      true,
+	"POST /api/shares/{id}/move":                   true,
+	"POST /api/shares/{id}/duplicate":              true,
+	"POST /api/shares/{id}/file-links":             true,
+	"DELETE /api/shares/{id}/file-links/{slug}":    true,
+	"GET /api/shared-with-me":                      true,
+	"GET /api/sources":                             true,
+	"GET /api/sources/browse":                      true,
 }
 
 const (
@@ -52,9 +63,9 @@ const (
 	// note's limit in every app, and a page that fits one POST.
 	noteMaxBytes = 1 << 20
 	pageMaxBytes = 4 << 20
-	// findFileMaxShares bounds how many shares find_file reads, and
+	// mcpSearchMaxShares bounds a file or Shared with me search, and
 	// findFileMaxFetches how many of them it reads whole.
-	findFileMaxShares  = 2000
+	mcpSearchMaxShares = 2000
 	findFileMaxFetches = 20
 )
 
@@ -105,6 +116,11 @@ func toolArgs(args []byte, into any) error {
 
 // apiShare is the part of a share row the tools read.
 type apiShare struct {
+	Pending []pendingOut `json:"pending"`
+	Linked  map[string]struct {
+		Fixed  bool `json:"fixed"`
+		Hidden int  `json:"hidden"`
+	} `json:"linked"`
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
 	Entry         string     `json:"entry"`
@@ -144,6 +160,7 @@ type apiShare struct {
 }
 
 type apiFile struct {
+	SHA256     string     `json:"sha256"`
 	Path       string     `json:"path"`
 	Size       int64      `json:"size"`
 	Slug       string     `json:"slug"`
@@ -277,11 +294,21 @@ func (c *mcpCall) shareRow(s apiShare, files bool, limit int, prefix string) map
 		}
 		if len(s.Sources) > 0 {
 			row["server_folders"] = s.Sources
+			if len(s.Linked) > 0 {
+				row["linked"] = s.Linked
+			}
 		}
 		if s.SourceMissing {
 			row["source_missing"] = true
 		}
 		put("expires_at", s.ExpiresAt)
+		if len(s.Pending) > 0 {
+			pending := []map[string]any{}
+			for _, change := range s.Pending {
+				pending = append(pending, map[string]any{"kind": change.Kind, "apply_at": change.ApplyAt, "clear": change.Clear})
+			}
+			row["pending"] = pending
+		}
 	}
 	if s.Rights != nil {
 		row["owner"] = s.Owner
@@ -328,7 +355,7 @@ func (c *mcpCall) shareRow(s apiShare, files bool, limit int, prefix string) map
 }
 
 func (c *mcpCall) fileRow(f apiFile) map[string]any {
-	row := map[string]any{"path": f.Path, "size": f.Size}
+	row := map[string]any{"path": f.Path, "size": f.Size, "slug": f.Slug}
 	if f.Pending {
 		row["pending"] = true
 	}
@@ -429,7 +456,56 @@ func (c *mcpCall) getShare(id string) (apiShare, error) {
 	return s, err
 }
 
+// Each edit needs its own session. A repeated session with the same size
+// is a retry of the previous commit, even if the words have changed.
+func (c *mcpCall) putContent(id, file string, data []byte) error {
+	size := strconv.Itoa(len(data))
+	status, answer, err := c.agentCall("PUT /api/shares/{id}/files/{path...}", sharePath(id, "files", escapeRel(file)), nil,
+		http.Header{"Upload-Session": {"mcp-" + randomURLToken(16)}, "Upload-Range": {"0-" + size}, "Upload-Total": {size},
+			"Content-Type": {"application/octet-stream"}}, data)
+	if err == nil && status != http.StatusCreated {
+		return answerError(status, answer)
+	}
+	return err
+}
+
+// The shared list takes a cursor, not a search term or offset. Count
+// matching rows before slicing, with the same scan budget as find_file.
+func (c *mcpCall) sharedList(filter string, offset, limit int) (any, error) {
+	needle := strings.ToLower(strings.TrimSpace(filter))
+	link, linked := links.ParseShareLink(filter)
+	rows := make([]map[string]any, 0, limit)
+	q := url.Values{"limit": {"100"}}
+	matched := 0
+	for scanned := 0; scanned < mcpSearchMaxShares; scanned += 100 {
+		var page struct {
+			Shares []apiShare `json:"shares"`
+			Next   string     `json:"nextCursor"`
+		}
+		if err := c.call("GET /api/shared-with-me", "/api/shared-with-me", q, nil, &page); err != nil {
+			return nil, err
+		}
+		for _, s := range page.Shares {
+			if linked && s.ID != link.ID || !linked && !strings.Contains(strings.ToLower(s.Name), needle) {
+				continue
+			}
+			if matched >= offset && len(rows) < limit {
+				rows = append(rows, c.shareRow(s, false, 0, ""))
+			}
+			matched++
+		}
+		if page.Next == "" || len(rows) == limit {
+			return map[string]any{"shared_with_me": rows, "offset": offset, "truncated": page.Next != "" || matched-offset > limit}, nil
+		}
+		q.Set("after", page.Next)
+	}
+	return map[string]any{"shared_with_me": rows, "offset": offset, "truncated": true}, nil
+}
+
 var mcpTools = []mcpTool{
+	replaceContentTool(),
+	findPeopleTool(), showPeopleTool(), grantTool(), changePersonTool(), removePeopleTool(), changeOwnerTool(),
+	editPageTool(), folderTool(false), folderTool(true), batchTool(false), batchTool(true), addSourcesTool(), editSourceTool(),
 	{
 		name: "server_status", title: "Server status", readOnly: true,
 		description: "Who is signed in and on which HyperDrop server: the account, its role, how much it stores and its quota.",
@@ -460,8 +536,9 @@ var mcpTools = []mcpTool{
 	{
 		name: "share_text", title: "Share text or a page",
 		description: "Publish text as a share and get its link: a plain note, or with html a whole HTML document served as a page. " +
-			"Give the user the view_url. A password cannot be set here: the user sets one in the HyperDrop app.",
+			"Give the user the view_url. Use with for named recipients and links_enabled:false for private sharing. A password cannot be set here: the user sets one in the HyperDrop app.",
 		schema: obj(map[string]any{
+			"with": peopleSchema(true), "notify": flag("Notify new recipients, default true"),
 			"text":          str("The note's text, or with html the whole HTML document"),
 			"name":          str("The share's name, shown as its title"),
 			"html":          flag("The text is an HTML document, published as a page"),
@@ -470,11 +547,13 @@ var mcpTools = []mcpTool{
 		}, "text", "name"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				Text         string `json:"text"`
-				Name         string `json:"name"`
-				HTML         bool   `json:"html"`
-				Expires      string `json:"expires"`
-				LinksEnabled *bool  `json:"links_enabled"`
+				With         []mcpWith `json:"with"`
+				Notify       *bool     `json:"notify"`
+				Text         string    `json:"text"`
+				Name         string    `json:"name"`
+				HTML         bool      `json:"html"`
+				Expires      string    `json:"expires"`
+				LinksEnabled *bool     `json:"links_enabled"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
@@ -507,19 +586,16 @@ var mcpTools = []mcpTool{
 			if in.LinksEnabled != nil && !*in.LinksEnabled {
 				create["linksOff"] = true
 			}
+			grants, err := c.grants(in.With)
+			if err != nil {
+				return nil, err
+			}
 			var s apiShare
 			if err := c.call("POST /api/shares", "/api/shares", nil, create, &s); err != nil {
 				return nil, err
 			}
 			file := noteFileName(s.Name, ext)
-			size := strconv.Itoa(len(in.Text))
-			status, answer, err := c.agentCall("PUT /api/shares/{id}/files/{path...}", sharePath(s.ID, "files", escapeRel(file)), nil,
-				http.Header{"Upload-Session": {"mcp-" + s.ID}, "Upload-Range": {"0-" + size}, "Upload-Total": {size},
-					"Content-Type": {"application/octet-stream"}}, []byte(in.Text))
-			if err == nil && status != http.StatusCreated {
-				err = answerError(status, answer)
-			}
-			if err != nil {
+			if err := c.putContent(s.ID, file, []byte(in.Text)); err != nil {
 				// A share with no text in it is nothing the user asked for.
 				_ = c.call("DELETE /api/shares/{id}", sharePath(s.ID), nil, nil, nil)
 				return nil, err
@@ -527,7 +603,7 @@ var mcpTools = []mcpTool{
 			if s, err = c.getShare(s.ID); err != nil {
 				return nil, err
 			}
-			row := c.shareRow(s, false, 0, "")
+			row := c.shareCreated(s, grants, in.Notify)
 			row["file"] = file
 			return row, nil
 		},
@@ -554,9 +630,35 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
+		name: "edit_text", title: "Edit a note", destructive: true,
+		description: "Replace a plain note's entire text in place (up to 256 KiB). Read it with read_text first. Keeps existing links and access settings. For a new note use share_text.",
+		schema:      obj(map[string]any{"id": str("The share's id"), "text": str("The complete new text of the note")}, "id", "text"),
+		run: func(c *mcpCall, args []byte) (any, error) {
+			var in struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			}
+			if err := toolArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Text) == "" || int64(len(in.Text)) > textReadMaxBytes {
+				return nil, errors.New("provide the note id and non-empty text of at most 256 KiB")
+			}
+			// This route enforces the note kind, upload state, size and UTF-8.
+			// Never accept a caller-supplied file path or replace an entire share.
+			var note struct {
+				Name string `json:"name"`
+			}
+			if err := c.call("GET /api/shares/{id}/text", sharePath(in.ID, "text"), nil, nil, &note); err != nil {
+				return nil, err
+			}
+			return c.replaceInline(in.ID, note.Name, in.Text)
+		},
+	},
+	{
 		name: "list_shares", title: "List shares", readOnly: true,
 		description: "The user's shares, newest first, each with its links. name_filter matches part of a share's name, or a share's link. " +
-			"shared_with_me lists instead the shares other people shared with the user.",
+			"shared_with_me lists shares other people shared with the user (searches up to 2,000 shares, truncated if more may exist).",
 		schema: obj(map[string]any{
 			"limit":          num("How many to answer, 50 by default, 200 at most"),
 			"offset":         num("How many to skip"),
@@ -579,17 +681,7 @@ var mcpTools = []mcpTool{
 				Total  int        `json:"total"`
 			}
 			if in.SharedWithMe {
-				if err := c.call("GET /api/shared-with-me", "/api/shared-with-me", url.Values{"limit": {strconv.Itoa(limit)}}, nil, &page); err != nil {
-					return nil, err
-				}
-				rows := make([]map[string]any, 0, len(page.Shares))
-				filter := strings.ToLower(in.NameFilter)
-				for _, s := range page.Shares {
-					if filter == "" || strings.Contains(strings.ToLower(s.Name), filter) {
-						rows = append(rows, c.shareRow(s, false, 0, ""))
-					}
-				}
-				return map[string]any{"shared_with_me": rows}, nil
+				return c.sharedList(in.NameFilter, max(in.Offset, 0), limit)
 			}
 			q := url.Values{"limit": {strconv.Itoa(limit)}}
 			if in.Offset > 0 {
@@ -634,10 +726,10 @@ var mcpTools = []mcpTool{
 	},
 	{
 		name: "find_file", title: "Find a file", readOnly: true,
-		description: "Find the user's shares that hold a file, by part of the file's name. Answers each share with the files that matched; " +
+		description: "Find the user's shares that hold a file, by name, share link or direct file link. Answers each share with the files that matched; " +
 			"searched says how many shares were read and truncated that there may be more.",
 		schema: obj(map[string]any{
-			"file_name": str("Part of a file's name or path"),
+			"file_name": str("Part of a file name or path, or a share or file URL"),
 			"limit":     num("How many shares to answer, 20 by default, 100 at most"),
 		}, "file_name"),
 		run: func(c *mcpCall, args []byte) (any, error) {
@@ -654,13 +746,18 @@ var mcpTools = []mcpTool{
 			}
 			limit := clampInt(in.Limit, 20, 100)
 			found := []map[string]any{}
+			link, linked := links.ParseShareLink(in.FileName)
 			searched, fetches, truncated := 0, 0, false
-			for offset := 0; offset < findFileMaxShares && len(found) < limit; {
+			for offset := 0; offset < mcpSearchMaxShares && len(found) < limit; {
 				var page struct {
 					Shares []apiShare `json:"shares"`
 					Total  int        `json:"total"`
 				}
 				q := url.Values{"limit": {"200"}, "offset": {strconv.Itoa(offset)}}
+				if linked {
+					q.Set("q", in.FileName)
+					q.Set("limit", "1")
+				}
 				if err := c.call("GET /api/shares", "/api/shares", q, nil, &page); err != nil {
 					return nil, err
 				}
@@ -669,6 +766,9 @@ var mcpTools = []mcpTool{
 				}
 				for _, s := range page.Shares {
 					searched++
+					if linked && link.ID != "" && s.ID != link.ID {
+						continue
+					}
 					if s.Truncated {
 						// The listing shows a window of a large share's
 						// files; such a share is read whole, a bounded number
@@ -682,11 +782,15 @@ var mcpTools = []mcpTool{
 					}
 					var files []map[string]any
 					for _, f := range s.Files {
-						if strings.Contains(strings.ToLower(f.Path), needle) {
+						matches := strings.Contains(strings.ToLower(f.Path), needle)
+						if linked {
+							matches = link.FileKey == "" || link.FileKey == f.FileKey
+						}
+						if matches {
 							files = append(files, c.fileRow(f))
 						}
 					}
-					if len(files) == 0 {
+					if len(files) == 0 && (!linked || link.FileKey != "") {
 						continue
 					}
 					if len(files) > 50 {
@@ -699,11 +803,14 @@ var mcpTools = []mcpTool{
 						break
 					}
 				}
+				if linked {
+					break
+				}
 				offset += len(page.Shares)
 				if offset >= page.Total {
 					break
 				}
-				if offset >= findFileMaxShares {
+				if offset >= mcpSearchMaxShares {
 					truncated = true
 				}
 			}
@@ -711,15 +818,17 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		name: "edit_share", title: "Edit a share",
+		name: "edit_share", title: "Edit a share", destructive: true,
 		description: "Change a share: rename it, set or remove its expiry, remove its password, pin it, turn its public links off or on, " +
-			"or choose what its link opens. " + descOpens + ". A password is set in the HyperDrop app, not here.",
+			"or schedule expiry or password removal, cancel pending changes, or choose what its link opens. " + descOpens + ". A password is set in the HyperDrop app, not here.",
 		schema: obj(map[string]any{
 			"id":              str("The share's id"),
 			"name":            str("A new name"),
 			"expires":         str(descExpires),
 			"remove_expires":  flag("Remove the expiry"),
 			"remove_password": flag("Remove the password"),
+			"apply_in":        str("Delay expiry or password removal, e.g. 30m or 2d. Other changes apply immediately."),
+			"cancel":          str("Cancel a pending change: expiry, password or all"),
 			"pin":             flag("Pin the share"),
 			"unpin":           flag("Unpin the share"),
 			"links_enabled":   flag("false turns the public links off, true back on"),
@@ -730,18 +839,15 @@ var mcpTools = []mcpTool{
 		}, "id"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				ID             string `json:"id"`
-				Name           string `json:"name"`
-				Expires        string `json:"expires"`
-				RemoveExpires  bool   `json:"remove_expires"`
-				RemovePassword bool   `json:"remove_password"`
-				Pin            bool   `json:"pin"`
-				Unpin          bool   `json:"unpin"`
-				LinksEnabled   *bool  `json:"links_enabled"`
-				Entry          string `json:"entry"`
-				Files          bool   `json:"files"`
-				Direct         bool   `json:"direct"`
-				Media          bool   `json:"media"`
+				ID   string `json:"id"`
+				Name string `json:"name"`
+				mcpChanges
+				ApplyIn string `json:"apply_in"`
+				Cancel  string `json:"cancel"`
+				Entry   string `json:"entry"`
+				Files   bool   `json:"files"`
+				Direct  bool   `json:"direct"`
+				Media   bool   `json:"media"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
@@ -756,26 +862,21 @@ var mcpTools = []mcpTool{
 			if in.Name != "" {
 				patch["name"] = in.Name
 			}
-			switch {
-			case in.RemoveExpires && in.Expires != "", in.Pin && in.Unpin:
-				return nil, errors.New("those two changes contradict each other")
-			case in.RemoveExpires || strings.EqualFold(strings.TrimSpace(in.Expires), "never"):
-				patch["expiresInSeconds"] = 0
-			case in.Expires != "":
-				secs, err := spanSeconds(in.Expires)
-				if err != nil {
-					return nil, err
+			if err := in.patch(patch); err != nil {
+				return nil, err
+			}
+			if in.ApplyIn != "" {
+				if patch["password"] == nil && patch["expiresInSeconds"] == nil {
+					return nil, errors.New("apply_in requires an expiry change or password removal")
 				}
-				patch["expiresInSeconds"] = secs
+				secs, err := spanSeconds(in.ApplyIn)
+				if err != nil || secs == 0 {
+					return nil, errors.New("apply_in needs a positive delay")
+				}
+				patch["applyInSeconds"] = secs
 			}
-			if in.RemovePassword {
-				patch["password"] = ""
-			}
-			if in.Pin || in.Unpin {
-				patch["pinned"] = in.Pin
-			}
-			if in.LinksEnabled != nil {
-				patch["linksOff"] = !*in.LinksEnabled
+			if in.Cancel != "" {
+				patch["cancelPending"] = in.Cancel
 			}
 			if len(patch) == 0 {
 				return nil, errors.New("name at least one change")
@@ -836,43 +937,56 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		name: "file_link", title: "Link to one file",
-		description: "Make a link to one file inside a share, which shows that file alone and never names the share. stop ends such links.",
+		name: "file_link", title: "Link to one file", destructive: true,
+		description: "Make a link to one file inside a share, which shows that file alone and never names the share. Give paths or slugs from show_share. stop ends such links.",
 		schema: obj(map[string]any{
 			"share_id": str("The share's id"),
 			"paths":    strs("The files' paths inside the share"),
+			"slugs":    strs("Stable file identifiers from show_share"),
 			"stop":     flag("Stop the files' links instead of making them"),
-		}, "share_id", "paths"),
+		}, "share_id"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
 				ShareID string   `json:"share_id"`
 				Paths   []string `json:"paths"`
+				Slugs   []string `json:"slugs"`
 				Stop    bool     `json:"stop"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
 			}
-			if len(in.Paths) == 0 || len(in.Paths) > 100 {
+			if len(in.Paths)+len(in.Slugs) == 0 || len(in.Paths)+len(in.Slugs) > 100 {
 				return nil, errors.New("name one to 100 files")
 			}
 			s, err := c.getShare(in.ShareID)
 			if err != nil {
 				return nil, err
 			}
+			pathOf := map[string]string{}
 			slugOf := make(map[string]string, len(s.Files))
 			for _, f := range s.Files {
 				slugOf[f.Path] = f.Slug
+				pathOf[f.Slug] = f.Path
 			}
 			slugs := make([]string, 0, len(in.Paths))
-			pathOf := map[string]string{}
+
 			for _, p := range in.Paths {
 				p = relPath(p)
 				slug, ok := slugOf[p]
 				if !ok {
 					return nil, fmt.Errorf("the share holds no file %q", p)
 				}
-				slugs = append(slugs, slug)
-				pathOf[slug] = p
+				if !slices.Contains(slugs, slug) {
+					slugs = append(slugs, slug)
+				}
+			}
+			for _, slug := range in.Slugs {
+				if slug == "" || pathOf[slug] == "" {
+					return nil, errors.New("unknown file slug")
+				}
+				if !slices.Contains(slugs, slug) {
+					slugs = append(slugs, slug)
+				}
 			}
 			if in.Stop {
 				for _, slug := range slugs {
@@ -880,7 +994,11 @@ var mcpTools = []mcpTool{
 						return nil, err
 					}
 				}
-				return map[string]any{"stopped": in.Paths}, nil
+				paths := []string{}
+				for _, slug := range slugs {
+					paths = append(paths, pathOf[slug])
+				}
+				return map[string]any{"stopped": paths, "stopped_slugs": slugs}, nil
 			}
 			var minted struct {
 				Links []struct {
@@ -894,7 +1012,7 @@ var mcpTools = []mcpTool{
 			out := make([]map[string]any, 0, len(minted.Links))
 			for _, m := range minted.Links {
 				l := links.ForFile(c.base(), m.FileKey)
-				out = append(out, map[string]any{"path": pathOf[m.Slug], "view_url": l.View, "download_url": l.Download})
+				out = append(out, map[string]any{"path": pathOf[m.Slug], "slug": m.Slug, "view_url": l.View, "download_url": l.Download})
 			}
 			return map[string]any{"links": out}, nil
 		},
@@ -1111,8 +1229,9 @@ var mcpTools = []mcpTool{
 	},
 	{
 		name: "share_server_folder", title: "Share a server folder",
-		description: "Share a folder or a file that is already on the server, live and without copying it. " + descOpens + ".",
+		description: "Share a folder or a file that is already on the server, live and without copying it. Use with to grant access to people or groups. " + descOpens + ".",
 		schema: obj(map[string]any{
+			"with": peopleSchema(true), "notify": flag("Notify new recipients, default true"),
 			"server_path":   str("The folder or file, as list_server_folders names it"),
 			"name":          str("The share's name; the folder's own name when omitted"),
 			"expires":       str(descExpires),
@@ -1123,13 +1242,15 @@ var mcpTools = []mcpTool{
 		}, "server_path"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				ServerPath   string `json:"server_path"`
-				Name         string `json:"name"`
-				Expires      string `json:"expires"`
-				LinksEnabled *bool  `json:"links_enabled"`
-				Entry        string `json:"entry"`
-				Files        bool   `json:"files"`
-				Media        bool   `json:"media"`
+				With         []mcpWith `json:"with"`
+				Notify       *bool     `json:"notify"`
+				ServerPath   string    `json:"server_path"`
+				Name         string    `json:"name"`
+				Expires      string    `json:"expires"`
+				LinksEnabled *bool     `json:"links_enabled"`
+				Entry        string    `json:"entry"`
+				Files        bool      `json:"files"`
+				Media        bool      `json:"media"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
@@ -1155,11 +1276,32 @@ var mcpTools = []mcpTool{
 			if in.LinksEnabled != nil && !*in.LinksEnabled {
 				body["linksOff"] = true
 			}
+			grants, err := c.grants(in.With)
+			if err != nil {
+				return nil, err
+			}
 			var s apiShare
 			if err := c.call("POST /api/shares", "/api/shares", nil, body, &s); err != nil {
 				return nil, err
 			}
-			return c.shareRow(s, false, 0, ""), nil
+			return c.shareCreated(s, grants, in.Notify), nil
 		},
 	},
+}
+
+func (c *mcpCall) replaceInline(id, file, content string) (any, error) {
+	return c.replaceContent(id, file, []byte(content))
+}
+
+func (c *mcpCall) replaceContent(id, file string, data []byte) (any, error) {
+	if err := c.putContent(id, file, data); err != nil {
+		return nil, err
+	}
+	s, err := c.getShare(id)
+	if err != nil {
+		return nil, err
+	}
+	row := c.shareRow(s, false, 0, "")
+	row["file"] = file
+	return row, nil
 }

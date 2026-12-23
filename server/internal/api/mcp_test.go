@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // callTool calls one tool over a legacy revision and answers its
@@ -342,5 +344,79 @@ func TestMCPSpeaksEveryRevisionItNames(t *testing.T) {
 	rec = doJSON(t, h, "POST", "/mcp", agent, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "MCP-Protocol-Version", "2031-01-01")
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"supported"`) {
 		t.Fatalf("an unknown revision: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAIAppEditsANoteWithoutChangingItsLinks(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	seedUser(t, db, "bob")
+	agent := connectAgent(t, h, "bob")
+	note := mustTool(t, h, agent, "share_text", `{"name":"Shopping","text":"milk","links_enabled":false,"expires":"2d"}`)
+	id := note["id"].(string)
+	for _, text := range []string{"eggs", "rice", "  café\n"} {
+		args, _ := json.Marshal(map[string]string{"id": id, "text": text})
+		got := mustTool(t, h, agent, "edit_text", string(args))
+		for _, k := range []string{"id", "file", "view_url", "download_url", "links_enabled", "expires_at"} {
+			if got[k] != note[k] {
+				t.Fatalf("changed %s: %v -> %v", k, note, got)
+			}
+		}
+		if read := mustTool(t, h, agent, "read_text", `{"id":"`+id+`"}`); read["text"] != text {
+			t.Fatal(read)
+		}
+	}
+	page := mustTool(t, h, agent, "share_text", `{"name":"Site","text":"<p>page</p>","html":true}`)
+	for _, args := range []string{`{"id":"` + id + `","text":" "}`, `{"id":"` + id + `","text":"` + strings.Repeat("x", 262145) + `"}`, `{"id":"` + page["id"].(string) + `","text":"oops"}`} {
+		if out, refused := callTool(t, h, agent, "edit_text", args); !refused {
+			t.Fatalf("accepted: %v", out)
+		}
+	}
+}
+
+func TestAnAIAppFindsAndEditsANoteSharedWithItOnlyWithEdit(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	seedUser(t, db, "bob")
+	seedUser(t, db, "alice")
+	if err := db.SetWhoSeesWhom(metadb.WhoEveryone, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	owner := connectAgent(t, h, "bob")
+	reader := connectAgent(t, h, "alice")
+	grant := func(id string, rights metadb.Rights) {
+		t.Helper()
+		if added, updated, result, err := db.PutGrants(id, []metadb.GrantInput{grantTo("alice", rights)}, metadb.GrantOpts{By: "bob"}); err != nil || len(added)+len(updated) != 1 {
+			t.Fatalf("grant: %v, %v", result, err)
+		}
+	}
+	note := mustTool(t, h, owner, "share_text", `{"name":"First","text":"old"}`)
+	id := note["id"].(string)
+	grant(id, metadb.Rights{Add: true})
+	args := `{"id":"` + id + `","text":"new"}`
+	if _, refused := callTool(t, h, reader, "edit_text", args); !refused {
+		t.Fatal("Add replaced a note")
+	}
+	if got := mustTool(t, h, reader, "read_text", `{"id":"`+id+`"}`); got["text"] != "old" {
+		t.Fatal(got)
+	}
+	grant(id, metadb.Rights{Edit: true})
+	mustTool(t, h, reader, "edit_text", args)
+	if got := mustTool(t, h, owner, "read_text", `{"id":"`+id+`"}`); got["text"] != "new" {
+		t.Fatal(got)
+	}
+	// Put the original note beyond the first page of grants. Each way of
+	// finding it must follow the cursor before applying the result limit.
+	for range 100 {
+		newer, err := db.CreateShare(metadb.CreateOptions{Name: "Newer", Owner: "bob"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant(newer.ID, metadb.Rights{})
+	}
+	for _, filter := range []string{`"offset":100`, `"name_filter":"first"`, `"name_filter":"` + note["view_url"].(string) + `"`} {
+		got := mustTool(t, h, reader, "list_shares", `{"shared_with_me":true,"limit":1,`+filter+`}`)
+		rows, _ := got["shared_with_me"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != id || got["truncated"] != false {
+			t.Errorf("filter %s: %v", filter, got)
+		}
 	}
 }

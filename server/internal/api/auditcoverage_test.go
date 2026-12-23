@@ -66,12 +66,14 @@ var byteRoutes = map[string]string{
 	// An AI app's endpoint, its discovery and its sign-in. A tool that reads
 	// a file reaches it through the /api route it calls in process, which
 	// writes the entry (apiByteRoutes, the AI app's rows).
-	"POST /mcp":         "none",
-	"POST /mcp/{key}":   "none",
-	"GET /mcp":          "none",
-	"GET /mcp/{key}":    "none",
-	"DELETE /mcp":       "none",
-	"DELETE /mcp/{key}": "none",
+	"PUT /mcp/uploads":       "none",
+	"PUT /mcp/{key}/uploads": "none",
+	"POST /mcp":              "none",
+	"POST /mcp/{key}":        "none",
+	"GET /mcp":               "none",
+	"GET /mcp/{key}":         "none",
+	"DELETE /mcp":            "none",
+	"DELETE /mcp/{key}":      "none",
 	"GET /.well-known/oauth-protected-resource":           "none",
 	"GET /.well-known/oauth-protected-resource/mcp":       "none",
 	"GET /.well-known/oauth-protected-resource/mcp/{key}": "none",
