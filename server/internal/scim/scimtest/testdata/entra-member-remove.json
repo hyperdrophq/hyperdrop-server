@@ -1,0 +1,91 @@
+{
+  "name": "entra-member-remove",
+  "source": "A member removed from a group, in both forms. Microsoft, \"Known issues and resolutions with SCIM 2.0 protocol compliance of the Microsoft Entra user provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility, ms.date 2025-08-25), \"Requests made to remove a group member\": without the aadOptscim062020 flag a Remove on members with a value array, with it a remove on members[value eq \"<id>\"]; Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Update Group [Remove Members]\" and \"[Add Members]\" (204). Between the two removals the scene adds the member back with the documented Add, so each form removes a present member. The user lookup that opens the scene is the matching query the service sends for a user in scope (Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\", initial and incremental cycles, steps 3 to 5: it queries the matching attribute and caches the target id); the scene sends it because it replays on its own and keeps no id from an earlier replay. A cycle that already holds the id sends the later requests alone. The group lookup is the tutorial's documented \"Get Group by displayName\" query; the scene sends it to learn the group's id, because it replays on its own and keeps no id from an earlier replay. When the service sends it before a group update is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?excludedAttributes=members&filter=displayName eq \"{{group:each}}\"",
+      "want": 200,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Remove",
+            "path": "members",
+            "value": [
+              {
+                "value": "{{id:each}}"
+              }
+            ]
+          }
+        ]
+      },
+      "want": 204,
+      "also": [
+        200
+      ],
+      "each": "member"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Add",
+            "path": "members",
+            "value": [
+              {
+                "$ref": null,
+                "value": "{{id:each}}"
+              }
+            ]
+          }
+        ]
+      },
+      "want": 204,
+      "also": [
+        200
+      ],
+      "each": "member"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "remove",
+            "path": "members[value eq \"{{id:each}}\"]"
+          }
+        ]
+      },
+      "want": 204,
+      "also": [
+        200
+      ],
+      "each": "member"
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "name": "authentik-initial",
+  "source": "Recorded in the authentik SCIM rehearsal (platforms/web/e2e/authentik-scim.spec.ts, the e2e run's server answering ghcr.io/goauthentik/server:2026.11.0 on 2026-12-08, every request captured off the wire): a SCIM provider with Authentication mode Static token, the default user and group mappings (\"authentik default SCIM Mapping: User\" and \": Group\"), compatibility mode Default and one group filter, attached to the application as its backchannel provider. Every request carries Authorization: Bearer <token>, Accept and Content-Type application/scim+json and User-Agent authentik@2026.11.0. The full sync a save of the attached provider starts (\"Every save of a SCIM provider sends its full sync\": its schedule is send_on_save; a sync of a provider no application holds logs \"No provider found\" and sends nothing), against an endpoint that holds nobody: the ServiceProviderConfig, then discovery reads one page of Users and one of Groups (count=100, startIndex=1), then a create per person the application's bindings let in, a create per group the group filter names (externalId the authentik group's uuid, here a random UUID; no members), and one PATCH adding every member, one add operation per member in a single request. The default user mapping sends userName (the authentik username), name.formatted (the user's name), name.givenName and name.familyName (the name split at its first space: recorded values here, the same for every person), displayName, active (is_active), emails (one, type \"other\", primary), and authentik adds externalId: the user's uid, the hashed user id an OAuth2/OpenID provider's default Subject mode signs in with as sub. The member PATCH is recorded for two people, so the scene names them a and b. authentik accepts any 2xx (its client raises only on 404, 409, 429, 503 and other errors).",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/ServiceProviderConfig",
+      "want": 200
+    },
+    {
+      "method": "GET",
+      "path": "/Users?count=100&startIndex=1",
+      "want": 200
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?count=100&startIndex=1",
+      "want": 200
+    },
+    {
+      "method": "POST",
+      "path": "/Users",
+      "body": {
+        "userName": "{{person:each.userName}}",
+        "name": {
+          "formatted": "{{person:each.displayName}}",
+          "familyName": "Ortiz",
+          "givenName": "Dana"
+        },
+        "displayName": "{{person:each.displayName}}",
+        "active": true,
+        "emails": [
+          {
+            "value": "{{person:each.email}}",
+            "type": "other",
+            "primary": true
+          }
+        ],
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "externalId": "{{person:each.externalId}}"
+      },
+      "want": 201,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "POST",
+      "path": "/Groups",
+      "body": {
+        "displayName": "{{group:each}}",
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group"
+        ],
+        "externalId": "{{random}}"
+      },
+      "want": 201,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "Operations": [
+          {
+            "op": "add",
+            "path": "members",
+            "value": [
+              {
+                "value": "{{id:a}}"
+              }
+            ]
+          },
+          {
+            "op": "add",
+            "path": "members",
+            "value": [
+              {
+                "value": "{{id:b}}"
+              }
+            ]
+          }
+        ],
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "group"
+    }
+  ]
+}
