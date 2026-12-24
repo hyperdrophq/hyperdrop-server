@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,7 +229,10 @@ func TestAnAIAppRevisesOnlyTheEntryPage(t *testing.T) {
 	}
 	mustTool(t, h, a, "edit_share", args+`,"entry":"index.html"}`)
 	before := mustTool(t, h, a, "show_share", args+"}")
-	mustTool(t, h, a, "edit_page", edit)
+	edited := mustTool(t, h, a, "edit_page", edit)
+	if edited["entry"] != "index.html" || edited["opens"] != "page" || edited["download_kind"] != "zip" || edited["playback_verified"] != false {
+		t.Fatal(edited)
+	}
 	after := mustTool(t, h, a, "show_share", args+"}")
 	if after["entry"] != "index.html" || after["file_count"] != float64(2) {
 		t.Fatal(after)
@@ -243,5 +247,47 @@ func TestAnAIAppRevisesOnlyTheEntryPage(t *testing.T) {
 		if rec.Body.String() != want {
 			t.Fatalf("file %v = %d %q", f, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestMCPServerFolderMatchesPublicView(t *testing.T) {
+	h, db := linkedTestAPIUsers(t)
+	seedUser(t, db, "bob")
+	roots := []string{"photo", "public-share"}
+	if _, err := db.UpdateUser("bob", metadb.Settings{SourceRoots: &roots}); err != nil {
+		t.Fatal(err)
+	}
+	a := connectAgent(t, h, "bob")
+	for _, tc := range []struct {
+		name, args, opens, kind, redirect string
+		missing                           bool
+	}{
+		{"missing with two files", `{"server_path":"photo/2024","entry":"index.html"}`, "listing", "zip", "", true},
+		{"missing with one file", `{"server_path":"photo/2024/a.jpg","entry":"index.html"}`, "file", "file", "/view/", true},
+		{"site", `{"server_path":"public-share","entry":"index.html"}`, "page", "file", "/site/", false},
+		{"gallery", `{"server_path":"photo/2024","media":true}`, "gallery", "zip", "", false},
+		{"direct", `{"server_path":"photo/2024/a.jpg"}`, "file", "file", "/view/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := mustTool(t, h, a, "share_server_folder", tc.args)
+			id := out["id"].(string)
+			rec := doReq(t, h, "GET", "/share/"+id, "", "")
+			if tc.redirect == "" && rec.Code != 200 || tc.redirect != "" && (rec.Code != 302 || !strings.Contains(rec.Header().Get("Location"), tc.redirect)) {
+				t.Fatalf("view returned %d %q", rec.Code, rec.Header().Get("Location"))
+			}
+			if strings.Contains(rec.Body.String(), `id="lb"`) != (tc.opens == "gallery") {
+				t.Fatal("public gallery disagrees with the requested presentation")
+			}
+			shown := mustTool(t, h, a, "show_share", `{"id":"`+id+`","path_prefix":"other"}`)
+			for _, r := range []map[string]any{out, shown} {
+				if r["opens"] != tc.opens || r["download_kind"] != tc.kind || r["playback_verified"] != false {
+					t.Errorf("presentation = %v", r)
+				}
+				adv, _ := r["advisories"].([]any)
+				if slices.Contains(adv, any("entry_missing")) != tc.missing || tc.missing && (r["entry"] != "index.html" || r["view_note"] == nil || len(adv) != 1) {
+					t.Errorf("advice = %v", r)
+				}
+			}
+		})
 	}
 }

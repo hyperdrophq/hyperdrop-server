@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"hyperdrop/core/mcpshare"
 )
 
 // mcpChanges contains only fields permitted for both individual and batch edits.
@@ -95,7 +97,7 @@ func batchTool(remove bool) mcpTool {
 
 func editPageTool() mcpTool {
 	return mcpTool{name: "edit_page", title: "Edit an HTML page", destructive: true,
-		description: "Provide the complete revised HTML (up to 4 MiB). Only the current HTML entry or sole HTML file changes. Other assets and links are preserved. Use edit_text for plain notes.",
+		description: "Provide the complete revised HTML (up to 4 MiB). Only the current HTML entry or sole HTML file changes. Other assets and links are preserved. Use edit_text for plain notes. " + mcpshare.Video + mcpshare.Preview,
 		schema:      obj(map[string]any{"id": str("The page share id"), "html": str("Complete HTML document")}, "id", "html"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {

@@ -176,7 +176,7 @@ func (c *mcpCall) grantPeople(id string, grants []mcpGrant, notify *bool) (map[s
 // The share exists even if the follow-up grant fails. Return its links
 // and the failure so a client does not accidentally create it twice.
 func (c *mcpCall) shareCreated(s apiShare, grants []mcpGrant, notify *bool) map[string]any {
-	row := c.shareRow(s, false, 0, "")
+	row := c.shareResult(s)
 	if len(grants) > 0 {
 		outcome, err := c.grantPeople(s.ID, grants, notify)
 		if err != nil {

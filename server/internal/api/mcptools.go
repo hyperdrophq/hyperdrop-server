@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"hyperdrop/core/links"
+	"hyperdrop/core/mcpshare"
 )
 
 // The tools of the MCP endpoint (mcp.go): what an AI app with no disk and no
@@ -231,19 +232,31 @@ func escapeRel(rel string) string {
 
 func (c *mcpCall) base() string { return c.h.agentIssuer(c.r) }
 
-// opensAs is the answer to "what does the View link open".
-func (s apiShare) opensAs() string {
-	switch {
-	case s.Inbox:
-		return ""
-	case s.Media:
-		return "gallery"
-	case s.Entry != "":
-		return "page"
-	case s.Listing || s.FileCount != 1:
-		return "listing"
+// Keep presentation advice on individual results, out of bulk lists and inboxes.
+func (c *mcpCall) shareResult(s apiShare) map[string]any {
+	return withPresentation(c.shareRow(s, false, 0, ""), s)
+}
+
+func withPresentation(row map[string]any, s apiShare) map[string]any {
+	if s.Inbox || s.SourceMissing {
+		return row
 	}
-	return "file"
+	var p mcpshare.Presentation
+	if s.Truncated || s.FileCount != len(s.Files) {
+		p = mcpshare.Describe(s.Entry, s.Listing, s.Media, s.FileCount, "")
+	} else {
+		p = mcpshare.DescribeManifest(s.Entry, s.Listing, s.Media, s.Files, func(f apiFile) string {
+			return relPath(f.Path)
+		})
+	}
+	row["opens"] = p.Opens
+	row["download_kind"] = p.DownloadKind
+	row["playback_verified"] = p.PlaybackVerified
+	if len(p.Advisories) > 0 {
+		row["advisories"] = p.Advisories
+		row["view_note"] = p.ViewNote
+	}
+	return row
 }
 
 // shareRow is a share as a tool answers it. files says whether its files
@@ -281,7 +294,7 @@ func (c *mcpCall) shareRow(s apiShare, files bool, limit int, prefix string) map
 		}
 		l := links.For(c.base(), s.ID, slugs)
 		row["view_url"], row["download_url"] = l.View, l.Download
-		row["opens"] = s.opensAs()
+		row["opens"] = mcpshare.Opens(s.Entry, s.Listing, s.Media, s.FileCount)
 		row["links_enabled"] = !s.LinksOff
 		if s.Entry != "" {
 			row["entry"] = s.Entry
@@ -536,12 +549,13 @@ var mcpTools = []mcpTool{
 	{
 		name: "share_text", title: "Share text or a page",
 		description: "Publish text as a share and get its link: a plain note, or with html a whole HTML document served as a page. " +
+			"For a site already on the server use share_server_folder with entry. Avoid base64 video and remote resources. " + mcpshare.Preview +
 			"Give the user the view_url. Use with for named recipients and links_enabled:false for private sharing. A password cannot be set here: the user sets one in the HyperDrop app.",
 		schema: obj(map[string]any{
 			"with": peopleSchema(true), "notify": flag("Notify new recipients, default true"),
 			"text":          str("The note's text, or with html the whole HTML document"),
 			"name":          str("The share's name, shown as its title"),
-			"html":          flag("The text is an HTML document, published as a page"),
+			"html":          flag("The text is a complete standalone HTML document for a browser"),
 			"expires":       str(descExpires),
 			"links_enabled": flag("false creates the share with its public links off; default true"),
 		}, "text", "name"),
@@ -721,7 +735,8 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return nil, err
 			}
-			return c.shareRow(s, true, clampInt(in.FileLimit, 200, 1000), strings.Trim(relPath(in.PathPrefix), "/")), nil
+			row := c.shareRow(s, true, clampInt(in.FileLimit, 200, 1000), strings.Trim(relPath(in.PathPrefix), "/"))
+			return withPresentation(row, s), nil
 		},
 	},
 	{
@@ -933,7 +948,7 @@ var mcpTools = []mcpTool{
 			if err := c.call("POST /api/shares/{id}/duplicate", sharePath(in.ID, "duplicate"), nil, body, &s); err != nil {
 				return nil, err
 			}
-			return c.shareRow(s, false, 0, ""), nil
+			return c.shareResult(s), nil
 		},
 	},
 	{
@@ -1229,7 +1244,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		name: "share_server_folder", title: "Share a server folder",
-		description: "Share a folder or a file that is already on the server, live and without copying it. Use with to grant access to people or groups. " + descOpens + ".",
+		description: "Share a folder or a file that is already on the server, live and without copying it. Use with to grant access to people or groups. " + mcpshare.Choice + mcpshare.ServerGallery + mcpshare.Preview + mcpshare.Links,
 		schema: obj(map[string]any{
 			"with": peopleSchema(true), "notify": flag("Notify new recipients, default true"),
 			"server_path":   str("The folder or file, as list_server_folders names it"),
@@ -1238,7 +1253,7 @@ var mcpTools = []mcpTool{
 			"links_enabled": flag("false creates the share with its public links off; default true"),
 			"entry":         str("A page inside the folder the link opens, such as index.html"),
 			"files":         flag("The link opens the file listing"),
-			"media":         flag("The link opens a gallery of the folder's pictures and videos"),
+			"media":         flag("Open a gallery. Unsupported media types are refused. No codec checks or conversion"),
 		}, "server_path"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
@@ -1301,7 +1316,7 @@ func (c *mcpCall) replaceContent(id, file string, data []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	row := c.shareRow(s, false, 0, "")
+	row := c.shareResult(s)
 	row["file"] = file
 	return row, nil
 }

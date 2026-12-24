@@ -32,6 +32,7 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/loginunlock":     true,
 	"hyperdrop/core/sharenotice":     true,
 	"hyperdrop/core/links":           true,
+	"hyperdrop/core/mcpshare":        true,
 	"hyperdrop/core/wirenames":       true,
 }
 

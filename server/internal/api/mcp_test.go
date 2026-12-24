@@ -3,6 +3,9 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +283,24 @@ func TestAnAIAppSeesOnlyItsOwnAccount(t *testing.T) {
 	}
 }
 
+func TestMCPNoIconFromUntrustedHost(t *testing.T) {
+	c := mcpCall{h: &handler{}, r: httptest.NewRequest("POST", "https://untrusted.invalid/mcp/key", nil)}
+	if _, ok := c.serverInfo()["icons"]; ok {
+		t.Error("server without a configured identity advertised a remote icon")
+	}
+}
+
+func checkMCPServerIcon(t *testing.T, raw any) {
+	t.Helper()
+	info, _ := raw.(map[string]any)
+	want := []any{map[string]any{
+		"src": agentTestBase + "/apple-touch-icon.png", "mimeType": "image/png", "sizes": []any{"512x512"},
+	}}
+	if info["name"] != "hyperdrop" || info["title"] != "HyperDrop" || !reflect.DeepEqual(info["icons"], want) {
+		t.Errorf("expected the HyperDrop PNG on the canonical server origin, got %v", info)
+	}
+}
+
 func TestMCPSpeaksEveryRevisionItNames(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
 	seedUser(t, db, "bob")
@@ -300,6 +321,11 @@ func TestMCPSpeaksEveryRevisionItNames(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"protocolVersion":"`+mcpLatestLegacy+`"`) {
 		t.Fatalf("initialize: %s", rec.Body)
 	}
+	var init struct {
+		Result struct{ ServerInfo map[string]any }
+	}
+	unmarshal(t, rec, &init)
+	checkMCPServerIcon(t, init.Result.ServerInfo)
 	if rec = doJSON(t, h, "POST", "/mcp", agent, `{not json`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "-32700") {
 		t.Fatalf("bad JSON: %d %s", rec.Code, rec.Body)
 	}
@@ -324,6 +350,8 @@ func TestMCPSpeaksEveryRevisionItNames(t *testing.T) {
 	if code != 200 || result["resultType"] != "complete" || result["supportedVersions"] == nil {
 		t.Fatalf("discover: %d %v", code, out)
 	}
+	discovery, _ := result["_meta"].(map[string]any)
+	checkMCPServerIcon(t, discovery["io.modelcontextprotocol/serverInfo"])
 	code, out = modern("tools/list", "", meta)
 	if result, _ = out["result"].(map[string]any); code != 200 || result["ttlMs"] == nil || result["resultType"] != "complete" {
 		t.Fatalf("tools/list: %d %v", code, out)
@@ -418,5 +446,44 @@ func TestAnAIAppFindsAndEditsANoteSharedWithItOnlyWithEdit(t *testing.T) {
 		if len(rows) != 1 || rows[0].(map[string]any)["id"] != id || got["truncated"] != false {
 			t.Errorf("filter %s: %v", filter, got)
 		}
+	}
+}
+
+func TestMCPSharingGuidance(t *testing.T) {
+	h, db, _ := newMultiUserAPI(t)
+	seedUser(t, db, "bob")
+	a := connectAgent(t, h, "bob")
+	for _, part := range []string{"Quick Look", "playback", "download_url"} {
+		if !strings.Contains(mcpInstructions, part) {
+			t.Errorf("missing %s", part)
+		}
+	}
+	for _, tool := range mcpTools {
+		if tool.name == "share_server_folder" && (!strings.Contains(tool.description, "unsupported") || !strings.Contains(tool.description, "files:true")) {
+			t.Errorf("missing gallery restriction in %s", tool.description)
+		}
+		switch tool.name {
+		case "share_text", "edit_page", "share_server_folder":
+			if !strings.Contains(tool.description, "Quick Look") || strings.Contains(tool.description, "share_files") {
+				t.Errorf("%s guidance: %s", tool.name, tool.description)
+			}
+		}
+	}
+	page := mustTool(t, h, a, "share_text", `{"name":"Clips","text":"<script>document.body.textContent='clips'</script>","html":true}`)
+	edit := mustTool(t, h, a, "edit_page", `{"id":"`+page["id"].(string)+`","html":"<p>Clips</p>"}`)
+	for _, out := range []map[string]any{page, edit} {
+		viewNote, _ := out["view_note"].(string)
+		if !strings.Contains(viewNote, "Quick Look") {
+			t.Fatal(out)
+		}
+		adv, _ := out["advisories"].([]any)
+		if out["opens"] != "file" || out["entry"] != nil || out["download_kind"] != "file" || out["playback_verified"] != false ||
+			!slices.Equal(adv, []any{"browser_required", "quick_look_html_limited"}) {
+			t.Fatal(out)
+		}
+	}
+	note := mustTool(t, h, a, "share_text", `{"name":"Note","text":"ordinary note"}`)
+	if note["view_note"] != nil || note["advisories"] != nil || note["download_kind"] != "file" {
+		t.Fatal(note)
 	}
 }
