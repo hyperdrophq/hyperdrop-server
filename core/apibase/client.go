@@ -426,6 +426,8 @@ type healthAnswer struct {
 
 // Health asks /api/health, unauthenticated: the server's version, identity
 // and what it offers. It asks every time; CachedHealth asks once per Client.
+// The version is one clean line (accountrule.OneLine), since a terminal
+// prints it and the registry stores it.
 func (c *Client) Health(ctx context.Context) (HealthInfo, error) {
 	var out healthAnswer
 	if err := c.Do(ctx, "GET", "api/health", false, nil, &out); err != nil {
@@ -434,7 +436,7 @@ func (c *Client) Health(ctx context.Context) (HealthInfo, error) {
 	if out.Status != "ok" {
 		return HealthInfo{}, notHyperDrop{fmt.Errorf("unexpected health status %q", out.Status)}
 	}
-	return HealthInfo{Version: out.Version, ServerID: out.ServerID,
+	return HealthInfo{Version: accountrule.OneLine(out.Version), ServerID: out.ServerID,
 		Arch: out.Arch, UpdateOverAPI: out.UpdateOverAPI, Domain: out.Domain,
 		Channel: out.Channel, Platform: out.Platform, Sources: out.Sources, Web: out.Web, AIApps: out.AIApps,
 		LoginProviders: out.LoginProviders}, nil
