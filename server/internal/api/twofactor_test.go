@@ -31,7 +31,12 @@ func nextCode(t *testing.T, secret string) string {
 
 func codeAt(t testing.TB, secret string, offset int64) string {
 	t.Helper()
-	c, err := totp.Code(secret, totp.StepAt(time.Now())+offset)
+	return codeAtTime(t, secret, time.Now(), offset)
+}
+
+func codeAtTime(t testing.TB, secret string, now time.Time, offset int64) string {
+	t.Helper()
+	c, err := totp.Code(secret, totp.StepAt(now)+offset)
 	if err != nil {
 		t.Fatal(err)
 	}

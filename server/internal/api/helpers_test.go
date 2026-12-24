@@ -324,7 +324,10 @@ func confirmTOTPInStore(t testing.TB, db *metadb.DB, name string) (secret string
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovery, err = db.ConfirmTOTP(name, codeAt(t, secret, -1), time.Now())
+	// A second clock read could cross a step boundary and put the
+	// previous step outside the accepted window.
+	now := time.Now()
+	recovery, err = db.ConfirmTOTP(name, codeAtTime(t, secret, now, -1), now)
 	if err != nil {
 		t.Fatal(err)
 	}
