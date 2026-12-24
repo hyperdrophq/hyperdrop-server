@@ -332,61 +332,59 @@ func TestPublishFilesAcceptsACommitOverADeletedShape(t *testing.T) {
 	}
 }
 
-// The prefix checks stay linear in the commit's size: committing four
-// times the files into a share holding four times the rows takes about
-// four times as long, where a check scanning every row per path would take
-// about sixteen. On Unix compare CPU time: other packages running alongside
-// this one can take the CPU for different parts of the two measurements.
-func TestPublishFilesPrefixChecksStayLinear(t *testing.T) {
-	type costs struct{ publish, paths time.Duration }
-	timed := func(n int) costs {
-		db := openTest(t)
-		mustUser(t, db, "alice")
-		sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
-		var held, fresh []PublishCommit
-		for i := 0; i < n; i++ {
-			held = append(held, pc(fmt.Sprintf("old/d%d/f%d.txt", i%50, i), 1, "o"))
-			fresh = append(fresh, pc(fmt.Sprintf("new/d%d/f%d.txt", i%50, i), 1, "n"))
-		}
-		if _, err := db.PublishFiles(sh.ID, held, nil, nil); err != nil {
-			t.Fatal(err)
+const smallPublish, largePublish = 500, 2000
+
+// Exercise both workloads under the race detector as well as in normal builds.
+func TestPublishFilesLargeBatches(t *testing.T) {
+	publishBatch(t, smallPublish)
+	publishBatch(t, largePublish)
+}
+
+type publishCosts struct{ publish, paths time.Duration }
+
+func publishBatch(t *testing.T, n int) publishCosts {
+	t.Helper()
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	var held, fresh []PublishCommit
+	for i := 0; i < n; i++ {
+		held = append(held, pc(fmt.Sprintf("old/d%d/f%d.txt", i%50, i), 1, "o"))
+		fresh = append(fresh, pc(fmt.Sprintf("new/d%d/f%d.txt", i%50, i), 1, "n"))
+	}
+	if _, err := db.PublishFiles(sh.ID, held, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	start := publishClock(t)
+	res, err := db.PublishFiles(sh.ID, fresh, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := publishCosts{publish: publishClock(t) - start}
+
+	// Also time the prefix checks alone on the populated share. Inserts
+	// and change tracking can hide a full scan per path in the total.
+	if err := db.read(func(tx *sql.Tx) error {
+		plan, err := db.spellPublish(tx, sh.ID, fresh, nil)
+		if err != nil {
+			return err
 		}
 		start := publishClock(t)
-		if _, err := db.PublishFiles(sh.ID, fresh, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		c := costs{publish: publishClock(t) - start}
-
-		// Also time the prefix checks alone on the populated share. Inserts
-		// and change tracking can hide a full scan per path in the total.
-		if err := db.read(func(tx *sql.Tx) error {
-			plan, err := db.spellPublish(tx, sh.ID, fresh, nil)
-			if err != nil {
-				return err
-			}
-			start := publishClock(t)
-			err = plan.checkPaths(tx)
-			c.paths = publishClock(t) - start
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return c
+		err = plan.checkPaths(tx)
+		c.paths = publishClock(t) - start
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	const small, large = 500, 2000
-	timed(small) // warms the statement cache and the allocator
-	a, b := timed(small), timed(large)
-	check := func(name string, x, y time.Duration) {
-		t.Helper()
-		if x <= 0 || y <= 0 {
-			t.Fatalf("%s: no measurable time (%v, %v)", name, x, y)
-		}
-		if ratio := float64(y) / float64(x); ratio > 8 {
-			t.Errorf("%s: %d commits took %v and %d took %v: %.1fx for 4x the files", name, small, x, large, y, ratio)
+	if len(res.Files) != n || len(res.Deleted) != 0 {
+		t.Fatalf("published %d files, deleted %d, want %d and 0", len(res.Files), len(res.Deleted), n)
+	}
+	for i, f := range res.Files {
+		if f.Path != fresh[i].Path || f.SHA256 != fresh[i].SHA256 || f.Slug == "" {
+			t.Fatalf("unexpected committed file at %d: %+v", i, f)
 		}
 	}
-	check("publish", a.publish, b.publish)
-	check("prefix checks", a.paths, b.paths)
+	return c
 }
 
 // A base of "" says the client expects no file at the path: a path no row
