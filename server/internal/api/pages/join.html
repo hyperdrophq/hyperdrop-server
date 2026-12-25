@@ -240,8 +240,8 @@
   // this page is the only reader. A hdjoin2 code carries a one-time invite
   // (the button signs in by spending it; the login and password are in the
   // message), a hdjoin1 code carries the sign-in itself, a hdjoin3 code is a
-  // device link a signed-in desktop minted for a phone (no password or
-  // token: the desktop approves the sign-in). Each is
+  // device link a signed-in computer or phone minted for another phone (no
+  // password or token: that device approves the sign-in). Each is
   // presented only for the server it is served from, so a link that names
   // another server's sign-in under this domain shows nothing and opens
   // nothing. Without a code the page is the server's front door: the
@@ -290,7 +290,7 @@
     $('open-app').href = 'hyperdrop://join?code=' + encodeURIComponent(invite.code);
     if (invite.device) {
       $('lead').textContent = 'Open this page on the phone you are signing in, or scan the code with the HyperDrop app.';
-      $('join-hint').textContent = 'Opens HyperDrop on this phone; your desktop approves the sign-in.';
+      $('join-hint').textContent = 'Opens HyperDrop on this phone; your other device approves the sign-in.';
     } else if (invite.invite) {
       $('lead').textContent = 'This link signs you in once, as soon as HyperDrop is installed. Your login and password are in the message that sent you here: keep them for your other devices.';
       $('join-hint').textContent = 'Signs you in on this device; nothing to type.';

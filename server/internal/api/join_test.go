@@ -82,6 +82,8 @@ func TestTheJoinPageOpensADeviceLink(t *testing.T) {
 		"'hdjoin3.'",
 		"Sign in on your phone",
 		"Open this page on the phone you are signing in, or scan the code with the HyperDrop app.",
+		// A phone or a computer may have shown the code.
+		"Opens HyperDrop on this phone; your other device approves the sign-in.",
 		"typeof c.i !== 'string'",
 		"typeof c.l !== 'string'",
 		`id="row-login" hidden`,
