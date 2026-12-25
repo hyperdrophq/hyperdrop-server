@@ -68,9 +68,10 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     if [ -n "${HYPERDROP_LINUX_SERVER_DIR:-}" ] && [ -z "$goarm" ] && [ -s "$prebuilt" ]; then
         cp "$prebuilt" "$work/payload/bin/hyperdrop-server"
     else
+        (cd ../../server && go run ./cmd/webinput "$work")
         (cd ../../server && env CGO_ENABLED=0 GOOS=linux "GOARCH=$goarch" \
             ${goarm:+"GOARM=$goarm"} \
-            go build -trimpath -buildvcs=false -ldflags="-s -w$stamp" \
+            go build -trimpath -buildvcs=false -overlay="$work/overlay.json" -ldflags="-s -w$stamp" \
             -o "$work/payload/bin/hyperdrop-server" .)
     fi
     # --no-xattrs: macOS tar otherwise records each file's extended

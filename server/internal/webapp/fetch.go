@@ -75,7 +75,7 @@ type Fetcher struct {
 	run    sync.Mutex // one run at a time
 	mu     sync.Mutex
 	status FetchStatus
-	policy Policy
+	cancel context.CancelFunc
 	nudge  chan struct{}
 
 	// The schedule: the first run firstDelay after Start, then every `every`
@@ -94,42 +94,25 @@ func NewFetcher(st *Store, base string, client *http.Client) *Fetcher {
 	hc.CheckRedirect = selfupdate.SameOrigin(base)
 	return &Fetcher{
 		st: st, base: base, http: &hc, nudge: make(chan struct{}, 1),
-		firstDelay: 30 * time.Second, every: 24 * time.Hour, spread: time.Hour,
+		firstDelay: 30 * time.Second, every: 15 * time.Minute, spread: 5 * time.Minute,
 	}
 }
 
-// Trigger is why the Start loop is about to fetch.
-type Trigger int
+// Available reports whether the operator configured a manifest source.
+func (f *Fetcher) Available() bool { return f != nil && f.base != "" }
 
-const (
-	// TriggerBoot is the first run after Start.
-	TriggerBoot Trigger = iota + 1
-	// TriggerDaily is each later scheduled run.
-	TriggerDaily
-	// TriggerAsked is a Nudge: an administrator's act asked for a fetch.
-	TriggerAsked
-)
-
-// Policy decides whether the Start loop fetches for a trigger.
-type Policy interface {
-	// Allow reports whether a run for t goes ahead.
-	Allow(t Trigger) bool
-	// Fetched is called after a run that returned no error.
-	Fetched()
-}
-
-// SetPolicy sets the policy the Start loop consults before each run; nil
-// fetches on every trigger. Run itself is unconditional.
-func (f *Fetcher) SetPolicy(p Policy) {
-	f.mu.Lock()
-	f.policy = p
-	f.mu.Unlock()
-}
-
-func (f *Fetcher) currentPolicy() Policy {
+// SetAutomatic applies the persisted choice. Cancel a running download on
+// opt-out. The store also checks the choice under its install lock.
+func (f *Fetcher) SetAutomatic(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.policy
+	if !on {
+		if f.cancel != nil {
+			f.cancel()
+		}
+		f.status = FetchStatus{}
+	}
+	f.st.setAutomatic(on)
 }
 
 // Start runs the fetch on its schedule until ctx ends, and whenever Nudge
@@ -145,30 +128,14 @@ func (f *Fetcher) Start(ctx context.Context) {
 		}
 		return wait
 	}
-	boot := true
-	go fetchloop.Loop(ctx, f.firstDelay, next, f.nudge, func(nudged bool) {
-		trigger := TriggerDaily
-		switch {
-		case nudged:
-			trigger = TriggerAsked
-		case boot:
-			trigger = TriggerBoot
-		}
-		boot = false
-		p := f.currentPolicy()
-		if p == nil || p.Allow(trigger) {
-			if err := f.Run(ctx); err != nil {
-				if ctx.Err() == nil {
-					log.Printf("web client: %v", err)
-				}
-			} else if p != nil {
-				p.Fetched()
-			}
+	go fetchloop.Loop(ctx, f.firstDelay, next, f.nudge, func(bool) {
+		if err := f.Run(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("web client: %v", err)
 		}
 	})
 }
 
-// Nudge runs a fetch now, as TriggerAsked.
+// Nudge requests a check. It never overrides the administrator’s policy.
 func (f *Fetcher) Nudge() {
 	select {
 	case f.nudge <- struct{}{}:
@@ -192,6 +159,15 @@ func (f *Fetcher) Run(ctx context.Context) error {
 	}
 	f.run.Lock()
 	defer f.run.Unlock()
+	f.mu.Lock()
+	if !f.st.Automatic() {
+		f.mu.Unlock()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	f.cancel = cancel
+	f.mu.Unlock()
+	defer cancel()
 
 	body, err := f.get(ctx, f.base+"releases.json", maxManifest)
 	if err == nil {
@@ -199,6 +175,11 @@ func (f *Fetcher) Run(ctx context.Context) error {
 		if m, err = webbundle.ParseManifest(body); err == nil {
 			r, ok := webbundle.Pick(m, f.st.contract)
 			f.mu.Lock()
+			if ctx.Err() != nil {
+				f.cancel = nil
+				f.mu.Unlock()
+				return nil
+			}
 			f.status.CheckedAt, f.status.Latest = time.Now(), ""
 			if ok {
 				f.status.Latest = r.Version
@@ -216,6 +197,11 @@ func (f *Fetcher) Run(ctx context.Context) error {
 		err = fmt.Errorf("fetching the web version from %s: %w", f.base, err)
 	}
 	f.mu.Lock()
+	f.cancel = nil
+	if ctx.Err() != nil {
+		f.mu.Unlock()
+		return nil
+	}
 	f.status.Failed = ""
 	if err != nil {
 		f.status.Failed = err.Error()
@@ -231,7 +217,7 @@ func (f *Fetcher) Run(ctx context.Context) error {
 // went back a minor. An admin's PUT /api/server/web installs through the
 // Store and may install an older bundle.
 func (f *Fetcher) keeps(r webbundle.Release) (Installed, bool) {
-	cur, ok := f.st.installed()
+	cur, ok := f.st.Current()
 	if !ok {
 		return Installed{}, false
 	}

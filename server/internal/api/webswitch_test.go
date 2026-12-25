@@ -316,7 +316,7 @@ func TestSignOutIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestWebSwitchOnNudgesTheFetch(t *testing.T) {
+func TestWebSwitchOnNudgesAnOptedInFetch(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -331,8 +331,10 @@ func TestWebSwitchOnNudgesTheFetch(t *testing.T) {
 	fetcher := webapp.NewFetcher(st, srv.URL+"/", srv.Client())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	backend := testBackendAt(t, dir)
+	webNoErr(t, backend.DB.SetSetting(webPolicyKey, "automatic"))
+	hd := newHandler(backend, "2.0.0", testDomain(t), nil, Deployment{Web: st, WebFetcher: fetcher})
 	fetcher.Start(ctx)
-	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{Web: st, WebFetcher: fetcher})
 	h := hd.routes()
 	if rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"webApp":false}`); rec.Code != 200 {
 		t.Fatalf("off: %d %s", rec.Code, rec.Body)

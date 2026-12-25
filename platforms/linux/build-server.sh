@@ -48,6 +48,10 @@ have=$(cd "$root/server" && go env GOVERSION) || {
   exit 1
 }
 
+# Prepare once on the host, before cross-compiling either architecture.
+web=$(mktemp -d)
+trap 'rm -rf "$web"' EXIT
+(cd "$root/server" && GOARCH=$(go env GOHOSTARCH) GOOS=$(go env GOHOSTOS) go run ./cmd/webinput "$web")
 for arch in "$@"; do
   case "$arch" in
     amd64 | arm64) ;;
@@ -55,7 +59,7 @@ for arch in "$@"; do
   esac
   bin="$out/hyperdrop-server-linux-$arch"
   echo "==> building hyperdrop-server linux/$arch with $toolchain"
-  (cd "$root/server" && GOARCH="$arch" go build -trimpath -buildvcs=false \
+  (cd "$root/server" && GOARCH="$arch" go build -trimpath -buildvcs=false -overlay="$web/overlay.json" \
     -ldflags='-s -w -X main.official=true' -o "$bin" .)
   # -n: no name and no timestamp in the header.
   gzip -9 -n -c "$bin" >"$bin.gz"

@@ -24,6 +24,7 @@ import (
 )
 
 type handler struct {
+	webPolicyMu sync.Mutex // serialize the persisted choice, activation and audit entry
 	// linkAddrs holds the address each claimed device link was claimed
 	// from, in memory only, for the minting desktop to show.
 	linkAddrs linkAddrBook

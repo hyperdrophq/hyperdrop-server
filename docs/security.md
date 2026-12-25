@@ -477,12 +477,10 @@ manifest answers (the release site, or anyone who can impersonate it over TLS) c
 install anything unsigned or older, but can withhold a release: a server shown an old manifest
 neither installs nor reminds its administrators of anything newer.
 
-**The web client** a server serves at `/app` is a signed bundle too, and it is installed the same
-way: the server reads the web release manifest about once a day where automatic updates are on, and on a
-server with them off once per server version and when an administrator asks (turning the web client
-on, turning automatic updates on, or Update Server answering "already current"), and installs a bundle only when
-its Ed25519 signature verifies against the keys in `core/webbundle` for that version, build,
-contract and archive. A bundle is data the server serves, not a program it runs.
+**The web client** bundled with each server is signed with a web release key and included in the signed
+server binary. Its version, build, contract, size and digest are verified before extraction. From
+1.15 an administrator may separately allow automatic web updates. Only these servers check
+for newer compatible signed web clients between server releases.
 
 ## The release keys
 
@@ -492,7 +490,7 @@ into the binary it runs:
 | Key | Signs | Trusted from | Installed without an administrator |
 |---|---|---|---|
 | Server release key | server binaries | `server/internal/updatesig` | only on a server whose automatic updates are on |
-| Web release key | web client bundles | `core/webbundle` | where automatic updates are on, and on a server with them off once per server version and when an administrator asks |
+| Web release key | web client bundles | `core/webbundle` | with a server release, or independently when an administrator opts in |
 
 The private halves are kept on HyperDrop's release machine and its backup, never in this
 repository, a CI system or the website's host, which receives only the signatures. A rotation adds
@@ -505,8 +503,9 @@ runs, and there is no revocation list yet. A stolen server key could sign a bina
 newer than the one a server runs; a stolen web key could sign a web client that runs on the app's
 origin for everyone who opens `/app`. To reach a server, the thief also needs a way to deliver it:
 control of the site a server reads its release manifests and files from (`HYPERDROP_SERVER_RELEASES`,
-`HYPERDROP_WEB_RELEASES`, by default gethyperdrop.com), which would put the forgery on every server
-that reads it within about a day (the server binary only where automatic updates are on, the web client only where automatic updates are on, and on a server with them off once per server version), or an administrator persuaded to upload it. Because the server
+`HYPERDROP_WEB_RELEASES`, by default gethyperdrop.com), where each automatic updater follows its own policy.
+Server updates run daily. Independent web updates check every 15–20 minutes on opted-in servers.
+A web signature alone cannot replace the client pinned in an approved server binary. Because the server
 refuses a version older than its own, a server that installed a forged high version also refuses
 every genuine release after it. HyperDrop would announce a compromise through a GitHub security
 advisory and on gethyperdrop.com, and publish a release that no longer trusts the stolen key.

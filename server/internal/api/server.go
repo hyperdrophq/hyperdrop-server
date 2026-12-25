@@ -61,14 +61,9 @@ func (s *Server) Drain() {
 	s.h.copies.stop(copyStopWait)
 }
 
-// RereadSelfUpdate checks for a release and for the web client now when
-// automatic updates are on: the operator's auto-update command turned the
-// switch in the database.
+// RereadSelfUpdate reloads only the server binary update preference.
 func (s *Server) RereadSelfUpdate() {
 	s.h.updates.Reread()
-	if auto, err := selfupdate.AutoIn(s.h.db); err == nil && auto {
-		s.h.nudgeWebFetch()
-	}
 }
 
 // Deployment is where this server is INSTALLED, as distinct from what it
@@ -152,7 +147,7 @@ type Deployment struct {
 	WebFailed string
 	// WebFetcher fetches the web client's bundle into Web from the web
 	// release manifest; nil when nothing fetches. The handler sets its
-	// policy (webFetchPolicy), and an administrator's act nudges it.
+	// independent update policy, and an administrator's act nudges it.
 	WebFetcher *webapp.Fetcher
 	// Slack is where the company login reaches Slack; the zero value is
 	// slack.Production().
@@ -295,9 +290,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		Stage:    h.stageRelease,
 		Keys:     updatesig.TrustedKeys,
 	})
-	if dep.WebFetcher != nil {
-		dep.WebFetcher.SetPolicy(webFetchPolicy{h})
-	}
+	h.loadWebPolicy()
 	if dep.PushRelay != "" {
 		var collapseKey []byte
 		if b.FS != nil {

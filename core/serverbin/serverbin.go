@@ -201,7 +201,23 @@ func BuildServerBinary(dir, goarch string) ([]byte, error) {
 	out.Close()
 	defer os.Remove(outPath)
 
-	args := append(append([]string{"build"}, ReleaseBuildFlags...), "-o", outPath, ".")
+	args := append([]string{"build"}, ReleaseBuildFlags...)
+	// Older release checkouts have no web input. Their original build
+	// must remain usable for version-skew tests and recovery.
+	if _, err := os.Stat(filepath.Join(dir, "cmd", "webinput")); !errors.Is(err, os.ErrNotExist) {
+		tmp, err := os.MkdirTemp("", "hyperdrop-web-input-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		prepare := exec.Command("go", "run", "./cmd/webinput", tmp)
+		prepare.Dir = dir
+		if output, err := prepare.CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("preparing web client: %w: %s", err, output)
+		}
+		args = append(args, "-overlay="+filepath.Join(tmp, "overlay.json"))
+	}
+	args = append(args, "-o", outPath, ".")
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), ReleaseBuildEnv...), "GOARCH="+goarch)
