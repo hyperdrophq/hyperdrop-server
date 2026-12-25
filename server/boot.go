@@ -844,6 +844,14 @@ func prepareServices(bc bootConfig) webClient {
 	if wc.DevDir != "" {
 		log.Printf("serving the web version unsigned from %s (HYPERDROP_WEB_DEV_DIR)", wc.DevDir)
 		web.UseDevDir(wc.DevDir)
+	} else if err := web.LoadBundled(); err != nil {
+		// Never fall back to an unrelated cached client on verification failure.
+		log.Printf("the bundled web client is unavailable: %v", err)
+		return webClient{failed: err.Error()}
+	} else if official == "true" && web.BundledVersion() == "" {
+		const missing = "official server build is missing its bundled web client"
+		log.Print(missing)
+		return webClient{failed: missing}
 	}
 	return webClient{store: web, fetcher: webapp.NewFetcher(web, wc.Base, nil)}
 }

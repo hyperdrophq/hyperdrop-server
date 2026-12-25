@@ -32,6 +32,7 @@ var publicCore = map[string]bool{
 	"hyperdrop/core/serverrelease":   true,
 	"hyperdrop/core/serversig":       true,
 	"hyperdrop/core/signinannounce":  true,
+	"hyperdrop/core/webbundle":       true,
 	"hyperdrop/core/wirenames":       true,
 }
 

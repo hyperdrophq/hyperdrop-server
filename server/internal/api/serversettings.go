@@ -172,10 +172,11 @@ func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
 // audit-log-unavailable.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoUpdate       *bool `json:"autoUpdate"`
-		WebApp           *bool `json:"webApp"`
-		DesktopSignIn    *bool `json:"desktopSignIn"`
-		RequireTwoFactor *bool `json:"requireTwoFactor"`
+		AutoUpdate       *bool   `json:"autoUpdate"`
+		WebApp           *bool   `json:"webApp"`
+		WebUpdatePolicy  *string `json:"webUpdatePolicy"`
+		DesktopSignIn    *bool   `json:"desktopSignIn"`
+		RequireTwoFactor *bool   `json:"requireTwoFactor"`
 		// DefaultGroups are the group ids a new account joins.
 		DefaultGroups *[]string `json:"defaultGroups"`
 		// CodeSignIn allows an app with no browser to sign in by a typed
@@ -197,12 +198,14 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
-	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
-		in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil && in.AuditLog == nil && in.AuditRetentionDays == nil &&
-		in.AIApps == nil) ||
+	badPolicy := in.WebUpdatePolicy != nil && *in.WebUpdatePolicy != "server" && *in.WebUpdatePolicy != "automatic"
+	if err != nil || badPolicy ||
+		(in.AutoUpdate == nil && in.WebApp == nil && in.WebUpdatePolicy == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
+			in.DefaultGroups == nil && in.CodeSignIn == nil && in.WhoSeesWhom == nil && in.AuditLog == nil && in.AuditRetentionDays == nil &&
+			in.AIApps == nil) ||
 		(in.WhoSeesWhom != nil && !validWhoSeesWhom(*in.WhoSeesWhom)) ||
 		(in.AuditRetentionDays != nil && !validAuditRetention(*in.AuditRetentionDays)) {
-		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone", "auditLog": true or false, "auditRetentionDays": 30 to 3650, "aiApps": true or false}, at least one of them`)
+		writeInvalidBody(w, err, `expected {"autoUpdate": true or false, "webApp": true or false, "webUpdatePolicy": "server" or "automatic", "desktopSignIn": true or false, "requireTwoFactor": true or false, "defaultGroups": ["<group id>", ...], "codeSignIn": true or false, "whoSeesWhom": "nobody", "group" or "everyone", "auditLog": true or false, "auditRetentionDays": 30 to 3650, "aiApps": true or false}, at least one of them`)
 		return
 	}
 	auditOn := in.AuditLog != nil && *in.AuditLog
@@ -212,6 +215,10 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "audit-log-off", why)
 			return
 		}
+	}
+	if in.WebUpdatePolicy != nil && (h.dep.WebFetcher == nil || (*in.WebUpdatePolicy == "automatic" && !h.dep.WebFetcher.Available())) {
+		writeErrorCode(w, http.StatusConflict, "web-unavailable", "Independent web updates are unavailable on this server.")
+		return
 	}
 	if in.AutoUpdate != nil {
 		if why := h.updates.Unsupported(); why != "" {
@@ -241,16 +248,17 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.WebUpdatePolicy != nil {
+		h.webPolicyMu.Lock()
+		defer h.webPolicyMu.Unlock()
+	}
 	named := settingFields{in.AutoUpdate != nil, in.WebApp != nil, in.DesktopSignIn != nil, in.RequireTwoFactor != nil,
-		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil, in.AIApps != nil}
+		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil, in.AIApps != nil, in.WebUpdatePolicy != nil}
 	before := h.auditSettingValues(named)
 	if in.AutoUpdate != nil {
 		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
 			writeRefusal(w, err)
 			return
-		}
-		if *in.AutoUpdate {
-			h.nudgeWebFetch()
 		}
 	}
 	if in.WebApp != nil {
@@ -291,6 +299,12 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.WhoSeesWhom != nil {
 		if err := h.db.SetWhoSeesWhom(metadb.WhoSeesWhom(*in.WhoSeesWhom), time.Now()); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if in.WebUpdatePolicy != nil {
+		if err := h.setWebPolicy(*in.WebUpdatePolicy); err != nil {
 			writeRefusal(w, err)
 			return
 		}

@@ -59,7 +59,7 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-const version = "1.14.1"
+const version = "1.15.0"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
@@ -539,6 +539,7 @@ func main() {
 	defer closeVolume(vol, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)
+	defer web.store.Close()
 	mux := startAPI(ctx, bc, vol, up, addr, web, sweep)
 	if addr.domainName == "" {
 		serveHTTP(ctx, bc.HTTPAddr, mux)

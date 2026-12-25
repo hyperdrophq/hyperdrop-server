@@ -8,7 +8,7 @@
 //
 //	<version>-<build>/          an install, complete before it is named
 //	<version>-<build>/.hyperdrop-web.json   its version, build and contract
-//	current                     "<version>-<build>\n", the install served
+//	current                     "<version>-<build>\n", the independent install
 //	.staging-<random>/          an extraction in progress, removed at boot
 //
 // The install current names and the one before it are kept (one rollback);
@@ -74,9 +74,11 @@ type Store struct {
 
 	install sync.Mutex // one install at a time
 
-	mu  sync.RWMutex
-	cur *Installed // what current names; nil when nothing is installed
-	dev string     // a directory served unsigned instead (UseDevDir)
+	mu        sync.RWMutex
+	cur       *Installed // last independent install
+	bundled   *Installed // verified at boot, outside the independently writable install slots
+	automatic bool       // explicit administrator opt-in
+	dev       string     // a directory served unsigned instead (UseDevDir)
 }
 
 // Open reads <dataDir>/web, creating it, and removes what an interrupted
@@ -143,7 +145,9 @@ func (s *Store) read(name string) (Installed, error) {
 }
 
 // Current is the bundle served: the development directory when one is set,
-// else the install the pointer names. A nil Store serves nothing.
+// else the bundled client unless automatic updates are enabled and a
+// newer compatible install exists. Source builds can lack a bundle.
+// A nil Store serves nothing.
 func (s *Store) Current() (Installed, bool) {
 	if s == nil {
 		return Installed{}, false
@@ -152,6 +156,11 @@ func (s *Store) Current() (Installed, bool) {
 	defer s.mu.RUnlock()
 	if s.dev != "" {
 		return Installed{Version: "dev", Contract: s.contract, Dir: s.dev}, true
+	}
+	if b := s.bundled; b != nil && (!s.automatic || s.cur == nil ||
+		!webbundle.Serves(s.cur.Contract, s.contract) ||
+		!webbundle.Newer(s.cur.Version, s.cur.Build, b.Version, b.Build)) {
+		return *b, true
 	}
 	if s.cur == nil {
 		return Installed{}, false
@@ -203,6 +212,9 @@ func (s *Store) Install(archive, sig []byte, version string, build int, contract
 	s.install.Lock()
 	defer s.install.Unlock()
 
+	if err := s.AllowInstall(version, build); err != nil {
+		return err
+	}
 	name := installName(version, build)
 	old, hasOld := s.installed()
 	if hasOld && filepath.Base(old.Dir) == name {

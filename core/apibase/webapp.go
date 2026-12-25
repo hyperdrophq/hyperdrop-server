@@ -6,6 +6,9 @@ import "time"
 // administrator's switch, the bundle installed and what the last fetch of
 // the web manifest found. A server older than 1.2 sends none.
 type WebAppSettings struct {
+	UpdatePolicy   string `json:"updatePolicy,omitempty"`
+	BundledVersion string `json:"bundledVersion,omitempty"`
+
 	Enabled   bool       `json:"enabled"`
 	Installed bool       `json:"installed"`
 	Version   string     `json:"version,omitempty"`

@@ -7,12 +7,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"sync"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"hyperdrop/core/compatwindow"
 	"hyperdrop/core/webbundle"
 )
 
@@ -78,7 +79,7 @@ func TestFetcherInstallsPick(t *testing.T) {
 	s := newSigner(t)
 	site := pickSite(t, s)
 	st := openStore(t, t.TempDir(), s)
-	f := NewFetcher(st, site.base(), nil)
+	f := automaticFetcher(st, site.base(), nil)
 	before := time.Now()
 	if err := f.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestFetcherSkipsCurrent(t *testing.T) {
 	want, archive, sig := release(t, s, "1.0.1", 2, "1.2.0", map[string]string{"index.html": "picked"})
 	site := newReleaseSite(t, []webbundle.Release{want}, map[string][]byte{want.URL: archive, want.Sig: sig})
 	st := openStore(t, t.TempDir(), s)
-	f := NewFetcher(st, site.base(), nil)
+	f := automaticFetcher(st, site.base(), nil)
 	if err := f.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestFetcherRecordsFailure(t *testing.T) {
 	bad := other.sign(t, "1.0.1", 2, "1.2.0", archive)
 	site := newReleaseSite(t, []webbundle.Release{want}, map[string][]byte{want.URL: archive, want.Sig: bad})
 	st := openStore(t, t.TempDir(), s)
-	f := NewFetcher(st, site.base(), nil)
+	f := automaticFetcher(st, site.base(), nil)
 	if err := f.Run(context.Background()); err == nil {
 		t.Fatal("a bundle signed by an untrusted key installed")
 	}
@@ -141,7 +142,7 @@ func TestFetcherRecordsFailure(t *testing.T) {
 	}
 
 	// An unreadable manifest is a failure too.
-	gone := NewFetcher(st, site.srv.URL+"/nowhere/", nil)
+	gone := automaticFetcher(st, site.srv.URL+"/nowhere/", nil)
 	if err := gone.Run(context.Background()); err == nil || gone.Status().Failed == "" {
 		t.Fatalf("a missing manifest: %v %+v", err, gone.Status())
 	}
@@ -153,12 +154,12 @@ func TestFetcherFailureTexts(t *testing.T) {
 	st := openStore(t, t.TempDir(), newSigner(t))
 	site := newReleaseSite(t, nil, map[string][]byte{})
 	site.files["releases.json"] = make([]byte, maxManifest+1)
-	f := NewFetcher(st, site.base(), nil)
+	f := automaticFetcher(st, site.base(), nil)
 	want := "fetching the web version from " + site.base() + ": " + site.base() + "releases.json is over 1048576 bytes"
 	if err := f.Run(context.Background()); err == nil || err.Error() != want || f.Status().Failed != want {
 		t.Fatalf("an oversized manifest: %v %+v", err, f.Status())
 	}
-	gone := NewFetcher(st, site.srv.URL+"/nowhere/", nil)
+	gone := automaticFetcher(st, site.srv.URL+"/nowhere/", nil)
 	want = "fetching the web version from " + site.srv.URL + "/nowhere/: " + site.srv.URL + "/nowhere/releases.json answered 404 Not Found"
 	if err := gone.Run(context.Background()); err == nil || err.Error() != want || gone.Status().Failed != want {
 		t.Fatalf("a missing manifest: %v %+v", err, gone.Status())
@@ -171,7 +172,7 @@ func TestFetcherRefusesAnotherOrigin(t *testing.T) {
 	elsewhere := newReleaseSite(t, nil, map[string][]byte{want.URL: archive, want.Sig: sig})
 	want.URL = elsewhere.base() + want.URL
 	site := newReleaseSite(t, []webbundle.Release{want}, map[string][]byte{})
-	f := NewFetcher(openStore(t, t.TempDir(), s), site.base(), nil)
+	f := automaticFetcher(openStore(t, t.TempDir(), s), site.base(), nil)
 	if err := f.Run(context.Background()); err == nil {
 		t.Fatal("downloaded a bundle from another origin")
 	}
@@ -185,7 +186,7 @@ func TestFetcherStartAndNudge(t *testing.T) {
 	want, archive, sig := release(t, s, "1.0.1", 2, "1.2.0", map[string]string{"index.html": "picked"})
 	site := newReleaseSite(t, []webbundle.Release{want}, map[string][]byte{want.URL: archive, want.Sig: sig})
 	st := openStore(t, t.TempDir(), s)
-	f := NewFetcher(st, site.base(), nil)
+	f := automaticFetcher(st, site.base(), nil)
 	f.firstDelay, f.every, f.spread = time.Hour, time.Hour, time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -204,7 +205,7 @@ func TestFetcherStartAndNudge(t *testing.T) {
 
 	// The loop's own timer runs it too.
 	st2 := openStore(t, t.TempDir(), s)
-	g := NewFetcher(st2, site.base(), nil)
+	g := automaticFetcher(st2, site.base(), nil)
 	g.firstDelay, g.every, g.spread = 10*time.Millisecond, time.Hour, time.Millisecond
 	g.Start(ctx)
 	deadline = time.Now().Add(5 * time.Second)
@@ -260,7 +261,7 @@ func TestFetcherRefusesADowngrade(t *testing.T) {
 		dir := t.TempDir()
 		st := openStore(t, dir, s)
 		install(t, st, s, cur.version, cur.build, map[string]string{"index.html": "current"})
-		f := NewFetcher(st, site.base(), nil)
+		f := automaticFetcher(st, site.base(), nil)
 		if err := f.Run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +300,7 @@ func TestFetcherMovesToAnOlderBundleThatServes(t *testing.T) {
 	old, oldA, oldS := release(t, s, "1.0.1", 2, testContract, map[string]string{"index.html": "for 1.2"})
 	site := newReleaseSite(t, []webbundle.Release{old}, map[string][]byte{old.URL: oldA, old.Sig: oldS})
 	st := openStore(t, dir, s)
-	if err := NewFetcher(st, site.base(), nil).Run(context.Background()); err != nil {
+	if err := automaticFetcher(st, site.base(), nil).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if inst, _ := st.Current(); inst.Version != "1.0.1" || inst.Build != 2 || inst.Contract != testContract {
@@ -307,131 +308,124 @@ func TestFetcherMovesToAnOlderBundleThatServes(t *testing.T) {
 	}
 }
 
-// recordingPolicy refuses the triggers in refuse and records every ask.
-type recordingPolicy struct {
-	mu      sync.Mutex
-	refuse  map[Trigger]bool
-	seen    []Trigger
-	fetched int
+func automaticFetcher(st *Store, base string, client *http.Client) *Fetcher {
+	f := NewFetcher(st, base, client)
+	f.SetAutomatic(true)
+	return f
 }
 
-func (p *recordingPolicy) Allow(t Trigger) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.seen = append(p.seen, t)
-	return !p.refuse[t]
+func TestEmbeddedWebClient(t *testing.T) {
+	if len(archiveBytes) == 0 {
+		t.Skip("source build without a release overlay")
+	}
+	st, err := Open(t.TempDir(), webbundle.TrustedKeys, compatwindow.Contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.LoadBundled(); err != nil {
+		t.Fatal(err)
+	}
+	cur, ok := st.Current()
+	if !ok || st.BundledVersion() == "" || cur.Version != st.BundledVersion() || st.Automatic() {
+		t.Fatalf("incorrect release default: %+v", cur)
+	}
 }
 
-func (p *recordingPolicy) Fetched() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.fetched++
-}
-
-func (p *recordingPolicy) triggers() []Trigger {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.seen)
-}
-
-func TestStartAsksThePolicyForEachTrigger(t *testing.T) {
+func TestBundledClientIsTheDefaultEvenOnAnExistingVolume(t *testing.T) {
 	s := newSigner(t)
-	site := newReleaseSite(t, nil, map[string][]byte{})
-	var manifestHits atomic.Int32
-	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		manifestHits.Add(1)
-		site.srv.Config.Handler.ServeHTTP(w, r)
-	}))
-	defer counted.Close()
-	f := NewFetcher(openStore(t, t.TempDir(), s), counted.URL+"/downloads/web/", nil)
-	f.firstDelay, f.every, f.spread = 10*time.Millisecond, 40*time.Millisecond, 0
-	p := &recordingPolicy{refuse: map[Trigger]bool{TriggerBoot: true, TriggerDaily: true}}
-	f.SetPolicy(p)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.Start(ctx)
-	// The nudge is sent once the policy has been asked for the boot run, so
-	// it lands after it.
-	waitFor(t, func() bool { return len(p.triggers()) > 0 })
-	f.Nudge()
-
-	count := func(seen []Trigger, want Trigger) int {
-		n := 0
-		for _, got := range seen {
-			if got == want {
-				n++
-			}
-		}
-		return n
+	dir := t.TempDir()
+	old := openStore(t, dir, s)
+	install(t, old, s, "1.2.2", 3, map[string]string{"index.html": "independent"})
+	st := openStore(t, dir, s)
+	b, archive, sig := release(t, s, "1.2.1", 2, testContract, map[string]string{"index.html": "included"})
+	pin := webbundle.Pin{Version: b.Version, Build: b.Build, Contract: b.Contract, Signature: string(sig)}
+	if err := st.loadBundled(pin, append(archive, 0)); err == nil {
+		t.Fatal("accepted corrupt bundle")
 	}
-	var seen []Trigger
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		seen = p.triggers()
-		if count(seen, TriggerAsked) >= 1 && count(seen, TriggerDaily) >= 2 && manifestHits.Load() >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("triggers %v and %d manifest requests after 5 s: want one TriggerAsked, at least two TriggerDaily and the asked run's request",
-				seen, manifestHits.Load())
+	defer st.Close()
+	if err := st.loadBundled(pin, archive); err != nil {
+		t.Fatal(err)
+	}
+	other := openStore(t, dir, s)
+	if err := other.loadBundled(pin, archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(st.bundled.Dir, "index.html")); err != nil || string(body) != "included" {
+		t.Fatalf("another process disrupted the active client: %v", err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		got, ok := st.Current()
+		if !ok || got.Version != want {
+			t.Fatalf("got %v, want %s", got, want)
 		}
 	}
-	if seen[0] != TriggerBoot {
-		t.Fatalf("triggers %v: the first is not TriggerBoot", seen)
+	expect("1.2.1")
+	next, raw, signature := release(t, s, "1.2.3", 4, testContract, map[string]string{"index.html": "newer"})
+	if err := st.Install(raw, signature, next.Version, next.Build, next.Contract); err != ErrPinned {
+		t.Fatalf("manual replacement: %v", err)
 	}
-	if count(seen, TriggerAsked) != 1 {
-		t.Fatalf("triggers %v: want one TriggerAsked", seen)
+	site := newReleaseSite(t, []webbundle.Release{next}, map[string][]byte{next.URL: raw, next.Sig: signature})
+	f := NewFetcher(st, site.base(), nil)
+	if f.every != 15*time.Minute || f.spread != 5*time.Minute {
+		t.Fatal("unexpected interval")
 	}
-	if got := manifestHits.Load(); got != 1 {
-		t.Fatalf("the manifest server saw %d requests, want the asked run's one", got)
+	if err := f.Run(t.Context()); err != nil || !f.Status().CheckedAt.IsZero() {
+		t.Fatal("checked while pinned")
+	}
+	f.SetAutomatic(true)
+	expect("1.2.2")
+	if err := f.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect("1.2.3")
+	f.SetAutomatic(false)
+	expect("1.2.1")
+	if f.Status() != (FetchStatus{}) {
+		t.Fatal("left stale check visible")
 	}
 }
 
-func TestFetchedFollowsOnlyASuccessfulRun(t *testing.T) {
+func TestPinnedPolicyCancelsInFlightDownload(t *testing.T) {
 	s := newSigner(t)
-	site := newReleaseSite(t, nil, map[string][]byte{})
-	var fail atomic.Bool
+	st := openStore(t, t.TempDir(), s)
+	b, archive, sig := release(t, s, "1.2.0", 1, testContract, map[string]string{"index.html": "included"})
+	defer st.Close()
+	if err := st.loadBundled(webbundle.Pin{Version: b.Version, Build: b.Build, Contract: b.Contract, Signature: string(sig)}, archive); err != nil {
+		t.Fatal(err)
+	}
+	newer, _, _ := release(t, s, "1.2.1", 2, testContract, map[string]string{"index.html": "newer"})
+	started := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fail.Load() {
-			http.Error(w, "down", http.StatusInternalServerError)
+		if r.URL.Path == "/releases.json" {
+			json.NewEncoder(w).Encode(webbundle.Manifest{Releases: []webbundle.Release{newer}})
 			return
 		}
-		site.srv.Config.Handler.ServeHTTP(w, r)
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+			t.Error("request not cancelled")
+		}
 	}))
 	defer srv.Close()
-	f := NewFetcher(openStore(t, t.TempDir(), s), srv.URL+"/downloads/web/", nil)
-	f.firstDelay, f.every, f.spread = time.Hour, time.Hour, 0
-	p := &recordingPolicy{}
-	f.SetPolicy(p)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.Start(ctx)
-
-	fail.Store(true)
-	f.Nudge()
-	waitFor(t, func() bool { return f.Status().Failed != "" })
-	p.mu.Lock()
-	got := p.fetched
-	p.mu.Unlock()
-	if got != 0 {
-		t.Fatalf("a failed run called Fetched %d times", got)
+	f := automaticFetcher(st, srv.URL+"/", nil)
+	done := make(chan error, 1)
+	go func() { done <- f.Run(t.Context()) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download did not start")
 	}
-
-	fail.Store(false)
-	f.Nudge()
-	waitFor(t, func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.fetched == 1
-	})
-}
-
-func waitFor(t *testing.T, ok func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out")
-		}
-		time.Sleep(5 * time.Millisecond)
+	f.SetAutomatic(false)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Current(); got.Version != b.Version || f.Status() != (FetchStatus{}) {
+		t.Fatal("pin or status changed after cancellation")
 	}
 }

@@ -147,13 +147,15 @@ func (h *handler) setWebSwitch(on bool) error {
 // webAppOut is GET /api/server/settings' webApp: the switch, the bundle
 // installed and what the last fetch of the web manifest found.
 type webAppOut struct {
-	Enabled   bool       `json:"enabled"`
-	Installed bool       `json:"installed"`
-	Version   string     `json:"version,omitempty"`
-	Build     int        `json:"build,omitempty"`
-	Latest    string     `json:"latest,omitempty"`
-	CheckedAt *time.Time `json:"checkedAt,omitempty"`
-	Failed    string     `json:"failed,omitempty"`
+	UpdatePolicy   string     `json:"updatePolicy,omitempty"`
+	BundledVersion string     `json:"bundledVersion,omitempty"`
+	Enabled        bool       `json:"enabled"`
+	Installed      bool       `json:"installed"`
+	Version        string     `json:"version,omitempty"`
+	Build          int        `json:"build,omitempty"`
+	Latest         string     `json:"latest,omitempty"`
+	CheckedAt      *time.Time `json:"checkedAt,omitempty"`
+	Failed         string     `json:"failed,omitempty"`
 }
 
 func (h *handler) webAppSettings() webAppOut {
@@ -161,7 +163,11 @@ func (h *handler) webAppSettings() webAppOut {
 	if inst, ok := h.dep.Web.Current(); ok {
 		out.Installed, out.Version, out.Build = true, inst.Version, inst.Build
 	}
-	if h.dep.WebFetcher != nil {
+	out.BundledVersion = h.dep.Web.BundledVersion()
+	if out.BundledVersion != "" && h.dep.WebFetcher.Available() {
+		out.UpdatePolicy = h.webPolicy()
+	}
+	if h.dep.WebFetcher != nil && h.dep.Web.Automatic() {
 		st := h.dep.WebFetcher.Status()
 		out.Latest, out.CheckedAt, out.Failed = st.Latest, wireTime(st.CheckedAt), st.Failed
 	}
@@ -210,6 +216,10 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		writeWebBundleRefusal(w, err)
 		return
 	}
+	if err := h.dep.Web.AllowInstall(version, build); err != nil {
+		writeWebBundleRefusal(w, err)
+		return
+	}
 	if !h.requireStepUp(w, r, r.Header.Get("X-HyperDrop-Password"), r.Header.Get("X-HyperDrop-TOTP")) {
 		return
 	}
@@ -231,6 +241,8 @@ func writeWebBundleRefusal(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, webbundle.ErrMalformed), errors.Is(err, webbundle.ErrUntrusted), errors.Is(err, webapp.ErrBadArchive):
 		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", err.Error())
+	case errors.Is(err, webapp.ErrPinned):
+		writeErrorCode(w, http.StatusConflict, "web-bundle-pinned", err.Error())
 	case errors.Is(err, webapp.ErrOutsideWindow):
 		writeErrorCode(w, http.StatusConflict, "web-bundle-outside-window", err.Error())
 	default:
