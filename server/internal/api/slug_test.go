@@ -46,6 +46,22 @@ func TestSlugStableAcrossOverwrite(t *testing.T) {
 	}
 }
 
+func TestReplaceOneNestedFileKeepsBothPublicLinks(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "site")
+	selected := uploadGetSlug(t, h, id, "images/cover.txt", "old")
+	sibling := uploadGetSlug(t, h, id, "archive/cover.txt", "unchanged")
+	if got := uploadGetSlug(t, h, id, "images/cover.txt", "revised"); got != selected {
+		t.Fatalf("slug changed to %q", got)
+	}
+	for slug, want := range map[string]string{selected: "revised", sibling: "unchanged"} {
+		rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
+		if rec.Code != 200 || rec.Body.String() != want {
+			t.Fatalf("original link %s returned %d %q, want %q", slug, rec.Code, rec.Body, want)
+		}
+	}
+}
+
 func TestServeBySlugRestoresOriginalName(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "s")
