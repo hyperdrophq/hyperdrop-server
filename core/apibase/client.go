@@ -298,6 +298,37 @@ func NotHyperDrop(err error) bool {
 	return errors.As(err, &n)
 }
 
+// answerCut marks a failure to read an answer's body to its end: the status
+// arrived and the connection or its stream was lost under the rest. Its text
+// is the wrapped error's.
+type answerCut struct{ err error }
+
+func (e answerCut) Error() string { return e.err.Error() }
+
+func (e answerCut) Unwrap() error { return e.err }
+
+// AnswerCut reports whether err is an answer whose body was lost on the way.
+// net/http has no one type for it: over HTTP/2 a reset stream and a lost
+// connection answer errors of unexported types, which only the place that
+// read the body can tell apart.
+func AnswerCut(err error) bool {
+	var c answerCut
+	return errors.As(err, &c)
+}
+
+// answerBody is an answer's body as it comes off the connection, marking a
+// failed read as answerCut. A context's own error stays as it is: the caller
+// or the call's deadline gave the read up.
+type answerBody struct{ io.ReadCloser }
+
+func (b answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == nil || err == io.EOF || err == context.Canceled || err == context.DeadlineExceeded {
+		return n, err
+	}
+	return n, answerCut{err}
+}
+
 // defaultCallTimeout bounds one control-plane JSON call (see CallTimeout).
 const defaultCallTimeout = 20 * time.Second
 
@@ -357,6 +388,7 @@ func (c *Client) DoTapped(ctx context.Context, timeout time.Duration, method, es
 		return err
 	}
 	defer resp.Body.Close()
+	resp.Body = answerBody{resp.Body}
 	body, done, err := decodedBody(resp)
 	if err != nil {
 		return err
