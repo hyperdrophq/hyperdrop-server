@@ -203,6 +203,10 @@ func serveFile(w http.ResponseWriter, r *http.Request, dir, rel string) {
 
 	h := w.Header()
 	h.Set("Content-Type", contentType(name))
+	if strings.HasPrefix(name, frameDir) {
+		h.Set("Content-Security-Policy", frameCSP)
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	}
 	switch {
 	case name == "index.html":
 		h.Set("Cache-Control", "no-store")

@@ -51,6 +51,14 @@ import (
 // Last-Modified (the page's date cannot see the icon change), and Range
 // answered from the rewritten bytes.
 func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icons func() pageIcons, admit func(fileView) bool, acc access) {
+	h.serveStoredFileAs(w, r, v, f, inline, icons, admit, acc, nil)
+}
+
+// serveStoredFileAs is serveStoredFile for a route with rules of its own for
+// what each type may do: dress, when set, is told the opened entry's type
+// once the sandbox is decided, sets the answer's own policy over it and
+// answers the Content-Type sent.
+func (h *handler) serveStoredFileAs(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icons func() pageIcons, admit func(fileView) bool, acc access, dress func(mimeType string) string) {
 	rs, fi, f, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
@@ -76,6 +84,10 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	// opened one's type decides too.
 	inline = inline && mimetype.Viewable(mimeType)
 	sandboxDocument(w, mimeType)
+	contentType := mimeType
+	if dress != nil {
+		contentType = dress(mimeType)
+	}
 	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the
 	// INLINE route, which is the one a browser plays: the same bitstream
 	// under the name every decoder accepts (server/internal/hevctag).
@@ -133,7 +145,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 		}
 		w.Header().Set("ETag", `"`+tag+`"`)
 	}
-	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", dispositionHeader(inline, name))
 	if enc == "" {
 		if negotiable {

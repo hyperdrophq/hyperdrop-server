@@ -298,16 +298,53 @@ func TestHandlerStates(t *testing.T) {
 func TestCSPWithAndWithoutSplit(t *testing.T) {
 	split := "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; " +
 		"img-src 'self' blob: data: https://files.example.com; media-src 'self' blob: https://files.example.com; " +
-		"connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self' blob:; " +
+		"connect-src 'self' https://files.example.com/preview/; " +
+		"frame-src https://example.com/app/frames/ https://files.example.com/preview/; font-src 'self'; manifest-src 'self'; worker-src 'self' blob:; " +
 		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-	if got := CSP("https://files.example.com"); got != split {
+	if got := CSP("https://example.com", "https://files.example.com"); got != split {
 		t.Fatalf("split CSP\n got %s\nwant %s", got, split)
 	}
 	single := "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; " +
 		"img-src 'self' blob: data:; media-src 'self' blob:; " +
-		"connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self' blob:; " +
+		"connect-src 'self'; frame-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self' blob:; " +
 		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-	if got := CSP(""); got != single {
+	if got := CSP("", ""); got != single {
 		t.Fatalf("single-origin CSP\n got %s\nwant %s", got, single)
+	}
+}
+
+// A frame document is boxed: an opaque origin, no network, framed by the
+// page alone. A path that only climbs out of the prefix is the page's own.
+func TestAFrameDocumentIsSandboxed(t *testing.T) {
+	st := openStore(t, t.TempDir(), newSigner(t))
+	dev := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dev, "frames"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"index.html": "page", "frames/model.html": "viewer"} {
+		if err := os.WriteFile(filepath.Join(dev, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.UseDevDir(dev)
+	h := Handler(st, func() State { return StateOn }, func() string { return testCSP })
+	frame := get(t, h, "/app/frames/model.html")
+	csp := frame.Header.Get("Content-Security-Policy")
+	if frame.StatusCode != 200 || body(t, frame) != "viewer" {
+		t.Fatalf("frame = %d", frame.StatusCode)
+	}
+	for _, want := range []string{"sandbox allow-scripts;", "default-src 'none'", "connect-src data: blob:;", "frame-ancestors 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("frame CSP %q lacks %q", csp, want)
+		}
+	}
+	if strings.Contains(csp, "allow-same-origin") || frame.Header.Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("frame headers: %v", frame.Header)
+	}
+	for _, p := range []string{"/app/", "/app/frames/%2e%2e/index.html", "/app/frames/nosuch"} {
+		page := get(t, h, p)
+		if body(t, page) != "page" || page.Header.Get("Content-Security-Policy") != testCSP || page.Header.Get("X-Frame-Options") != "DENY" {
+			t.Errorf("%s: %d %v", p, page.StatusCode, page.Header)
+		}
 	}
 }
