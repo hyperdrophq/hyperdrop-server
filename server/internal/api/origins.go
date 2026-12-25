@@ -42,7 +42,7 @@ func ShareHost(domain string) string {
 type Origins struct {
 	// App serves listings, the password form and the API.
 	App string
-	// File serves uploaded bytes: /view, /download, /zip, /site, /thumb, /f.
+	// File serves uploaded bytes: /view, /download, /preview, /zip, /site, /thumb, /f.
 	File string
 }
 
@@ -84,7 +84,7 @@ func (o Origins) VisitorCookieDomain() string {
 // password form's unlock all answer on the file origin, so the form posts to
 // its own origin and the cookie it earns is host-only there.
 func isPayloadPath(path string) bool {
-	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/", "/thumb/", "/f/"} {
+	for _, p := range []string{"/view/", "/download/", "/preview/", "/zip/", "/site/", "/thumb/", "/f/"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}

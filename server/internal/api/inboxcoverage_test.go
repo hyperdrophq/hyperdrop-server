@@ -93,8 +93,11 @@ var routeExposure = map[string]inboxExposure{
 	"GET /apple-touch-icon.png":                           notShareScoped,
 	"GET /card/{id}/poster.jpg":                           hidden,
 	"GET /download/{id}/{path...}":                        hidden,
-	"GET /share/{id}":                                     hidden,
-	"GET /share/{id}/status":                              hidden,
+	// Opened by a signed-in session's preview ticket and by nothing else,
+	// an inbox's owner's included (previewticket_test.go).
+	"GET /preview/{ticket}/{path...}": notShareScoped,
+	"GET /share/{id}":                 hidden,
+	"GET /share/{id}/status":          hidden,
 	// Redirects to /site/{id}/ on the id's SHAPE alone (relative references in
 	// an index need the trailing slash), without resolving the share.
 	"GET /site/{id}":                 beforeLookup,

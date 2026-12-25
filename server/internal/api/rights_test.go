@@ -328,6 +328,7 @@ func ownPublish(t *testing.T, f *rightsFix, id, tok string) (pid, opener string)
 // shareRoutesTestedApart are the routes that name a share and whose right
 // is pinned by a test of their own, each with where.
 var shareRoutesTestedApart = map[string]string{
+	"POST /api/shares/{id}/preview-ticket":         "previewticket_test.go: a web session's, by View",
 	"POST /api/shares/{id}/open":                   "grantaccess_test.go: a web session's way in, by View",
 	"GET /api/shares/{id}/people":                  "people_test.go: who reads the people of a share",
 	"POST /api/shares/{id}/people":                 "people_test.go: Share, and never beyond what the caller holds",

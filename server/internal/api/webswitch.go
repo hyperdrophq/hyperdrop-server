@@ -111,13 +111,13 @@ func (h *handler) webServed(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// webCSP is the CSP of every /app answer, naming the file origin when the
-// origins are split.
+// webCSP is the CSP of every /app answer, naming both origins when they
+// are split.
 func (h *handler) webCSP() string {
 	if o := h.origins(); o.Split() {
-		return webapp.CSP("https://" + o.File)
+		return webapp.CSP("https://"+o.App, "https://"+o.File)
 	}
-	return webapp.CSP("")
+	return webapp.CSP("", "")
 }
 
 // setWebSwitch turns the web client on or off. Off is stored first and

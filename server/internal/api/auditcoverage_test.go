@@ -31,16 +31,17 @@ import (
 // least one row of accessRows; "none" sends nothing the log records
 // (decoration, a hop, a poll, a page of the server's own).
 var byteRoutes = map[string]string{
-	"GET /view/{id}/{path...}":       "bytes",
-	"GET /download/{id}/{path...}":   "bytes",
-	"GET /site/{id}/{path...}":       "bytes",
-	"GET /zip/{id}":                  "bytes",
-	"GET /f/{fileKey}":               "bytes",
-	"GET /f/{fileKey}/download":      "bytes",
-	"POST /f/{fileKey}/unlock":       "bytes",
-	"POST /unlock/{id}":              "bytes",
-	"GET /share/{id}":                "bytes",
-	"PUT /receive/{id}/files/{name}": "bytes",
+	"GET /view/{id}/{path...}":        "bytes",
+	"GET /download/{id}/{path...}":    "bytes",
+	"GET /preview/{ticket}/{path...}": "bytes",
+	"GET /site/{id}/{path...}":        "bytes",
+	"GET /zip/{id}":                   "bytes",
+	"GET /f/{fileKey}":                "bytes",
+	"GET /f/{fileKey}/download":       "bytes",
+	"POST /f/{fileKey}/unlock":        "bytes",
+	"POST /unlock/{id}":               "bytes",
+	"GET /share/{id}":                 "bytes",
+	"PUT /receive/{id}/files/{name}":  "bytes",
 
 	// The redirect to /site/{id}/, made on the id's shape alone.
 	"GET /site/{id}":            "none",
@@ -178,6 +179,7 @@ const (
 var byteRouteReaders = map[string][]string{
 	routeView:     {asOwner, asBearer, asGrant, asVisitor},
 	routeDownload: {asOwner, asBearer, asTicket, asGrant, asVisitor},
+	routePreview:  {asOwner, asTicket},
 	routeSite:     {asOwner, asBearer, asGrant, asSiteGrant, asVisitor},
 	routeZip:      {asOwner, asBearer, asGrant, asVisitor},
 	routeFileLink: {asOwner, asBearer, asVisitor},
@@ -194,6 +196,7 @@ var byteRouteReaders = map[string][]string{
 const (
 	routeView     = "GET /view/{id}/{path...}"
 	routeDownload = "GET /download/{id}/{path...}"
+	routePreview  = "GET /preview/{ticket}/{path...}"
 	routeSite     = "GET /site/{id}/{path...}"
 	routeZip      = "GET /zip/{id}"
 	routeFileLink = "GET /f/{fileKey}"
@@ -226,6 +229,7 @@ const accessUnfurler = "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robot
 type accessFix struct {
 	grantFix
 	clock *auditClock
+	owner string // the owner's web session
 
 	mu    sync.Mutex
 	got   []auditlog.Entry
@@ -340,6 +344,7 @@ func newAccessFix(t *testing.T, on bool) *accessFix {
 	if x.siteOffFile == nil {
 		t.Fatal("the links-off site's hop set no grant cookie")
 	}
+	x.owner = g.signInAs(t, metadb.DefaultAdminName, testAdminPassword)
 	if on {
 		auditOn(t, g.hd)
 	}
@@ -487,6 +492,17 @@ func (x *accessFix) ticket(t *testing.T, token, role string) string {
 	return ticketURL(t, x.h, token, x.ids[role], x.slugs[role])
 }
 
+// preview is a preview ticket's address for role's file, issued to the web
+// session.
+func (x *accessFix) preview(t *testing.T, session, role string) string {
+	t.Helper()
+	rec := x.req(t, "POST", "/api/shares/"+x.ids[role]+"/preview-ticket", session, `{"slug":"`+x.slugs[role]+`"}`)
+	wantStatus(t, "preview-ticket", rec, 200)
+	var out struct{ URL string }
+	unmarshal(t, rec, &out)
+	return out.URL[strings.Index(out.URL, "/preview/"):]
+}
+
 // path is a share's file address on route ("view", "download", "site").
 func (x *accessFix) path(route, role string) string {
 	return "/" + route + "/" + x.ids[role] + "/" + x.slugs[role]
@@ -586,6 +602,18 @@ var accessRows = []accessRow{
 		func(x *accessFix) []accessWant {
 			return []accessWant{aliceDid(auditlog.ViaTicket, auditlog.ActFileDownloaded, x.ids["stored"], "a.txt")}
 		}},
+	{"alice previews a links-off share's file in the web app", routePreview, asTicket,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "preview", x.get(t, x.preview(t, x.session, "linksOff"), ""), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaTicket, auditlog.ActFileViewed, x.ids["linksOff"], "a.txt")}
+		}},
+	{"the owner previews a file in the web app", routePreview, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "preview", x.get(t, x.preview(t, x.owner, "stored"), ""), 200)
+		},
+		nil},
 	{"alice views a links-off share by her grant cookie", routeView, asGrant,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "view", x.get(t, x.path("view", "linksOff"), "", x.grantFile), 200)

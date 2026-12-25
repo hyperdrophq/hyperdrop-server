@@ -30,6 +30,9 @@ type handler struct {
 	// tickets holds the download tickets the web client trades its session
 	// for, in memory only.
 	tickets ticketBook
+	// previews holds the preview tickets the web client's viewer reads
+	// files with on the file origin (previewticket.go).
+	previews previewBook
 	// whoAnswers holds the one-time answers to the question the second
 	// account's create asks (whoseeswhom.go), in memory only.
 	whoAnswers whoAnswerBook
@@ -494,6 +497,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("POST /api/shares/{id}/download-ticket", h.auth(h.downloadTicket))
+	mux.Handle("POST /api/shares/{id}/preview-ticket", h.webAuth(h.previewTicket))
 	// The web client's way into a share it views: the grant cookie and the
 	// address to open (grantaccess.go).
 	mux.Handle("POST /api/shares/{id}/open", h.webAuth(h.openShare))
@@ -574,6 +578,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /site/{id}", h.brandedNotFound(h.siteRoot))
 	mux.HandleFunc("GET /site/{id}/{path...}", h.brandedNotFound(h.siteFile))
 	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadRefusals(h.downloadFile))
+	mux.HandleFunc("GET /preview/{ticket}/{path...}", h.previewFile)
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
 	// The access hop: an app-origin unlock passes through it so the file

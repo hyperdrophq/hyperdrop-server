@@ -1150,7 +1150,7 @@ the right it names:
 
 | Right | Routes |
 |---|---|
-| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `…/people`, `POST …/download-ticket`, `POST …/open` |
+| View (every grant) | `GET /api/shares/{id}`, `…/text`, `…/poster`, `…/thumbs/{slug}`, `…/people`, `POST …/download-ticket`, `POST …/preview-ticket`, `POST …/open` |
 | Share with others | `POST …/people`, `PATCH` and `DELETE …/people/{kind}/{name}` (a grant the caller added, unless they own the share) |
 | Edit | `PUT` and `DELETE …/poster`, `PUT …/gallery`, `POST …/move` |
 | Delete | `DELETE …/files/{relpath…}`, `DELETE …/folders/{relpath…}` |
@@ -1683,6 +1683,8 @@ them renders from the full-size files as square tiles in name order.
 | `PUT /api/shares/{id}/gallery` `{"items":[{"slug","w","h","durationMs","takenAt"}]}` | Records gallery metadata, merged by slug: a slug the request names takes the request's values whole, every other row stays. A width or height outside 1-131,072 or a duration outside 1 ms-24 h is stored as unknown. Items naming a slug the share does not hold are dropped → `200 {"items":N,"dropped":M}`. At most 4 MiB (`413 body-too-large`). A row goes when its file leaves the share. |
 | `POST /api/shares/{id}/open` | Contract 1.9, a web session only (`400 web-session-only` for a bearer), View: the web client's way into a share it views → `200 {"url"}`, `Cache-Control: no-store`. A share with a password the request holds no access cookie for, or whose links are off, gets the page origin's [grant cookie](#the-access-gate) for the calling session, and `url` is `GET /access/{id}` on `files.<domain>` with a grant hop token and `next=/share/{id}` (`/share/{id}` without a domain); any other share gets `/share/{id}` and no cookie. A share the caller does not view, an unknown share, a Receive Inbox or an expired share → `404 not-found` |
 | `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of a share the caller views (its owner, or anyone it is shared with), for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on) and its account still views the share, so a sign-out, a revoke, a password change, the switch or losing the share leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours a signed-in bearer (a password-protected share and one whose links are off included, and an inbox's files for the owner's ticket alone); every other route ignores `t`. Only the owner's ticket goes uncounted as a download. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
+| `POST /api/shares/{id}/preview-ticket` `{"slug","page"}` | Contract 1.15. A web session only (a device token → **400** `web-session-only`; it reads `/download`). An address to show ONE file of a share the caller views, links off, a password and an owner's Receive Inbox included → **200** `{"url"}`: `https://files.<domain>/preview/<ticket>/<path>` (the path alone, `/preview/…`, with no split). Read any number of times, in ranges, until 30 minutes pass without a read or 12 hours in all. `page: true` asks for an HTML file run as a page with its share's files beside it, valid 10 minutes; refused for another type and for an inbox → **400** `not-a-page`. An account holds 32 (a new one puts out the one read longest ago) and the server 4,096 → **429** `too-many-tickets`. A share the caller does not view, a Live Share, an expired one or an unknown slug → **404** `not-found`; a file still uploading → **409** `file-pending`. |
+| `GET /preview/{ticket}/{path...}` | The file a preview ticket opens, on the files origin, with ranges and no credential. Each read asks again whether the session that made the ticket is live, the web client on and the share still its account's to view. Pictures, video, audio and PDF keep their type and anything else is `text/plain`, sandboxed with scripts off; a page's ticket answers its share's files under `sandbox allow-scripts` with no connection allowed. `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, framed by the app origin alone. A recipient's read counts as a visit and is in the audit log as `file-viewed` through a ticket; the owner's is not. Every refusal is the same **404**. |
 
 The public side of previews is described in [§ Link previews](#link-previews).
 
@@ -2962,6 +2964,7 @@ same store condition answers with the same status and code on every route that m
 | `not-a-member` | 403 | The company login's directory does not call the person a member: a guest, deactivated, invited, or in another workspace. |
 | `not-a-server-binary` | 400 | `POST /api/server/update`: the body is not a Linux executable. |
 | `not-a-source` | 400 | A `linked` edit names a source the share does not have. |
+| `not-a-page` | 400 | `POST /api/shares/{id}/preview-ticket` with `page: true`: the file is not HTML, or it is in a Receive Inbox. |
 | `not-allowed` | 403 | A share the caller views through a grant without the right the route names, a route only its owner may call included ([§ Who may call a share route](#who-may-call-a-share-route)). `409` for a grant asked on a Receive Inbox; for `POST /api/shares/{id}/owner` on a share that shows a server folder the new owner may not use or, for a caller who is no administrator, one taken away from them; and for a change of the members of a group that follows a company login's user group (`PUT` or `DELETE /api/groups/{id}/members/{name}`, or `groups` on `POST /api/users` and `PATCH /api/users/{name}`), or such a group named as a default group; the hand edit's message names the login: "This group follows a user group in <label>; change its members there.". Each 409 names its reason in its message. |
 | `not-empty` | 409 | Deleting a folder that still holds files. |
 | `not-forwarding` | 404 | `DELETE /api/domain/forwards/{domain}`: the server does not forward from that domain. |
@@ -3014,7 +3017,7 @@ same store condition answers with the same status and code on every route that m
 | `too-many-handoffs` | 429 | `POST /api/web/handoff`: the account holds 8 live codes, or the server 1,024; `Retry-After: 5` (contract 1.12). |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |
-| `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `POST /api/audit/export-ticket`: the account holds 8 live export tickets, or the server 256; `Retry-After: 5`. |
+| `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `POST /api/shares/{id}/preview-ticket`: the server holds 4,096; `POST /api/audit/export-ticket`: the account holds 8 live export tickets, or the server 256; `Retry-After: 5`. |
 | `too-many-watchers` | 429 | Too many parked watch requests for the account or the server; `Retry-After: 5`. |
 | `totp-already-on` | 409 | Starting an enrolment while a second factor is confirmed. |
 | `totp-invalid` | 401 | A wrong, replayed or unknown code. |
@@ -3194,6 +3197,7 @@ administrator.
 | `POST /api/shares/{id}/thumbs` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `PUT /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `PUT /api/shares/{id}/gallery` | token | [Previews and gallery records](#previews-and-gallery-records) |
+| `POST /api/shares/{id}/preview-ticket` | web session | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/download-ticket` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/open` | web session | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/people` | token | [Sharing with people](#sharing-with-people) |
@@ -3264,6 +3268,7 @@ administrator.
 | `GET /view/{id}/{path...}` | none | [Public routes](#the-routes) |
 | `GET /site/{id}` | none | [Public routes](#the-routes) |
 | `GET /site/{id}/{path...}` | none | [Public routes](#the-routes) |
+| `GET /preview/{ticket}/{path...}` | none | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /download/{id}/{path...}` | none | [Public routes](#the-routes) |
 | `GET /zip/{id}` | none | [Public routes](#the-routes) |
 | `POST /unlock/{id}` | none | [Public routes](#the-routes) |
