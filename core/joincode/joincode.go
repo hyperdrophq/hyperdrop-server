@@ -6,9 +6,9 @@
 // device to present it, `POST /api/auth/invite`), which is what an invite
 // carries so the link signs in without holding the password, or "hdjoin3."
 // followed by {"s":server,"u":user,"i":serverID,"l":secret}, the device link
-// a signed-in desktop shows as a QR code for a phone to claim: it names the
-// account and the install, carries no password and lives 30 seconds, or
-// "hdweb1." followed by {"s":server,"i":serverID,"w":secret}, the sign-in
+// a signed-in computer or phone shows as a QR code for another phone to
+// claim: it names the account and the install, carries no password and lives
+// 30 seconds, or "hdweb1." followed by {"s":server,"i":serverID,"w":secret}, the sign-in
 // request a browser shows for a phone already signed in to that install to
 // approve (`hyperdrop web approve`): it names no account and lives 2
 // minutes, or "hddesk1." followed by the same payload, the sign-in request a
