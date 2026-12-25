@@ -3,11 +3,14 @@ package serverbin
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/core/webbundle"
 )
 
 func gunzip(t *testing.T, b []byte) []byte {
@@ -233,5 +236,36 @@ func TestSigningFromSourceNeedsTheReleaseKey(t *testing.T) {
 	if _, err := SignServerBinary(env, t.TempDir(), "amd64", []byte("x")); err == nil ||
 		!strings.Contains(err.Error(), "signing key") {
 		t.Fatalf("no key: %v", err)
+	}
+}
+
+// A checkout-selected build must use the pinned, local input even in a
+// temporary source copy. Its build helper is never run on the host.
+func TestWebInputFromOriginalCheckout(t *testing.T) {
+	t.Setenv("HYPERDROP_WEB_ARCHIVE", "")
+	dir := t.TempDir()
+	source := t.TempDir()
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "main.go"), "package main\nconst version = \"1.15.9000\"\n")
+	write(filepath.Join(dir, "internal/webapp/pin.json"), `{"version":"1.15.0","contract":"1.15.0","build":1,"signature":"bad"}`)
+	write(filepath.Join(dir, "cmd/webinput/main.go"), "This file must not be compiled or run")
+	write(filepath.Join(source, "website/downloads/web/hyperdrop-web-1.15.0.tar.gz"), "invalid")
+	tmp := t.TempDir()
+	if err := prepareWebInput(dir, filepath.Join(source, "server"), tmp); !errors.Is(err, webbundle.ErrMalformed) {
+		t.Fatalf("expected signature rejection for original checkout's archive, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "overlay.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("untrusted archive reached the overlay")
+	}
+	if _, err := BuildServerBinaryWithWebSource(dir, "amd64", filepath.Join(source, "server")); !errors.Is(err, webbundle.ErrMalformed) {
+		t.Fatalf("build did not verify the archive directly: %v", err)
 	}
 }

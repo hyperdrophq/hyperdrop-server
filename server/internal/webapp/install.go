@@ -9,7 +9,6 @@
 //	<version>-<build>/          an install, complete before it is named
 //	<version>-<build>/.hyperdrop-web.json   its version, build and contract
 //	current                     "<version>-<build>\n", the independent install
-//	.bundled-<random>/          the verified copy from this server binary
 //	.staging-<random>/          an extraction in progress, removed at boot
 //
 // The install current names and the one before it are kept (one rollback);
@@ -39,7 +38,6 @@ const (
 	metaName     = ".hyperdrop-web.json"
 	pointerName  = "current"
 	stagingStart = ".staging-"
-	bundledStart = ".bundled-"
 )
 
 var (
@@ -98,7 +96,7 @@ func Open(dataDir string, keys []string, serverContract string) (*Store, error) 
 		return nil, fmt.Errorf("web client: %w", err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), stagingStart) || strings.HasPrefix(e.Name(), bundledStart) {
+		if strings.HasPrefix(e.Name(), stagingStart) {
 			if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
 				log.Printf("web client: removing %s: %v", e.Name(), err)
 			}

@@ -539,6 +539,7 @@ func main() {
 	defer closeVolume(vol, up)
 	addr := openAddressing(ctx, bc, vol, up.status)
 	web := prepareServices(bc)
+	defer web.store.Close()
 	mux := startAPI(ctx, bc, vol, up, addr, web, sweep)
 	if addr.domainName == "" {
 		serveHTTP(ctx, bc.HTTPAddr, mux)

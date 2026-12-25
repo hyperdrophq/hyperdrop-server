@@ -49,7 +49,10 @@ func TestWebUpdatePolicyOnExistingNAS(t *testing.T) {
 			t.Fatalf("patch %s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
-	if v := hd.webAppSettings().UpdatePolicy; v != "server" {
+	if hd.webAppSettings().UpdatePolicy != "" {
+		t.Fatal("advertised a bundled version on a source-only build")
+	}
+	if v := hd.webPolicy(); v != "server" {
 		t.Fatalf("policy %q", v)
 	}
 	patch(`{"webUpdatePolicy":"invalid"}`, 400)
@@ -69,7 +72,7 @@ func TestWebUpdatePolicyOnExistingNAS(t *testing.T) {
 	if !waitHits(hits, 2*time.Second) {
 		t.Fatal("opt-in did not trigger an immediate check")
 	}
-	if hd.webAppSettings().UpdatePolicy != "automatic" {
+	if hd.webPolicy() != "automatic" {
 		t.Fatal("automatic not selected")
 	}
 	reloaded := newHandler(b, "2.0.0", testDomain(t), nil, dep)
@@ -77,7 +80,7 @@ func TestWebUpdatePolicyOnExistingNAS(t *testing.T) {
 		t.Fatal("did not persist opt-in")
 	}
 	patch(`{"webUpdatePolicy":"server"}`, 200)
-	if hd.webAppSettings().UpdatePolicy != "server" || hd.webAppSettings().CheckedAt != nil {
+	if hd.webPolicy() != "server" || hd.webAppSettings().CheckedAt != nil {
 		t.Fatal("switch to server failed")
 	}
 	if val, _, _ := b.DB.Setting(webPolicyKey); val != "server" {

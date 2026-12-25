@@ -19,14 +19,6 @@ var archiveBytes []byte
 //go:embed pin.json
 var pinBytes []byte
 
-// Pin identifies the exact signed web client selected for this server.
-type Pin struct {
-	Version   string `json:"version"`
-	Build     int    `json:"build"`
-	Contract  string `json:"contract"`
-	Signature string `json:"signature"`
-}
-
 // LoadBundled prepares the server's own copy before serving any requests.
 // Never trust the existing volume's "current" pointer as a bundled copy.
 // Plain source builds without an overlay support offline manual installation.
@@ -34,29 +26,37 @@ func (s *Store) LoadBundled() error {
 	if len(archiveBytes) == 0 {
 		return nil
 	}
-	var pin Pin
+	var pin webbundle.Pin
 	if err := json.Unmarshal(pinBytes, &pin); err != nil {
 		return err
 	}
 	return s.loadBundled(pin, archiveBytes)
 }
 
-func (s *Store) loadBundled(pin Pin, archive []byte) error {
+func (s *Store) loadBundled(pin webbundle.Pin, archive []byte) error {
 	if err := s.Check(archive, []byte(pin.Signature), pin.Version, pin.Build, pin.Contract); err != nil {
 		return err
 	}
-	// Keep this copy for the process lifetime. Open removes it on the next
-	// boot, including after an interrupted extraction. Independent installs
-	// never write or prune hidden directories.
-	dir, err := os.MkdirTemp(s.root, bundledStart)
+	// A second server can open this volume before it binds its port.
+	// Each process owns and cleans up only its own extraction.
+	dir, err := os.MkdirTemp("", "hyperdrop-web-")
 	if err != nil {
 		return err
 	}
 	if err := extract(archive, dir); err != nil {
+		os.RemoveAll(dir)
 		return fmt.Errorf("unpacking the bundled client: %w", err)
 	}
 	s.bundled = &Installed{Version: pin.Version, Build: pin.Build, Contract: pin.Contract, Dir: dir}
 	return nil
+}
+
+// Close releases the process-private client after the listeners stop.
+func (s *Store) Close() error {
+	if s == nil || s.bundled == nil {
+		return nil
+	}
+	return os.RemoveAll(s.bundled.Dir)
 }
 
 func (s *Store) BundledVersion() string {

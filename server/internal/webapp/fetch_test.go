@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -320,6 +322,7 @@ func TestEmbeddedWebClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	if err := st.LoadBundled(); err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +339,23 @@ func TestBundledClientIsTheDefaultEvenOnAnExistingVolume(t *testing.T) {
 	install(t, old, s, "1.2.2", 3, map[string]string{"index.html": "independent"})
 	st := openStore(t, dir, s)
 	b, archive, sig := release(t, s, "1.2.1", 2, testContract, map[string]string{"index.html": "included"})
-	pin := Pin{b.Version, b.Build, b.Contract, string(sig)}
+	pin := webbundle.Pin{Version: b.Version, Build: b.Build, Contract: b.Contract, Signature: string(sig)}
 	if err := st.loadBundled(pin, append(archive, 0)); err == nil {
 		t.Fatal("accepted corrupt bundle")
 	}
+	defer st.Close()
 	if err := st.loadBundled(pin, archive); err != nil {
 		t.Fatal(err)
+	}
+	other := openStore(t, dir, s)
+	if err := other.loadBundled(pin, archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(st.bundled.Dir, "index.html")); err != nil || string(body) != "included" {
+		t.Fatalf("another process disrupted the active client: %v", err)
 	}
 	expect := func(want string) {
 		t.Helper()
@@ -380,7 +394,8 @@ func TestPinnedPolicyCancelsInFlightDownload(t *testing.T) {
 	s := newSigner(t)
 	st := openStore(t, t.TempDir(), s)
 	b, archive, sig := release(t, s, "1.2.0", 1, testContract, map[string]string{"index.html": "included"})
-	if err := st.loadBundled(Pin{b.Version, b.Build, b.Contract, string(sig)}, archive); err != nil {
+	defer st.Close()
+	if err := st.loadBundled(webbundle.Pin{Version: b.Version, Build: b.Build, Contract: b.Contract, Signature: string(sig)}, archive); err != nil {
 		t.Fatal(err)
 	}
 	newer, _, _ := release(t, s, "1.2.1", 2, testContract, map[string]string{"index.html": "newer"})

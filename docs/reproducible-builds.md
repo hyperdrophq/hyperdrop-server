@@ -144,12 +144,6 @@ checked; `verify-release.sh` says so.
 
 ### Check a release
 
-From 1.15 the Linux and Synology binaries contain a signed web client. The build reads the exact
-release recorded in `server/internal/webapp/pin.json`. It downloads that version from
-gethyperdrop.com at build time if the release file is absent. For an offline build, set
-`HYPERDROP_WEB_ARCHIVE` to its absolute path. A different archive fails signature verification.
-The web client is a separately distributed build input. Its source is outside this repository.
-
 You need Go 1.21 or newer (the build fetches the exact toolchain it pins), `curl` and `sha256sum`
 or `shasum`. Nothing else: the script takes the program out of a zip, a `.deb` or an `.rpm` with
 Go code in this repository (`servermanagement/programfile`), so no unpacking tool is needed. Run

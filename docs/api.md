@@ -2257,6 +2257,8 @@ and selects the bundled client immediately. Existing browser tabs use it on thei
 Administrators set `webUpdatePolicy` to `server` or `automatic` via `PATCH /api/server/settings`
 with the usual confirmation. A server without a release source omits `webApp.updatePolicy` and
 refuses opt-in with 409 `web-unavailable`. The bundled version is `webApp.bundledVersion`.
+Source builds without a bundled client also omit the policy switch. On these builds the API
+can still stop independent checks, but the manually installed client stays in place.
 On a packaged server, `PUT /api/server/web` requires automatic mode and a signed compatible
 release newer than the included build. Otherwise it returns 409 `web-bundle-pinned`.
 

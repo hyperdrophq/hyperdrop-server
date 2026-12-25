@@ -32,12 +32,6 @@ func main() {
 	}
 }
 
-// Standalone clients can serve an older contract. A server release must
-// explicitly pin a client built for its own major and minor.
-func sameMinor(contract string) bool {
-	return webbundle.Serves(contract, compatwindow.Contract) && webbundle.Serves(compatwindow.Contract, contract)
-}
-
 func run(record bool, out string) error {
 	if record {
 		return recordPin(out)
@@ -49,16 +43,13 @@ func run(record bool, out string) error {
 	if err != nil {
 		return err
 	}
-	var pin webapp.Pin
+	var pin webbundle.Pin
 	if err = json.Unmarshal(contents, &pin); err != nil {
 		return err
 	}
-	if !sameMinor(pin.Contract) {
-		return errors.New("pinned web contract is incompatible")
-	}
-	name := "hyperdrop-web-" + pin.Version + ".tar.gz"
-	if filepath.Base(name) != name {
-		return errors.New("bad web archive name")
+	name, err := pin.ArchiveName(compatwindow.Contract)
+	if err != nil {
+		return fmt.Errorf("incompatible web pin: %w", err)
 	}
 	archive, err := load(name)
 	if err != nil {
@@ -121,7 +112,9 @@ func recordPin(version string) error {
 		if r.Version != version {
 			continue
 		}
-		if !sameMinor(r.Contract) || filepath.Base(r.URL) != r.URL || r.URL != "hyperdrop-web-"+version+".tar.gz" || r.Sig != r.URL+".sig" {
+		pin := webbundle.Pin{Version: r.Version, Build: r.Build, Contract: r.Contract}
+		name, err := pin.ArchiveName(compatwindow.Contract)
+		if err != nil || r.URL != name || r.Sig != r.URL+".sig" {
 			return errors.New("incompatible release or invalid file name")
 		}
 		archive, err := os.ReadFile(filepath.Join(downloads, r.URL))
@@ -138,7 +131,7 @@ func recordPin(version string) error {
 		if err = webbundle.Verify(webbundle.TrustedKeys, sig, r.Version, r.Build, r.Contract, archive); err != nil {
 			return err
 		}
-		pin := webapp.Pin{Version: r.Version, Build: r.Build, Contract: r.Contract, Signature: string(sig)}
+		pin.Signature = string(sig)
 		contents, err := json.MarshalIndent(pin, "", "  ")
 		if err != nil {
 			return err

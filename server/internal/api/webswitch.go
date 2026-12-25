@@ -164,7 +164,7 @@ func (h *handler) webAppSettings() webAppOut {
 		out.Installed, out.Version, out.Build = true, inst.Version, inst.Build
 	}
 	out.BundledVersion = h.dep.Web.BundledVersion()
-	if h.dep.WebFetcher.Available() {
+	if out.BundledVersion != "" && h.dep.WebFetcher.Available() {
 		out.UpdatePolicy = h.webPolicy()
 	}
 	if h.dep.WebFetcher != nil && h.dep.Web.Automatic() {
