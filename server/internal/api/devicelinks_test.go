@@ -17,9 +17,9 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// A signed-in desktop signs a phone in: it mints a link under its password
+// A signed-in device signs a phone in: it mints a link under its password
 // and code, follows it while the phone claims it, and approves it with the
-// number the phone shows. Every desktop route is scoped to the token that
+// number the phone shows. Every route of that device is scoped to the token that
 // minted the link.
 
 type mintedLink struct {
@@ -623,8 +623,8 @@ func TestALinkKeepsAKeyedMarkOfTheAddress(t *testing.T) {
 	}
 }
 
-// Signing a phone in asks no password of the desktop: whoever has the
-// signed-in desktop has the account. An account with a second factor gives
+// Signing a phone in asks no password of the device: whoever has the
+// signed-in device has the account. An account with a second factor gives
 // its code at the approval instead, beside the number.
 
 func TestMintNeedsNoPassword(t *testing.T) {
