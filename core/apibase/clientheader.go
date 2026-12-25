@@ -38,14 +38,6 @@ func (c *Client) Authorize(req *http.Request) {
 // token.
 func identify(req *http.Request) { req.Header.Set("X-HyperDrop-Client", ClientHeaderValue()) }
 
-type answerDateKey struct{}
-
-// WithAnswerDate marks a context so that do keeps in date the Date header of
-// the answer it reads, the server's clock as it answered; "" without one.
-func WithAnswerDate(ctx context.Context, date *string) context.Context {
-	return context.WithValue(ctx, answerDateKey{}, date)
-}
-
 type identifiedKey struct{}
 
 // Identified marks a context so that do sends X-HyperDrop-Client on an

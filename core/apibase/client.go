@@ -388,9 +388,6 @@ func (c *Client) DoTapped(ctx context.Context, timeout time.Duration, method, es
 		return err
 	}
 	defer resp.Body.Close()
-	if date, ok := ctx.Value(answerDateKey{}).(*string); ok {
-		*date = resp.Header.Get("Date")
-	}
 	resp.Body = answerBody{resp.Body}
 	body, done, err := decodedBody(resp)
 	if err != nil {
