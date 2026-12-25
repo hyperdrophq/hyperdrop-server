@@ -12,14 +12,14 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// The desktop's half of signing a phone in (metadb.MintDeviceLink has the
-// link's life): the signed-in device mints a link, renews its secret while
-// the code is on screen, follows the phone's claim, and approves it with
-// the number the phone shows or denies it. The mint asks no password:
-// whoever holds the signed-in desktop holds the account. A password sent
+// The signed-in device's half of signing a phone in (metadb.MintDeviceLink
+// has the link's life): a computer or another phone mints a link, renews its
+// secret while the code is on screen, follows the phone's claim, and approves
+// it with the number the phone shows or denies it. The mint asks no password:
+// whoever holds the signed-in device holds the account. A password sent
 // anyway is checked as every step-up checks it and marks the link stepped
 // up. An account with a second factor approves a link that was not stepped
-// up with its code beside the number, so a stolen desktop token alone
+// up with its code beside the number, so a stolen device token alone
 // cannot add a phone to it. Every route reads and moves only links the
 // CALLING token minted, so another device of the same account, like another
 // account, gets device-link-invalid.
@@ -127,8 +127,8 @@ func writeDeviceTooNew(w http.ResponseWriter) {
 // linkAddrMark is what a device link keeps of a request's address: an HMAC
 // under the volume secret, which a copy of the database alone cannot turn
 // back into the address, of the address as the lockout keys it (an IPv6
-// address by its /64), so a phone on the desktop's IPv6 network claims from
-// the same network.
+// address by its /64), so a phone on the minting device's IPv6 network claims
+// from the same network.
 func (h *handler) linkAddrMark(r *http.Request) string {
 	m := h.visitorHash("device-link-addr", addrKey(clientIP(r)))
 	return hex.EncodeToString(m[:])
@@ -139,11 +139,11 @@ func (h *handler) linkAddrMark(r *http.Request) string {
 const linkAddrClaimFor = 5 * time.Minute
 
 // linkAddrBook keeps the address each device link was claimed from, by
-// link id, so the minting desktop can show it beside the phone's name. It
+// link id, so the minting device can show it beside the phone's name. It
 // lives in memory only, never in the database, its journal or a backup: an
-// entry is dropped when the link is denied or spent, when the desktop reads
+// entry is dropped when the link is denied or spent, when that device reads
 // the link in any other state, and once its claim has run out. A restart
-// forgets every entry, and the desktop then shows no address.
+// forgets every entry, and the device then shows no address.
 type linkAddrBook struct {
 	mu sync.Mutex
 	m  map[string]linkAddr
@@ -258,9 +258,9 @@ func (h *handler) renewDeviceLink(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: link.ExpiresAt, WindowEndsAt: link.WindowEndsAt})
 }
 
-// deviceLinkStatus is what the desktop shows while it waits: the state and,
-// once a phone claimed the link, the name and system it gave, whether it
-// claimed from the desktop's own address, and while the claim waits the
+// deviceLinkStatus is what the minting device shows while it waits: the state
+// and, once a phone claimed the link, the name and system it gave, whether it
+// claimed from that device's own address, and while the claim waits the
 // address it claimed from.
 func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
@@ -357,9 +357,9 @@ func refuseDeviceLink(w http.ResponseWriter, att *pwAttempt) {
 const deviceLinkTarget = "device-link"
 
 // claimDeviceLink is a phone presenting the secret it scanned. The platform
-// the desktop shows is the request's X-HyperDrop-Client system; the answer
-// carries the number the phone displays for its owner to type on the
-// desktop, and the claim id and poll secret the phone polls with.
+// the minting device shows is the request's X-HyperDrop-Client system; the
+// answer carries the number the phone displays for its owner to type on that
+// device, and the claim id and poll secret the phone polls with.
 func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	att, ok := h.admitSecretGuess(w, r, now)
@@ -369,7 +369,7 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 	defer att.abandon()
 	var req struct {
 		Secret string `json:"secret"`
-		// Label names the phone on the desktop and in the token list.
+		// Label names the phone on the minting device and in the token list.
 		Label string `json:"label"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
@@ -399,7 +399,7 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 	}{claim.ClaimID, claim.PollSecret, claim.Number, claim.Approver, claim.Username})
 }
 
-// pollDeviceLink is the claiming phone waiting for the desktop: 202 while
+// pollDeviceLink is the claiming phone waiting for the approval: 202 while
 // the claim waits for approval, then once the device token, answered as a
 // login answers it.
 func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
