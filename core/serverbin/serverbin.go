@@ -208,7 +208,19 @@ func BuildServerBinaryWithWebSource(dir, goarch, sourceDir string) ([]byte, erro
 	out.Close()
 	defer os.Remove(outPath)
 
+	// cmd.Dir and the overlay must refer to the same absolute source path.
+	// On macOS /tmp is a symlink. Go can silently ignore an overlay keyed
+	// by /tmp/... when the compiler sees /private/tmp/... instead.
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
 	args := append([]string{"build"}, ReleaseBuildFlags...)
+	var webInput string
 	// Older release checkouts have no web input. Their original build
 	// must remain usable for version-skew tests and recovery.
 	if _, err := os.Stat(filepath.Join(dir, "internal", "webapp", "pin.json")); !errors.Is(err, os.ErrNotExist) {
@@ -220,6 +232,7 @@ func BuildServerBinaryWithWebSource(dir, goarch, sourceDir string) ([]byte, erro
 		if err := prepareWebInput(dir, sourceDir, tmp); err != nil {
 			return nil, fmt.Errorf("preparing web client: %w", err)
 		}
+		webInput = filepath.Join(tmp, "web.archive")
 		args = append(args, "-overlay="+filepath.Join(tmp, "overlay.json"))
 	}
 	args = append(args, "-o", outPath, ".")
@@ -238,6 +251,15 @@ func BuildServerBinaryWithWebSource(dir, goarch, sourceDir string) ([]byte, erro
 	data, err := os.ReadFile(outPath)
 	if err != nil {
 		return nil, err
+	}
+	if webInput != "" {
+		archive, err := os.ReadFile(webInput)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Contains(data, archive) {
+			return nil, errors.New("server build omitted its signed web archive")
+		}
 	}
 	return gzipBytes(data)
 }
