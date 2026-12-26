@@ -1,0 +1,40 @@
+{
+  "name": "authentik-member-remove",
+  "source": "Recorded in the authentik SCIM rehearsal (platforms/web/e2e/authentik-scim.spec.ts, the e2e run's server answering ghcr.io/goauthentik/server:2026.11.0 on 2026-12-08, every request captured off the wire): a SCIM provider with Authentication mode Static token, the default user and group mappings (\"authentik default SCIM Mapping: User\" and \": Group\"), compatibility mode Default and one group filter, attached to the application as its backchannel provider. Every request carries Authorization: Bearer <token>, Accept and Content-Type application/scim+json and User-Agent authentik@2026.11.0. A person removed from the group in authentik (the group's Users tab, or POST /core/groups/<uuid>/remove_user/): the membership change sends one PATCH per change, one remove operation whose path filters the members by value, and no value. The lookup that opens the scene is not authentik's: authentik keeps the id its create answered (its SCIM user and group connections) and sends no filter; the scene sends the lookup because it replays on its own and keeps no id from an earlier replay. ",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?excludedAttributes=members&filter=displayName eq \"{{group:each}}\"",
+      "want": 200,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "Operations": [
+          {
+            "op": "remove",
+            "path": "members[value eq \"{{id:each}}\"]"
+          }
+        ],
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "member"
+    }
+  ]
+}

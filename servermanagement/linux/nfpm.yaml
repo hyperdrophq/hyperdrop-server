@@ -1,0 +1,72 @@
+# The .deb and .rpm of HyperDrop Server Management, which HyperDrop's release
+# builds with nfpm. The release copies this file, the launcher, the icon (as
+# hyperdrop-server-management.png), the licence (as LICENSE.txt) and the
+# third-party notices beside the program built with
+# servermanagement.Package set to the format (build-program.sh), writes
+# changelog.yml and the AppStream metainfo there with linux/package-notes.py
+# from the release manifest, runs nfpm in that directory and exports
+# SM_VERSION, SM_BUILD, SM_ARCH (a Go architecture) and
+# HYPERDROP_RPM_KEY_FILE (the package signing key, which signs every .rpm;
+# the release refuses to package without it).
+name: hyperdrop-server-management
+arch: ${SM_ARCH}
+platform: linux
+version: ${SM_VERSION}
+release: ${SM_BUILD}
+version_schema: none
+section: net
+priority: optional
+maintainer: HyperDrop
+vendor: HyperDrop
+homepage: https://gethyperdrop.com/downloads/server-management/
+license: AGPL-3.0-only
+description: |-
+  Install and manage HyperDrop servers.
+  HyperDrop Server Management installs a HyperDrop share server on a Linux VPS
+  over SSH or guides a Synology NAS through it, keeps a list of your servers,
+  resets a lost second factor and removes HyperDrop. It opens its wizard in its
+  own window and also has a command line and an MCP server for AI agents.
+changelog: ./changelog.yml
+
+rpm:
+  signature:
+    key_file: ${HYPERDROP_RPM_KEY_FILE}
+
+contents:
+  - src: ./hyperdrop-server-management
+    dst: /usr/bin/hyperdrop-server-management
+    file_info:
+      mode: 0755
+  - src: ./hyperdrop-server-management.desktop
+    dst: /usr/share/applications/hyperdrop-server-management.desktop
+    file_info:
+      mode: 0644
+  - src: ./hyperdrop-server-management.png
+    dst: /usr/share/icons/hicolor/256x256/apps/hyperdrop-server-management.png
+    file_info:
+      mode: 0644
+  - src: ./com.gethyperdrop.server-management.metainfo.xml
+    dst: /usr/share/metainfo/com.gethyperdrop.server-management.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: ./LICENSE.txt
+    dst: /usr/share/doc/hyperdrop-server-management/LICENSE.txt
+    file_info:
+      mode: 0644
+  - src: ./THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/hyperdrop-server-management/THIRD-PARTY-NOTICES.txt
+    file_info:
+      mode: 0644
+
+# The window loads WebKitGTK for GTK 3 at run time (window/webview_linux.go),
+# either API version. rpm names it by library so one package fits Fedora,
+# RHEL and openSUSE, whose package names differ.
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
+  rpm:
+    depends:
+      - glibc
+      - (libwebkit2gtk-4.1.so.0()(64bit) or libwebkit2gtk-4.0.so.37()(64bit))
