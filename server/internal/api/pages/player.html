@@ -43,6 +43,10 @@
   audio { width: min(36rem, calc(100% - 2rem)); }
   {{template "resumedStyle"}}
   .resumed { top: 1rem; }
+  .unseen { position: absolute; inset: 0; margin: auto; height: fit-content; max-width: 24rem;
+            text-align: center; pointer-events: none; }
+  .unseen p { margin: 0 0 1.1rem; font-weight: 600; }
+  .unseen a { pointer-events: auto; }
   .failed { padding: 1rem; text-align: center; }
   .failed p { margin: 0 0 1.1rem; font-weight: 600; }
   .failed .btn { margin: .25rem; }
@@ -58,6 +62,10 @@
 <main>
   {{if .Audio}}<audio id="media" src="{{.Src}}" autoplay controls preload="auto"></audio>
   {{- else}}<video id="media" src="{{.Src}}" autoplay controls playsinline preload="auto"></video>{{end}}
+  {{if not .Audio}}<div class="unseen" id="unseen" role="status" hidden>
+    <p>Only the sound plays in this browser.</p>
+    <a class="btn" href="{{.Src}}">Open the file itself</a>
+  </div>{{end}}
   <div class="failed" id="cant" role="alert" hidden>
     <p>This browser can't play this {{if .Audio}}audio{{else}}video{{end}}.</p>
     <a class="btn main" href="{{.Down}}">Download</a><a class="btn" href="{{.Src}}">Open the file itself</a>
@@ -93,6 +101,7 @@ function show(id){
   media.removeAttribute("src");
   media.load();
   media.hidden = true;
+  if (unseen) unseen.hidden = true;
   document.getElementById("down").hidden = id === "cant";
   document.getElementById(id).hidden = false;
 }
@@ -113,8 +122,10 @@ function neverOpened(){
 }
 
 function onOpened(){ opened = true; clearMark(); }
-// Sound with no picture is a video this browser has no decoder for.
-function onData(){ if (media.tagName === "VIDEO" && !media.videoWidth) show("cant"); }
+// Sound with no picture is a file that holds none, or one this browser has no
+// decoder for. The sound is worth hearing either way, so it plays on.
+var unseen = document.getElementById("unseen");
+function onData(){ if (unseen && !failed) unseen.hidden = media.videoWidth > 0; }
 function onError(){
   var code = media.error ? media.error.code : 0;
   if (failed || code < 2) return;
