@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/hevctag"
 )
 
 // doReqRange asks for one window of a route, the way a player does.
@@ -179,13 +182,13 @@ func TestConcurrentFirstViewsOfAMovieScanItOnce(t *testing.T) {
 	var scans atomic.Int32
 	gate := make(chan struct{})
 	var wg sync.WaitGroup
-	results := make([][]int64, 8)
+	results := make([][]hevctag.Patch, 8)
 	for i := range results {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			rs := &gatedMovie{Reader: bytes.NewReader(file), scans: &scans, gate: gate}
-			results[i] = hd.hevcOffsets(shareView{}, "", "same-content", nil, rs)
+			results[i] = hd.moviePatches(shareView{}, "", "same-content", nil, rs)
 		}()
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -199,7 +202,7 @@ func TestConcurrentFirstViewsOfAMovieScanItOnce(t *testing.T) {
 		t.Fatalf("%d scans of one movie, want 1", n)
 	}
 	for i, offs := range results {
-		if len(offs) != 1 || offs[0] != int64(hevcTagAt(file)) {
+		if len(offs) != 1 || offs[0].Off != int64(hevcTagAt(file)) {
 			t.Fatalf("request %d got offsets %v, want [%d]", i, offs, hevcTagAt(file))
 		}
 	}
@@ -217,17 +220,72 @@ func TestAScanThatPanicsReleasesItsWaiters(t *testing.T) {
 	_, hd := newTestAPIParts(t)
 	func() {
 		defer func() { _ = recover() }()
-		hd.hevcOffsets(shareView{}, "", "same-content", nil, panickingMovie{})
+		hd.moviePatches(shareView{}, "", "same-content", nil, panickingMovie{})
 	}()
 	file := hevcMovie("hev1")
-	got := make(chan []int64, 1)
-	go func() { got <- hd.hevcOffsets(shareView{}, "", "same-content", nil, bytes.NewReader(file)) }()
+	got := make(chan []hevctag.Patch, 1)
+	go func() { got <- hd.moviePatches(shareView{}, "", "same-content", nil, bytes.NewReader(file)) }()
 	select {
 	case offs := <-got:
-		if len(offs) != 1 || offs[0] != int64(hevcTagAt(file)) {
+		if len(offs) != 1 || offs[0].Off != int64(hevcTagAt(file)) {
 			t.Fatalf("offsets after the panicked scan = %v, want [%d]", offs, hevcTagAt(file))
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the next viewer waited on the scan that panicked")
+	}
+}
+
+// chapteredMovie is a film whose picture track names a chapter track.
+func chapteredMovie(entryType string) []byte {
+	header := func(id, flags byte) []byte {
+		return hevcBox("tkhd", []byte{0, 0, 0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, id}, make([]byte, 64))
+	}
+	stsd := hevcBox("stsd", []byte{0, 0, 0, 0, 0, 0, 0, 1}, hevcBox(entryType, make([]byte, 20)))
+	moov := hevcBox("moov",
+		hevcBox("trak", header(1, 1), hevcBox("tref", hevcBox("chap", []byte{0, 0, 0, 2})),
+			hevcBox("mdia", hevcBox("minf", hevcBox("stbl", stsd)))),
+		hevcBox("trak", header(2, 0)))
+	return append(append(hevcBox("ftyp", []byte("isommp41avc1")), moov...), hevcBox("mdat", []byte("chap"))...)
+}
+
+// Safari reads every chapter before a film's first frame, so the route that
+// plays a film hides the reference to them, in a window as in the whole. The
+// route that saves it keeps the chapters.
+func TestViewHidesAFilmsChaptersAndDownloadKeepsThem(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "film")
+	file := chapteredMovie("avc1")
+	slug := uploadGetSlug(t, h, id, "film.m4v", string(file))
+	at := bytes.Index(file, []byte("chap"))
+	want := bytes.Clone(file)
+	copy(want[at:], "free")
+
+	view := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
+	if !bytes.Equal(view.Body.Bytes(), want) {
+		t.Fatal("view did not serve the film with its chapter reference alone hidden")
+	}
+	part := doReqRange(t, h, "/view/"+id+"/"+slug, "bytes="+strconv.Itoa(at+1)+"-"+strconv.Itoa(at+2))
+	if part.Code != http.StatusPartialContent || part.Body.String() != "re" {
+		t.Fatalf("window = %d %q, want 206 and the middle of free", part.Code, part.Body.String())
+	}
+	down := doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
+	if !bytes.Equal(down.Body.Bytes(), file) {
+		t.Fatal("download did not serve the stored film byte for byte")
+	}
+	if vt, dt := view.Header().Get("ETag"), down.Header().Get("ETag"); vt == dt || vt != part.Header().Get("ETag") {
+		t.Fatalf("ETags view %q, window %q, download %q: a view is one representation, a download another",
+			vt, part.Header().Get("ETag"), dt)
+	}
+}
+
+// A film owing both corrections is a different representation from one owing
+// either, and its entity tag names both.
+func TestTheETagNamesEveryCorrection(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "film")
+	slug := uploadGetSlug(t, h, id, "film.mp4", string(chapteredMovie("hev1")))
+	view := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
+	if tag := view.Header().Get("ETag"); !strings.HasSuffix(tag, `-hvc1-free"`) {
+		t.Fatalf("ETag = %q, want both corrections named", tag)
 	}
 }
