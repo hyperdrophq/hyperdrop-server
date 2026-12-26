@@ -1466,9 +1466,29 @@ function show(i, hashMode, hand){
   // start and the one behind settles for its metadata: holding two downloads
   // open in both directions would spend a gallery's bandwidth on clips nobody
   // has asked for.
-  preload(i + 1, "auto");
-  preload(i - 1, "metadata");
   keepOnly(i);
+  whenFed(function(){
+    preload(i + 1, "auto");
+    preload(i - 1, "metadata");
+  });
+}
+
+// Runs go once the clip on stage has enough to play through, at once for a
+// photo, and never for an item the reader has left: until then the whole
+// connection is that clip's. Safari collects every chapter's title and picture
+// from all over a film before its first frame, so a second film asking beside
+// it doubles the wait. A clip this browser cannot play holds nothing up.
+function whenFed(go){
+  var m = mediaIn(shownEl);
+  if (!m || m.readyState >= 4 || m.error) { go(); return; }
+  var done = false;
+  function fed(){
+    if (done || mediaIn(shownEl) !== m) return;
+    done = true;
+    go();
+  }
+  m.addEventListener("canplaythrough", fed);
+  m.addEventListener("error", fed);
 }
 
 // What is held for the neighbours, keyed by slug: each one's OWN element.
