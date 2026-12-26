@@ -178,6 +178,18 @@ func GalleryPlayable(mimeType string) bool {
 	return galleryPlayable[BaseType(mimeType)]
 }
 
+// PagePlayable reports whether the player page plays this type: the video
+// and audio a gallery tiles, and Opus under its own name. Container level, as
+// GalleryPlayable is, so the page says so itself when a browser cannot decode
+// what is inside.
+func PagePlayable(mimeType string) bool {
+	mt := BaseType(mimeType)
+	if mt == "audio/opus" {
+		return true
+	}
+	return galleryPlayable[mt] && (strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "audio/"))
+}
+
 // textish are the non-text/* types whose bytes are still markup, source or
 // data. An allowlist, deliberately: a denylist would compress every new
 // binary type someone invents, and being wrong that way costs CPU on both

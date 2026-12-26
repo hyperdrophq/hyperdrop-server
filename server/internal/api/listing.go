@@ -172,6 +172,11 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// page, and for a file no browser renders it is the only View link there
 	// is. After the gallery and site branches, which answer the same question
 	// and already won. A later page of a listing is never this answer.
+	//
+	// A browser opening a video or audio file in a tab gets the player page
+	// at this address instead (playsInPage). Whatever embeds, fetches or
+	// downloads the link keeps the redirect, so the answer varies with the
+	// headers that tell the two apart.
 	if after == "" && !v.Listing {
 		f, one, err := p.onlyFile()
 		if err != nil {
@@ -180,6 +185,12 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		}
 		if one {
 			opened()
+			addVary(w, "Sec-Fetch-Mode")
+			addVary(w, "Sec-Fetch-Dest")
+			if h.playsInPage(r, v, f) {
+				h.playerPage(w, r, v, f)
+				return
+			}
 			http.Redirect(w, r, h.payloadURL("/view/"+id+"/"+f.Slug), http.StatusFound)
 			return
 		}

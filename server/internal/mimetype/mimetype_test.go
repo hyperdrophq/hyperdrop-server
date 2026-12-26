@@ -231,3 +231,19 @@ func TestAStructuredTextTypeNeedsTextContent(t *testing.T) {
 		t.Errorf("binary .png = %q, want image/png", got)
 	}
 }
+
+// PagePlayable is what the player page opens: the video and audio a browser
+// plays unaided, never a picture or a document.
+func TestPagePlayable(t *testing.T) {
+	for mt, want := range map[string]bool{
+		"video/mp4": true, "video/webm": true, "video/x-m4v": true,
+		"audio/mpeg": true, "audio/mp4": true, "audio/x-m4a": true, "audio/wav": true,
+		"audio/ogg": true, "audio/ogg; codecs=opus": true, "audio/opus": true, "audio/flac": true,
+		"video/quicktime": false, "video/x-matroska": false, "audio/x-ms-wma": false,
+		"image/jpeg": false, "application/pdf": false, "text/plain": false, "": false,
+	} {
+		if got := PagePlayable(mt); got != want {
+			t.Errorf("PagePlayable(%q) = %v, want %v", mt, got, want)
+		}
+	}
+}
