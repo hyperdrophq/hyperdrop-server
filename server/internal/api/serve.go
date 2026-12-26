@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,14 +91,16 @@ func (h *handler) serveStoredFileAs(w http.ResponseWriter, r *http.Request, v sh
 	}
 	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the
 	// INLINE route, which is the one a browser plays: the same bitstream
-	// under the name every decoder accepts (server/internal/hevctag).
+	// under the name every decoder accepts. A film's reference to its chapter
+	// tracks is hidden there too, since Safari reads all of them before the
+	// first frame (server/internal/hevctag).
 	// /download is deliberately left alone, so what a visitor SAVES is the
 	// file the owner put there, byte for byte.
 	var body io.ReadSeeker = rs
-	retagged := false
+	var patches []hevctag.Patch
 	if inline && hevctag.Applies(name) {
-		if offs := h.hevcOffsets(v, f.Path, sha256, fi, rs); len(offs) > 0 {
-			body, retagged = hevctag.Reader(rs, offs), true
+		if patches = h.moviePatches(v, f.Path, sha256, fi, rs); len(patches) > 0 {
+			body = hevctag.Reader(rs, patches)
 		}
 	}
 	modTime := fi.ModTime()
@@ -128,12 +131,15 @@ func (h *handler) serveStoredFileAs(w http.ResponseWriter, r *http.Request, v sh
 		if iconLink != "" {
 			tag += iconLinkTag(iconLink)
 		}
-		if retagged {
+		for i, p := range patches {
 			// A rewritten body is a DIFFERENT representation from the stored
 			// file and owes a different entity tag, for the reason the
 			// encodings below owe one: /view and /download must never
-			// validate against each other's cached bytes.
-			tag += "-hvc1"
+			// validate against each other's cached bytes. Each kind of
+			// correction is named once, since films carry either or both.
+			if !slices.ContainsFunc(patches[:i], func(q hevctag.Patch) bool { return q.Type == p.Type }) {
+				tag += "-" + p.Type
+			}
 		}
 		if enc != "" {
 			// A content-coded response is a DIFFERENT representation and owes a

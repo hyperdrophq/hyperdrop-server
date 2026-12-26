@@ -10,7 +10,7 @@ import (
 )
 
 // The answer is a handful of offsets per file and the scan that finds them
-// reads a header for every box on the way to the sample descriptions. /view
+// reads a header for every box on the way to the sample descriptions and the track references. /view
 // is a public route, so the answer is remembered rather than found again for
 // every visitor and every Range window a player asks for.
 //
@@ -21,7 +21,7 @@ const hevcCacheMax = 2048
 
 type hevcCache struct {
 	mu   sync.Mutex
-	offs map[string][]int64
+	offs map[string][]hevctag.Patch
 	// scans are the keys being scanned right now. A player opening a movie
 	// fires several Range requests at once, and each would otherwise find the
 	// cache empty and scan the same file; the first scans, the rest wait for
@@ -32,15 +32,15 @@ type hevcCache struct {
 // hevcScan is one scan in flight: done closes once offs holds its answer.
 type hevcScan struct {
 	done chan struct{}
-	offs []int64
+	offs []hevctag.Patch
 }
 
-// hevcOffsets answers where this file's `hev1` sample entries are, nil when
-// it holds none. Keyed by CONTENT where the file has a content hash, so every
+// moviePatches answers what this file is served with instead, nil when it is
+// served as it is. Keyed by CONTENT where the file has a content hash, so every
 // share holding the same content asks once; a linked file (no hash of its own)
 // is keyed by where it lives and what the filesystem last said about it, so
 // editing the file on the server re-scans it.
-func (h *handler) hevcOffsets(v shareView, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []int64 {
+func (h *handler) moviePatches(v shareView, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []hevctag.Patch {
 	key := sha256
 	if key == "" {
 		key = v.ID + "\x00" + rel + "\x00" +
@@ -76,13 +76,13 @@ func (h *handler) hevcOffsets(v shareView, rel, sha256 string, fi os.FileInfo, r
 
 	// Scanned outside the lock: it reads the file, and holding the one lock
 	// across that would serialise every viewer of every movie.
-	offs := hevctag.Offsets(rs)
+	offs := hevctag.Patches(rs)
 
 	h.hevc.mu.Lock()
 	defer h.hevc.mu.Unlock()
 	sc.offs = offs
 	if h.hevc.offs == nil || len(h.hevc.offs) >= hevcCacheMax {
-		h.hevc.offs = make(map[string][]int64, 64)
+		h.hevc.offs = make(map[string][]hevctag.Patch, 64)
 	}
 	h.hevc.offs[key] = offs
 	return offs

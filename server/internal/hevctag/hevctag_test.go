@@ -41,26 +41,26 @@ func movieFile(entryType string) []byte {
 // four letters in the picture data are bytes that happen to spell it.
 func TestTheScanFindsHEV1OnlyWhereItIsASampleEntryType(t *testing.T) {
 	file := movieFile(HEV1)
-	offs := Offsets(bytes.NewReader(file))
+	offs := Patches(bytes.NewReader(file))
 	if len(offs) != 1 {
 		t.Fatalf("offsets = %v, want exactly the sample entry's", offs)
 	}
-	if got := string(file[offs[0] : offs[0]+4]); got != HEV1 {
-		t.Fatalf("offset %d points at %q, want %q", offs[0], got, HEV1)
+	if got := string(file[offs[0].Off : offs[0].Off+4]); got != HEV1 {
+		t.Fatalf("offset %d points at %q, want %q", offs[0].Off, got, HEV1)
 	}
-	if offs[0] > int64(bytes.Index(file, []byte("mdat"))) {
-		t.Fatalf("offset %d is inside the picture data", offs[0])
+	if offs[0].Off > int64(bytes.Index(file, []byte("mdat"))) {
+		t.Fatalf("offset %d is inside the picture data", offs[0].Off)
 	}
 }
 
 func TestTheScanFindsNothingToRewriteInAnHVC1File(t *testing.T) {
-	if offs := Offsets(bytes.NewReader(movieFile(HVC1))); len(offs) != 0 {
+	if offs := Patches(bytes.NewReader(movieFile(HVC1))); len(offs) != 0 {
 		t.Fatalf("offsets = %v, want none: the file is already playable", offs)
 	}
 }
 
 func TestTheScanAnswersNothingForBytesThatAreNotAMovie(t *testing.T) {
-	if offs := Offsets(bytes.NewReader([]byte("not a movie, just some bytes"))); len(offs) != 0 {
+	if offs := Patches(bytes.NewReader([]byte("not a movie, just some bytes"))); len(offs) != 0 {
 		t.Fatalf("offsets = %v, want none", offs)
 	}
 }
@@ -72,7 +72,7 @@ func TestTheScanLeavesTheReaderWhereItFoundIt(t *testing.T) {
 	if _, err := rs.Seek(11, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
-	Offsets(rs)
+	Patches(rs)
 	at, err := rs.Seek(0, io.SeekCurrent)
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +86,8 @@ func TestTheScanLeavesTheReaderWhereItFoundIt(t *testing.T) {
 // four letters across two reads.
 func TestTheReaderPatchesATagSplitAcrossReads(t *testing.T) {
 	file := movieFile(HEV1)
-	offs := Offsets(bytes.NewReader(file))
-	at := offs[0]
+	offs := Patches(bytes.NewReader(file))
+	at := offs[0].Off
 	r := Reader(bytes.NewReader(file), offs)
 	if _, err := r.Seek(at-2, io.SeekStart); err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestTheReaderPatchesATagSplitAcrossReads(t *testing.T) {
 // offsets are the FILE's, not the read's.
 func TestTheReaderPatchesNothingOutsideTheTag(t *testing.T) {
 	file := movieFile(HEV1)
-	offs := Offsets(bytes.NewReader(file))
+	offs := Patches(bytes.NewReader(file))
 	r := Reader(bytes.NewReader(file), offs)
 	mdat := int64(bytes.Index(file, []byte("mdat")))
 	if _, err := r.Seek(mdat, io.SeekStart); err != nil {
@@ -128,7 +128,7 @@ func TestTheReaderPatchesNothingOutsideTheTag(t *testing.T) {
 // Read whole, the file differs from the original in exactly four bytes.
 func TestTheReaderRewritesFourBytesAndKeepsTheLength(t *testing.T) {
 	file := movieFile(HEV1)
-	offs := Offsets(bytes.NewReader(file))
+	offs := Patches(bytes.NewReader(file))
 	got, err := io.ReadAll(Reader(bytes.NewReader(file), offs))
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +146,8 @@ func TestTheReaderRewritesFourBytesAndKeepsTheLength(t *testing.T) {
 	if differ != 2 {
 		t.Fatalf("%d bytes changed, want the two that differ inside one tag", differ)
 	}
-	if string(got[offs[0]:offs[0]+4]) != HVC1 {
-		t.Fatalf("tag = %q, want %q", got[offs[0]:offs[0]+4], HVC1)
+	if string(got[offs[0].Off:offs[0].Off+4]) != HVC1 {
+		t.Fatalf("tag = %q, want %q", got[offs[0].Off:offs[0].Off+4], HVC1)
 	}
 }
 
@@ -188,8 +188,8 @@ func TestTheScanReadsHeadersNotTheMovieHeader(t *testing.T) {
 		testBox("udta", make([]byte, 8<<20)))
 	file := append(testBox("ftyp", []byte("isommp41avc1")), moov...)
 	r := &countingReader{Reader: bytes.NewReader(file)}
-	offs := Offsets(r)
-	if len(offs) != 1 || string(file[offs[0]:offs[0]+4]) != HEV1 {
+	offs := Patches(r)
+	if len(offs) != 1 || string(file[offs[0].Off:offs[0].Off+4]) != HEV1 {
 		t.Fatalf("offsets = %v, want the one sample entry", offs)
 	}
 	if r.n > 4<<10 {
@@ -210,15 +210,15 @@ func TestTheScanFollowsLargeSizesAndStopsAtOverruns(t *testing.T) {
 	binary.BigEndian.PutUint64(large[8:], uint64(16+len(trak)))
 	large = append(large, trak...)
 	file := append(testBox("ftyp", []byte("isom")), large...)
-	offs := Offsets(bytes.NewReader(file))
-	if len(offs) != 1 || string(file[offs[0]:offs[0]+4]) != HEV1 {
+	offs := Patches(bytes.NewReader(file))
+	if len(offs) != 1 || string(file[offs[0].Off:offs[0].Off+4]) != HEV1 {
 		t.Fatalf("offsets = %v, want the one sample entry under a 64-bit moov", offs)
 	}
 
 	overrun := testBox("moov", trak)
 	binary.BigEndian.PutUint32(overrun[8:], uint32(len(trak)+100)) // trak claims more than moov holds
 	file = append(testBox("ftyp", []byte("isom")), overrun...)
-	if offs := Offsets(bytes.NewReader(file)); len(offs) != 0 {
+	if offs := Patches(bytes.NewReader(file)); len(offs) != 0 {
 		t.Fatalf("offsets = %v, want none from a box that overruns its parent", offs)
 	}
 }
