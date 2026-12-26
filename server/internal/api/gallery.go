@@ -36,6 +36,10 @@ type galleryItem struct {
 	MS    int    `json:"ms,omitempty"`
 	Taken string `json:"ta,omitempty"`
 	At    string `json:"ca,omitempty"`
+	// CommittedMS is At to the millisecond, sent for video and audio alone:
+	// with the size it names the version of the file a kept place is in, as
+	// the player page's does.
+	CommittedMS int64 `json:"cm,omitempty"`
 }
 
 // payloadURL is where a page points at bytes. Absolute on the file
@@ -101,6 +105,9 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 		}
 		if f.CommittedAt != nil {
 			it.At = f.CommittedAt.UTC().Format(time.RFC3339)
+			if it.Kind == "video" || it.Kind == "audio" {
+				it.CommittedMS = f.CommittedAt.UnixMilli()
+			}
 		}
 		out = append(out, it)
 	}

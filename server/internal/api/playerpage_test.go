@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,30 @@ func TestABrowserGetsThePlayerPage(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 	wantPagePolicy(t, "player page", rec, 200, unframedScriptCSP, true)
+}
+
+// The page and the gallery name a file's version alike, so a share turned from
+// one into the other goes on from the same place.
+func TestThePlayerPageAndTheGalleryNameTheSameVersion(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.mp4": "video-bytes"})
+	f, err := hd.db.File(id, "a.mp4")
+	if err != nil || f.CommittedAt == nil {
+		t.Fatal(err, f)
+	}
+	at := strconv.FormatInt(f.CommittedAt.UnixMilli(), 10)
+	body := openInTab(h, "/share/"+id).Body.String()
+	want := `{id: "` + id + `" + "/" + "` + slugs["a.mp4"] + `", size: 11 , committedMs: ` + at + ` }`
+	if !strings.Contains(strings.ReplaceAll(body, " ", ""), strings.ReplaceAll(want, " ", "")) {
+		t.Errorf("the player page does not follow %s", want)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`); rec.Code != 200 {
+		t.Fatalf("to a gallery = %d %s", rec.Code, rec.Body)
+	}
+	items := galleryItemsOf(t, openInTab(h, "/share/"+id).Body.String())
+	if len(items) != 1 || items[0]["s"] != slugs["a.mp4"] || items[0]["z"] != 11.0 || items[0]["cm"] != float64(f.CommittedAt.UnixMilli()) {
+		t.Errorf("gallery item = %v, want size 11 and cm %s", items, at)
+	}
 }
 
 func TestAudioGetsItsOwnPlayer(t *testing.T) {

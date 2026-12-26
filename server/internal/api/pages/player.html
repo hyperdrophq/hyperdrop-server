@@ -41,6 +41,8 @@
          align-items: center; justify-content: center; }
   video { width: 100%; height: 100%; background: #000; }
   audio { width: min(36rem, calc(100% - 2rem)); }
+  {{template "resumedStyle"}}
+  .resumed { top: 1rem; }
   .failed { padding: 1rem; text-align: center; }
   .failed p { margin: 0 0 1.1rem; font-weight: 600; }
   .failed .btn { margin: .25rem; }
@@ -69,6 +71,7 @@
 <script nonce="{{.Nonce}}">
 (function(){
 "use strict";
+{{template "playpos"}}
 var media = document.getElementById("media");
 var page = "/share/" + {{.ID}};
 var isProtected = {{.Protected}};
@@ -85,6 +88,7 @@ function clearMark(){ try { sessionStorage.removeItem(mark); } catch (e) {} }
 function show(id){
   if (failed) return;
   failed = true;
+  following.stop();
   media.pause();
   media.removeAttribute("src");
   media.load();
@@ -121,6 +125,8 @@ function onError(){
 media.addEventListener("loadedmetadata", onOpened);
 media.addEventListener("loadeddata", onData);
 media.addEventListener("error", onError);
+var following = hdPositions.follow(media, {id: {{.ID}} + "/" + {{.Slug}}, size: {{.Bytes}}, committedMs: {{.CommittedMS}}},
+  document.querySelector("main"));
 // Events that fired before this script ran.
 if (media.readyState > 0) onOpened();
 if (media.readyState > 1) onData();

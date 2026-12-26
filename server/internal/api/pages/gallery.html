@@ -220,6 +220,9 @@ html.lbopen,html.lbopen body{overflow:hidden}
            padding:7px 14px;border-radius:999px;background:rgba(255,255,255,.16);
            font-size:12.5px;opacity:0;transition:opacity .18s ease;pointer-events:none;z-index:4}
 .lb .flash.on{opacity:1}
+{{template "resumedStyle"}}
+.lb .resumed{top:64px}
+.lb.held .resumed,.lb.veil .resumed{visibility:hidden}
 /* A tap on a photo puts the bar and the overlay away and a second one brings
    them back; a magnified photo keeps the overlay off it. */
 .lb.bare .top,.lb.bare .hud,.lb.zoomed .hud{opacity:0;pointer-events:none}
@@ -319,6 +322,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
 <script nonce="{{.Nonce}}">
 (function(){
 "use strict";
+{{template "playpos"}}
 var dataEl = document.getElementById("data");
 var ITEMS = [];
 try { ITEMS = JSON.parse(dataEl.textContent) || []; } catch (e) { ITEMS = []; }
@@ -731,10 +735,21 @@ function stageMedia(it){
   return dress(it, el);
 }
 
+// The clip on stage, which goes on where this browser left it and keeps its
+// place (hdPositions.follow); null while a photo is up.
+var following = null;
+
+function unfollow(){
+  if (following) following.stop();
+  following = null;
+}
+
 // A clip on stage gets its controls and starts.
-function startMedia(el){
+function startMedia(el, it){
   var m = mediaIn(el);
   if (!m) return;
+  unfollow();
+  following = hdPositions.follow(m, {id: {{.ID}} + "/" + it.s, size: it.z, committedMs: it.cm || 0}, lb);
   m.preload = "auto";
   m.controls = true;
   // A pause keeps the controls on screen and the overlay with them; play
@@ -750,6 +765,7 @@ function startMedia(el){
 function release(el){
   if (!el) return;
   if (el.tagName === "IMG") { el.removeAttribute("src"); return; }
+  if (following && following.media === el) unfollow();
   el.pause();
   el.removeAttribute("src");
   el.load();
@@ -1406,7 +1422,7 @@ function show(i, hashMode, hand){
   var it = state.shown[i];
   if (held) { delete ahead[it.s]; shownEl = held; } else shownEl = stageMedia(it);
   stage.appendChild(shownEl);
-  startMedia(shownEl);
+  startMedia(shownEl, it);
   if (dir !== 0) enterStage(shownEl, dir, ms, ease, hand ? hand.x : null);
   setAway(i);
   // A clip's taps are its own controls', so the bar a tap put away comes

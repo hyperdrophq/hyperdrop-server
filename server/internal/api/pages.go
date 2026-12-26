@@ -21,7 +21,7 @@ import (
 // path carrying no share id, so it reaches only the operator who served the
 // page already.
 //
-//go:embed pages/*.html
+//go:embed pages/*.html pages/playpos.js
 var pageFS embed.FS
 
 // brandPartials are the pieces every page draws from: the light palette, the
@@ -56,19 +56,33 @@ const brandPartials = `
 {{define "foldermark"}}<svg class="mark mark-folder" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#8E8E93" fill-opacity=".15"/><path d="M14 22 a3 3 0 0 1 3 -3 h9 l4 4 h17 a3 3 0 0 1 3 3 v16 a3 3 0 0 1 -3 3 H17 a3 3 0 0 1 -3 -3 Z" fill="#8E8E93"/></svg>{{end}}
 {{define "filemark"}}<svg class="mark mark-file" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#8E8E93" fill-opacity=".15"/><path d="M24 16 h11 l8 8 v22 a3 3 0 0 1 -3 3 H24 a3 3 0 0 1 -3 -3 V19 a3 3 0 0 1 3 -3 Z" fill="none" stroke="#8E8E93" stroke-width="3" stroke-linejoin="round"/><path d="M35 16 v8 h8" fill="none" stroke="#8E8E93" stroke-width="3" stroke-linejoin="round"/></svg>{{end}}`
 
+// playposPartials are what the player page and the gallery share to go on where
+// a person stopped: the script (pages/playpos.js) and the look of its line.
+// The script is a file of its own so the web client's tests can run it.
+var playposPartials = `{{define "playpos"}}` + mustReadPage("playpos.js") + `{{end}}
+{{define "resumedStyle"}}.resumed { position: absolute; left: 50%; transform: translateX(-50%); z-index: 4; white-space: nowrap;
+    padding: .45rem .9rem; border-radius: 999px; font-size: .85rem; color: #fff; background: rgba(0,0,0,.72); }
+  .resumed button { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .resumed button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 3px; }{{end}}`
+
+// mustReadPage reads an embedded page file. A missing one is a build-time
+// mistake: the file either shipped in the binary or the binary is wrong.
+func mustReadPage(file string) string {
+	src, err := pageFS.ReadFile("pages/" + file)
+	if err != nil {
+		panic("page " + file + ": " + err.Error())
+	}
+	return string(src)
+}
+
 // page builds one public page's template: the shared partials, then the page.
 //
 // The template keeps `name` rather than the file name, so every Execute call
 // site reads as it did.
 func page(name, file string) *template.Template {
-	src, err := pageFS.ReadFile("pages/" + file)
-	if err != nil {
-		// A missing page is a build-time mistake: the file is embedded, so it
-		// either shipped in the binary or the binary is wrong.
-		panic("page " + file + ": " + err.Error())
-	}
 	t := template.Must(template.New(name).Parse(brandPartials))
-	return template.Must(t.Parse(string(src)))
+	t = template.Must(t.Parse(playposPartials))
+	return template.Must(t.Parse(mustReadPage(file)))
 }
 
 // pageFraming says whether a page of ours may be shown inside another site's
