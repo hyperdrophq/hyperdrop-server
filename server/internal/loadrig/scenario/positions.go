@@ -18,6 +18,8 @@ import (
 
 const (
 	opPlaceRead    = "read a place"
+	opPlaceNone    = "read a file with no place"
+	opPlaceSeed    = "save the place read later"
 	opPlaceSave    = "save a place"
 	opPlaceSaveNew = "save a place in a new file"
 	opPlacesFill   = "save 100 places of one share"
@@ -27,6 +29,8 @@ const (
 	valPlacesHeld   = "places in the volume"
 	valViewers      = "viewers"
 	valDeletePlaces = "places of the deleted share"
+	valPlacesKept   = "places taken from viewers"
+	valPlacesBusy   = "places refused as busy"
 
 	// placeViewers is how many people play at once, each saving every
 	// placeEvery, over placeHold.
@@ -51,7 +55,8 @@ var positionsScenario = Scenario{
 	Name: "positions",
 	About: "Playing positions: 4 clients upload 1 KiB files and 4 read a listing page, one request each every " +
 		"100 ms, for 60 s alone and then for 60 s beside 1,000 viewers. Each viewer is an account of its own " +
-		"that reads its place once and saves every 30 s; every second one saves in a new file each time, so an " +
+		"that opens one file and saves every 30 s. Half of them open a file they have a place in, written to " +
+		"the table before; the other half open one they have none in and save in a new file each time, so an " +
 		"account that already holds its 500 loses its oldest. Then one share is given 100,000 places and " +
 		"deleted, beside the delete of a share with none.",
 	Run: positions,
@@ -76,6 +81,10 @@ func positions(ctx context.Context, e Env, rec *report.Recorder) error {
 	if err != nil {
 		return err
 	}
+	slugs, err := seedPlaces(ctx, e, rec, viewers, shares)
+	if err != nil {
+		return err
+	}
 	hold := e.hold(placeHold)
 	if err := beside(ctx, e, rec, probe, owner, "alone", time.Now().Add(hold)); err != nil {
 		return err
@@ -84,7 +93,7 @@ func positions(ctx context.Context, e Env, rec *report.Recorder) error {
 	var wg sync.WaitGroup
 	var besideErr error
 	wg.Go(func() { besideErr = beside(ctx, e, rec, probe, owner, "beside viewers", end) })
-	err = play(ctx, e, rec, viewers, shares, hold)
+	err = play(ctx, e, rec, viewers, shares, slugs, hold)
 	wg.Wait()
 	if err != nil {
 		return err
@@ -121,16 +130,41 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
+// seedPlaces names the file each viewer opens. Every second one has a place in
+// it, in the table by the time this returns.
+func seedPlaces(ctx context.Context, e Env, rec *report.Recorder, viewers []volume.Account, shares []volume.ShareSpec) ([]string, error) {
+	slugs := make([]string, len(viewers))
+	for v := range slugs {
+		slugs[v] = shareid.NewSlug()
+	}
+	var next atomic.Int64
+	err := parallel(ctx, e, rec, placeWorkers, func(int) bool { return 2*next.Load() < int64(len(viewers)) }, func(_ int, c *target.Client) error {
+		v := int(2 * (next.Add(1) - 1))
+		if v >= len(viewers) {
+			return nil
+		}
+		busy, err := savePlaces(ctx, c, opPlaceSeed, viewers[v].Token, shares[v%len(shares)].ID, slugs[v:v+1], 60_000)
+		if err == nil && len(busy) > 0 {
+			err = fmt.Errorf("the server was too busy for the places read later")
+		}
+		return err
+	})
+	if err == nil {
+		sleep(ctx, visitFlushInterval+visitCountWait)
+	}
+	return slugs, err
+}
+
 // play runs the viewers for hold, each starting at its own moment of the
 // first placeEvery. A worker owns every placeWorkers-th viewer and takes
 // their requests in the order they fall due.
-func play(ctx context.Context, e Env, rec *report.Recorder, viewers []volume.Account, shares []volume.ShareSpec, hold time.Duration) error {
+func play(ctx context.Context, e Env, rec *report.Recorder, viewers []volume.Account, shares []volume.ShareSpec, slugs []string, hold time.Duration) error {
 	every := e.hold(placeEvery)
 	start := time.Now()
-	slugs := make([]string, len(viewers))
+	var kept, refused atomic.Int64
 	due := make([]int, placeWorkers) // the worker's next request, counted over its viewers and their rounds
 	workers := min(placeWorkers, len(viewers))
-	return parallel(ctx, e, rec, workers, until(start.Add(hold)), func(w int, c *target.Client) error {
+	err := parallel(ctx, e, rec, workers, until(start.Add(hold)), func(w int, c *target.Client) error {
 		mine := (len(viewers) - w + workers - 1) / workers
 		k := due[w]
 		due[w]++
@@ -144,8 +178,7 @@ func play(ctx context.Context, e Env, rec *report.Recorder, viewers []volume.Acc
 		share, token := shares[v%len(shares)].ID, viewers[v].Token
 		op := opPlaceSave
 		if round == 0 {
-			slugs[v] = shareid.NewSlug()
-			if err := readPlace(ctx, c, token, share, slugs[v]); err != nil {
+			if err := readPlace(ctx, c, token, share, slugs[v], v%2 == 0); err != nil {
 				return err
 			}
 		} else if v%2 == 1 {
@@ -154,14 +187,35 @@ func play(ctx context.Context, e Env, rec *report.Recorder, viewers []volume.Acc
 		if v%2 == 1 {
 			op = opPlaceSaveNew
 		}
-		_, err := savePlaces(ctx, c, op, token, share, []string{slugs[v]}, int64(at/time.Millisecond))
+		busy, err := savePlaces(ctx, c, op, token, share, []string{slugs[v]}, int64(at/time.Millisecond))
+		if err == nil {
+			refused.Add(int64(len(busy)))
+			kept.Add(int64(1 - len(busy)))
+		}
 		return err
 	})
+	rec.Value(valPlacesKept, float64(kept.Load()), "places")
+	rec.Value(valPlacesBusy, float64(refused.Load()), "places")
+	return err
 }
 
-func readPlace(ctx context.Context, c *target.Client, token, share, slug string) error {
-	return c.Do(ctx, opPlaceRead, http.MethodGet, "/api/me/positions/"+share+"/"+slug+"?size=4&committedMs=5", token, nil,
-		wantStatus(http.StatusOK))
+// readPlace reads the place in a file, which must answer one exactly when
+// held says the viewer has it.
+func readPlace(ctx context.Context, c *target.Client, token, share, slug string, held bool) error {
+	op := opPlaceNone
+	if held {
+		op = opPlaceRead
+	}
+	return c.Do(ctx, op, http.MethodGet, "/api/me/positions/"+share+"/"+slug+"?size=4&committedMs=5", token, nil, func(r *http.Response) error {
+		var out struct{ AtMS *int64 }
+		if err := decodeOK(r, &out); err != nil {
+			return err
+		}
+		if (out.AtMS != nil) != held {
+			return fmt.Errorf("a place answered: %v, want %v", out.AtMS != nil, held)
+		}
+		return nil
+	})
 }
 
 // savePlaces saves one place in each of slugs and answers those the server

@@ -21,9 +21,12 @@ type PlaceKey struct {
 
 // PlayPlace is where the account stopped. Size and CommittedMS name the
 // version of the file. AtMS is 0 for a file finished or started over, kept as
-// a row so an older place a device still holds cannot take its place.
+// a row so an older place a device still holds cannot take its place. Account
+// is when the account that made it was created: a place whose account is gone
+// is not written for another one made under its name. PlayPlace leaves it out.
 type PlayPlace struct {
 	PlaceKey
+	Account                 time.Time
 	Size, CommittedMS, AtMS int64
 	SavedAt                 time.Time
 }
@@ -107,8 +110,9 @@ func putPlace(tx *sql.Tx, p PlayPlace) (fresh bool, err error) {
 	}
 	saved := toNS(p.SavedAt)
 	res, err := tx.Exec(`UPDATE play_places SET size = ?1, committed_ms = ?2, at_ms = ?3, saved_at = ?4
-		WHERE username = ?5 AND share_id = ?6 AND slug = ?7 AND saved_at < ?4`,
-		p.Size, p.CommittedMS, p.AtMS, saved, p.Username, p.ShareID, p.Slug)
+		WHERE username = ?5 AND share_id = ?6 AND slug = ?7 AND saved_at < ?4
+			AND EXISTS (SELECT 1 FROM users WHERE username = ?5 AND created_at = ?8)`,
+		p.Size, p.CommittedMS, p.AtMS, saved, p.Username, p.ShareID, p.Slug, toNS(p.Account))
 	if err != nil {
 		return false, err
 	}
@@ -117,8 +121,8 @@ func putPlace(tx *sql.Tx, p PlayPlace) (fresh bool, err error) {
 	}
 	res, err = tx.Exec(`INSERT OR IGNORE INTO play_places (username, share_id, slug, size, committed_ms, at_ms, saved_at)
 		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-		WHERE EXISTS (SELECT 1 FROM users WHERE username = ?1) AND EXISTS (SELECT 1 FROM shares WHERE id = ?2)`,
-		p.Username, p.ShareID, p.Slug, p.Size, p.CommittedMS, p.AtMS, saved)
+		WHERE EXISTS (SELECT 1 FROM users WHERE username = ?1 AND created_at = ?8) AND EXISTS (SELECT 1 FROM shares WHERE id = ?2)`,
+		p.Username, p.ShareID, p.Slug, p.Size, p.CommittedMS, p.AtMS, saved, toNS(p.Account))
 	if err != nil {
 		return false, err
 	}
@@ -127,8 +131,8 @@ func putPlace(tx *sql.Tx, p PlayPlace) (fresh bool, err error) {
 }
 
 // TrimPlayPlaces removes the account's oldest places past PlacesPerAccount,
-// at most PlaceBatchMax of them, and answers how many. It reads the account's
-// own places alone, newest first.
+// at most PlaceBatchMax of them, and answers how many: that many means there
+// may be more. It reads the account's own places alone, newest first.
 func (db *DB) TrimPlayPlaces(username string) (int, error) {
 	return db.execCount(`DELETE FROM play_places WHERE (username, share_id, slug) IN (
 		SELECT username, share_id, slug FROM play_places WHERE username = ? ORDER BY saved_at DESC LIMIT ? OFFSET ?)`,
@@ -145,10 +149,12 @@ func (db *DB) PrunePlayPlaces(olderThan time.Time) (more bool, err error) {
 }
 
 // queueGonePlaces notes, in the transaction that deletes a share, that the
-// places people hold in it are to go. A popular share can hold one for each
-// viewer and file, so its delete never removes them itself.
+// places people hold in it are to go; one that holds none is not queued. A
+// popular share can hold one for each viewer and file, so its delete never
+// removes them itself.
 func queueGonePlaces(tx *sql.Tx, shareID string) error {
-	_, err := tx.Exec(`INSERT OR IGNORE INTO play_places_gone (share_id) VALUES (?)`, shareID)
+	_, err := tx.Exec(`INSERT OR IGNORE INTO play_places_gone (share_id)
+		SELECT ?1 WHERE EXISTS (SELECT 1 FROM play_places WHERE share_id = ?1)`, shareID)
 	return err
 }
 

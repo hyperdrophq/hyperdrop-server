@@ -40,9 +40,13 @@ func (h *handler) putPositions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Places []placeIn `json:"places"`
+		Account string    `json:"account"`
+		Places  []placeIn `json:"places"`
 	}
 	if !decodeJSONBody(w, r, 64<<10, &in) {
+		return
+	}
+	if !samePlaceAccount(w, in.Account, u) {
 		return
 	}
 	if len(in.Places) == 0 || len(in.Places) > maxPlacesPerRequest {
@@ -80,6 +84,7 @@ func (h *handler) putPositions(w http.ResponseWriter, r *http.Request) {
 			var err error
 			result, err = h.places.put(metadb.PlayPlace{
 				PlaceKey: metadb.PlaceKey{Username: u.Username, ShareID: p.Share, Slug: p.Slug},
+				Account:  u.CreatedAt,
 				Size:     p.Size, CommittedMS: p.CommittedMS, AtMS: p.AtMS, SavedAt: now.Add(-ago),
 			})
 			if err != nil {
@@ -92,9 +97,10 @@ func (h *handler) putPositions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"places": out})
 }
 
-// getPosition answers GET /api/me/positions/{share}/{slug}: where the caller
-// stopped in that file and how long ago, or an empty object when they hold
-// no place in the version of it that size and committedMs name.
+// getPosition answers GET /api/me/positions/{share}/{slug}: the caller's
+// name, where they stopped in that file and how long ago, or the name alone
+// when they hold no place in the version of it that size and committedMs
+// name.
 func (h *handler) getPosition(w http.ResponseWriter, r *http.Request) {
 	size, sizeErr := strconv.ParseInt(r.URL.Query().Get("size"), 10, 64)
 	committed, committedErr := strconv.ParseInt(r.URL.Query().Get("committedMs"), 10, 64)
@@ -103,6 +109,9 @@ func (h *handler) getPosition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, id, slug := reqUser(r), r.PathValue("share"), r.PathValue("slug")
+	if !samePlaceAccount(w, r.URL.Query().Get("account"), u) {
+		return
+	}
 	open, err := h.mayHoldPlace(r, u, id)
 	if err != nil {
 		writeRefusal(w, err)
@@ -112,7 +121,7 @@ func (h *handler) getPosition(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, metadb.ErrNotFound)
 		return
 	}
-	p, ok, err := h.places.get(metadb.PlaceKey{Username: u.Username, ShareID: id, Slug: slug})
+	p, ok, err := h.places.get(metadb.PlaceKey{Username: u.Username, ShareID: id, Slug: slug}, u.CreatedAt)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -120,12 +129,24 @@ func (h *handler) getPosition(w http.ResponseWriter, r *http.Request) {
 	// The apps read one commit time, given in nanoseconds, into milliseconds
 	// that may differ by one.
 	if d := p.CommittedMS - committed; !ok || p.Size != size || d < -1 || d > 1 {
-		writeJSON(w, http.StatusOK, struct{}{})
+		writeJSON(w, http.StatusOK, map[string]any{"account": u.Username})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int64{
-		"atMs": p.AtMS, "agoMs": max(time.Since(p.SavedAt).Milliseconds(), 0),
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account": u.Username, "atMs": p.AtMS, "agoMs": max(time.Since(p.SavedAt).Milliseconds(), 0),
 	})
+}
+
+// samePlaceAccount answers 409 account-changed, and false, when the request
+// names an account other than u. A browser's session can become another
+// person's in another tab while a player is open: the player names the account
+// its first answer named, and what it keeps stays that account's.
+func samePlaceAccount(w http.ResponseWriter, named string, u metadb.User) bool {
+	if named == "" || named == u.Username {
+		return true
+	}
+	writeErrorCode(w, http.StatusConflict, "account-changed", "this browser is signed in to another account now")
+	return false
 }
 
 // mayHoldPlace reports whether u may save and read a place in share id with

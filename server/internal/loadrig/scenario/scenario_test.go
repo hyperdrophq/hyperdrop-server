@@ -1147,13 +1147,19 @@ func TestPositionsAreSavedReadAndGoWithTheirShare(t *testing.T) {
 	e.Scale = loadScale
 	sc := run(t, byName(t, "positions"), e)
 	completed(t, sc)
-	for _, op := range []string{opPlaceRead, opPlaceSave, opPlaceSaveNew, opPlacesFill, opDeleteEmpty, opDeleteFull} {
+	for _, op := range []string{opPlaceSeed, opPlaceRead, opPlaceNone, opPlaceSave, opPlaceSaveNew, opPlacesFill, opDeleteEmpty, opDeleteFull} {
 		noWrongOp(t, sc, op)
 	}
 	for _, when := range []string{"alone", "beside viewers"} {
 		upload, list := besideOps(when)
 		noWrongOp(t, sc, upload)
 		noWrongOp(t, sc, list)
+	}
+	if v, ok := valueNamed(sc, valPlacesKept); !ok || v.V <= 0 {
+		t.Fatalf("%s = %+v", valPlacesKept, v)
+	}
+	if v, ok := valueNamed(sc, valPlacesBusy); !ok || v.V != 0 {
+		t.Fatalf("%s = %+v", valPlacesBusy, v)
 	}
 	if v, ok := valueNamed(sc, valDeletePlaces); !ok || v.V <= 0 {
 		t.Fatalf("%s = %+v", valDeletePlaces, v)

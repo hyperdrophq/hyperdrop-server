@@ -1144,15 +1144,64 @@ func TestAPassForgetsExpiredSignInsInMemory(t *testing.T) {
 
 // A share many people watched goes with one short write; its places follow in
 // the pass, in transactions with room for other writes between them.
+func aliceMade(t *testing.T, db *metadb.DB) time.Time {
+	t.Helper()
+	u, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.CreatedAt
+}
+
+// A backlog of deleted shares does not keep the places past their age
+// waiting: after two steps one of each has gone.
+func TestThePlacesSweepsTakeTurns(t *testing.T) {
+	x := setup(t)
+	keep, gone := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{})
+	pause, batch := placesPause, metadb.PlacePruneMax
+	placesPause, metadb.PlacePruneMax = 0, 1
+	t.Cleanup(func() { placesPause, metadb.PlacePruneMax = pause, batch })
+	var aged metadb.PlaceKey
+	var places []metadb.PlayPlace
+	for i, id := range []string{gone.ID, gone.ID, gone.ID, keep.ID} {
+		p := metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: id, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now}
+		if i == 3 {
+			p.SavedAt, aged = x.now.Add(-metadb.PlacesFor-time.Hour), p.PlaceKey
+		}
+		places = append(places, p)
+	}
+	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
+		t.Fatalf("put %d, %v", n, err)
+	}
+	if err := x.db.DeleteShare(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	steps := 0
+	afterPlacesStep = func() {
+		if steps++; steps == 2 {
+			stop()
+		}
+	}
+	t.Cleanup(func() { afterPlacesStep = nil })
+	if err := (&Pass{DB: x.db, FS: x.fs}).prunePlaces(ctx, x.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := x.db.PlayPlace(aged); ok {
+		t.Fatal("the place past its age waits for the deleted share's")
+	}
+}
+
 func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
 	x := setup(t)
 	d, keep := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{Name: "k", Inbox: true})
 	var places []metadb.PlayPlace
 	for range 2000 {
-		places = append(places, metadb.PlayPlace{PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+		places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
 	}
 	stays := metadb.PlaceKey{Username: "alice", ShareID: keep.ID, Slug: shareid.NewSlug()}
-	places = append(places, metadb.PlayPlace{PlaceKey: stays, AtMS: 1, SavedAt: x.now})
+	places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: stays, AtMS: 1, SavedAt: x.now})
 	for left := places; len(left) > 0; {
 		n, _, err := x.db.PutPlayPlaces(left)
 		if err != nil {
@@ -1212,7 +1261,7 @@ func TestThePlacesSweepRestsAndEnds(t *testing.T) {
 	d := x.share(t, metadb.CreateOptions{})
 	var places []metadb.PlayPlace
 	for range metadb.PlacePruneMax + 1 {
-		places = append(places, metadb.PlayPlace{PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+		places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
 	}
 	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
 		t.Fatalf("put %d, %v", n, err)

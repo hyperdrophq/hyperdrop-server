@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -15,8 +16,23 @@ func placeAt(user, share, slug string, ms int64, saved time.Time) PlayPlace {
 		Size: 10, CommittedMS: 20, AtMS: ms, SavedAt: saved}
 }
 
+// ofAccounts gives each place the account that has its name now.
+func ofAccounts(t *testing.T, db *DB, places []PlayPlace) []PlayPlace {
+	t.Helper()
+	places = slices.Clone(places)
+	for i := range places {
+		if u, err := db.User(places[i].Username); err == nil {
+			places[i].Account = u.CreatedAt
+		} else if !errors.Is(err, ErrUserNotFound) {
+			t.Fatal(err)
+		}
+	}
+	return places
+}
+
 func putPlaces(t *testing.T, db *DB, places ...PlayPlace) []string {
 	t.Helper()
+	places = ofAccounts(t, db, places)
 	var gained []string
 	for len(places) > 0 {
 		n, g, err := db.PutPlayPlaces(places)
@@ -41,7 +57,7 @@ func wantPlace(t *testing.T, db *DB, want PlayPlace) {
 	if !got.SavedAt.Equal(want.SavedAt) {
 		t.Fatalf("saved at %v, want %v", got.SavedAt, want.SavedAt)
 	}
-	got.SavedAt = want.SavedAt
+	got.SavedAt, got.Account = want.SavedAt, want.Account
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -90,15 +106,53 @@ func TestAPlaceForAGoneAccountOrShareIsDroppedAlone(t *testing.T) {
 	}
 	slug := shareid.NewSlug()
 	last := placeAt("alice", kept.ID, slug, 60_000, at)
-	n, gained, err := db.PutPlayPlaces([]PlayPlace{
+	n, gained, err := db.PutPlayPlaces(ofAccounts(t, db, []PlayPlace{
 		placeAt("bob", kept.ID, slug, 60_000, at), placeAt("alice", gone.ID, slug, 60_000, at),
-		placeAt("alice", "../x", slug, 60_000, at), last})
+		placeAt("alice", "../x", slug, 60_000, at), last}))
 	if err != nil || n != 4 || !slices.Equal(gained, []string{"alice"}) {
 		t.Fatalf("judged %d, gained %v, %v", n, gained, err)
 	}
 	wantPlace(t, db, last)
 	if n := countRows(t, db, `SELECT count(*) FROM play_places`); n != 1 {
 		t.Fatalf("%d rows, want 1", n)
+	}
+}
+
+// A place outlives its account in the server's memory for a moment: it is not
+// written for another account made under the name.
+func TestAPlaceIsNotWrittenForTheNextAccountOfTheName(t *testing.T) {
+	db := openTest(t)
+	seedUsers(t, db, "alice", "bob")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	p := placeAt("bob", d.ID, shareid.NewSlug(), 60_000, at)
+	p.Account = at // the bob before this one
+	n, gained, err := db.PutPlayPlaces([]PlayPlace{p})
+	if err != nil || n != 1 || len(gained) != 0 {
+		t.Fatalf("judged %d, gained %v, %v", n, gained, err)
+	}
+	if _, ok, _ := db.PlayPlace(p.PlaceKey); ok {
+		t.Fatal("the new account holds the old one's place")
+	}
+	// Nor does it change a place the new account has.
+	mine := p
+	mine.AtMS = 70_000
+	putPlaces(t, db, mine)
+	p.SavedAt = at.Add(time.Hour)
+	if _, _, err := db.PutPlayPlaces([]PlayPlace{p}); err != nil {
+		t.Fatal(err)
+	}
+	wantPlace(t, db, mine)
+}
+
+func TestADeletedShareWithNoPlacesQueuesNothing(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if err := db.DeleteShare(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if q := countRows(t, db, `SELECT count(*) FROM play_places_gone`); q != 0 {
+		t.Fatalf("%d queued", q)
 	}
 }
 
@@ -110,6 +164,7 @@ func TestABatchOfPlacesStopsAtItsLimits(t *testing.T) {
 	for range 5 {
 		many = append(many, placeAt("alice", d.ID, shareid.NewSlug(), 60_000, at))
 	}
+	many = ofAccounts(t, db, many)
 	oldMax, oldBudget := PlaceBatchMax, PlaceBatchBudget
 	t.Cleanup(func() { PlaceBatchMax, PlaceBatchBudget = oldMax, oldBudget })
 	PlaceBatchMax, PlaceBatchBudget = 2, time.Hour

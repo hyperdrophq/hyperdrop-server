@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +251,40 @@ func TestATokenLimiterAdmitsUntrackedPastItsKeyCap(t *testing.T) {
 	l.mu.Unlock()
 	if n != 2 {
 		t.Fatalf("buckets = %d, want the cap of 2", n)
+	}
+}
+
+// The walk over every bucket is paid for by the buckets made since the last
+// one: a thousand busy keys more do not make each request walk them all.
+func TestATokenLimiterPrunesOnlyAfterItDoubled(t *testing.T) {
+	l := newTokenLimiter(120, 7200)
+	now := time.Now()
+	prunes := 0
+	last := l.lastPrune
+	for i := range 4 * createPruneAbove {
+		now = now.Add(time.Microsecond)
+		for range 2 {
+			l.allow(strconv.Itoa(i), now)
+		}
+		if !l.lastPrune.Equal(last) {
+			last = l.lastPrune
+			prunes++
+		}
+	}
+	if prunes > 4 {
+		t.Fatalf("%d walks for %d keys", prunes, 4*createPruneAbove)
+	}
+	l.maxKeys = len(l.byUser)
+	prunes = 0
+	for i := range 1000 {
+		now = now.Add(time.Microsecond)
+		l.allow("new"+strconv.Itoa(i), now)
+		if !l.lastPrune.Equal(last) {
+			last = l.lastPrune
+			prunes++
+		}
+	}
+	if prunes > 1 {
+		t.Fatalf("full, it walked %d times in a millisecond", prunes)
 	}
 }

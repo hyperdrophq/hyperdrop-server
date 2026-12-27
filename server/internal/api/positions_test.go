@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,7 @@ func TestAPlaceFollowsTheAccount(t *testing.T) {
 	// Another version of the file starts from the beginning.
 	for _, q := range []string{"?size=3&committedMs=5", "?size=4&committedMs=7", "?size=4&committedMs=3"} {
 		rec := doReq(t, mux, "GET", "/api/me/positions/"+id+"/"+slug+q, testToken, "")
-		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "{}" {
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "atMs") {
 			t.Fatalf("%s: %d %s", q, rec.Code, rec.Body)
 		}
 	}
@@ -96,6 +97,31 @@ func TestAPlaceFollowsTheAccount(t *testing.T) {
 	bob := seedUser(t, h.db, "bob")
 	if p := readPlace(t, mux, bob, id, slug); p.AtMS != nil {
 		t.Fatalf("another account reads %+v", p)
+	}
+}
+
+// A browser's session can become another person's while a player is open.
+func TestARequestForAnotherAccountIsRefused(t *testing.T) {
+	mux, h := newTestAPIParts(t)
+	id, slugs := shareWithFiles(t, mux, "s", map[string]string{"a.mp4": "data"})
+	slug, bob := slugs["a.mp4"], seedUser(t, h.db, "bob")
+	if rec := doReq(t, mux, "GET", placePath(id, slug), testToken, ""); !strings.Contains(rec.Body.String(), `"account":"admin"`) {
+		t.Fatalf("an answer that names no account: %s", rec.Body)
+	}
+	named := strings.Replace(placeBody(id, slug, 61_000, 0), `{"places"`, `{"account":"admin","places"`, 1)
+	for what, rec := range map[string]*httptest.ResponseRecorder{
+		"save": doReq(t, mux, "POST", "/api/me/positions", bob, named),
+		"read": doReq(t, mux, "GET", placePath(id, slug)+"&account=admin", bob, ""),
+	} {
+		if rec.Code != 409 || errCode(t, rec.Body.String()) != "account-changed" {
+			t.Errorf("%s: %d %s", what, rec.Code, rec.Body)
+		}
+	}
+	if p := readPlace(t, mux, bob, id, slug); p.AtMS != nil {
+		t.Fatalf("bob holds %+v", p)
+	}
+	if rec := doReq(t, mux, "POST", "/api/me/positions", testToken, named); rec.Code != 200 {
+		t.Fatalf("the account itself: %d %s", rec.Code, rec.Body)
 	}
 }
 

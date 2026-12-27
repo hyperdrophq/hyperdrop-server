@@ -91,8 +91,8 @@ var hdPositions = (function(){
     return fetch("/api/me/positions" + path, init);
   }
 
-  // ask reads the account's place. done gets true with its place in ms (-1
-  // for none), or false when there is no account to ask for: the browser is
+  // ask reads the account's place. done gets the account's name with its place
+  // in ms (-1 for none), or "" when there is no account to ask for: the browser is
   // signed in to none, or the server did not answer.
   function ask(key, done){
     var over = false;
@@ -102,43 +102,57 @@ var hdPositions = (function(){
       clearTimeout(limit);
       done(account, atMs);
     }
-    var limit = setTimeout(function(){ end(false, -1); }, ASK_MS);
-    if (!api.client || typeof fetch !== "function") { end(false, -1); return; }
+    var limit = setTimeout(function(){ end("", -1); }, ASK_MS);
+    if (!api.client || typeof fetch !== "function") { end("", -1); return; }
     request("/" + key.id + "?size=" + key.size + "&committedMs=" + key.committedMs, {}).then(function(r){
-      if (!r.ok) { end(false, -1); return; }
-      return r.json().then(function(p){ end(true, p && typeof p.atMs === "number" && isFinite(p.atMs) ? p.atMs : -1); });
-    }).then(null, function(){ end(false, -1); });
+      if (!r.ok) { end("", -1); return; }
+      return r.json().then(function(p){ end(p && p.account || "", p && typeof p.atMs === "number" && isFinite(p.atMs) ? p.atMs : -1); });
+    }).then(null, function(){ end("", -1); });
   }
 
-  // sender sends one file's places for the account, one request at a time: a
-  // newer place replaces the one waiting. lost is told once the account no
-  // longer takes them, with the last place it did not take.
-  function sender(key, lost){
-    var waiting = null, busy = false, dead = false;
+  // sender sends one file's places for the account named account, one request
+  // at a time: a newer place replaces the one waiting, and one sent as the
+  // page goes away gives up the request under way, which could arrive after
+  // it. A place the server did not take waits for the next stop with the time
+  // it was made. lost is told once the account no longer takes them (its
+  // session ended, or the browser is signed in to another one), with the last
+  // place it did not take. send alone sends what waits.
+  function sender(key, account, lost){
+    var waiting = null, under = null, dead = false;
     function send(leaving){
-      if (dead || !waiting || (busy && !leaving)) return;
-      var p = waiting;
+      if (dead || !waiting || (under && !leaving)) return;
+      if (under && under.abort) under.abort();
+      var p = waiting, mine = typeof AbortController === "function" ? new AbortController() : {};
       waiting = null;
-      busy = true;
+      under = mine;
       var id = key.id.split("/");
-      function again(){ if (!waiting) waiting = p; }
-      request("", {method: "POST", keepalive: true, body: JSON.stringify({places: [{
+      // over ends this request; false when a later one took its place.
+      function over(taken){
+        if (under !== mine) return false;
+        under = null;
+        if (!taken && !waiting) waiting = p;
+        return true;
+      }
+      request("", {method: "POST", keepalive: true, signal: mine.signal, body: JSON.stringify({account: account, places: [{
         share: id[0], slug: id[1], size: key.size, committedMs: key.committedMs,
         atMs: p.atMs, agoMs: Math.max(0, Date.now() - p.savedMs)}]})}).then(function(r){
-        busy = false;
-        if (r.status === 401 || r.status === 403) {
-          again();
-          if (!dead) { dead = true; lost(waiting.stop); }
-        } else if (!r.ok) {
-          again();
-        } else {
-          send();
+        if (r.status === 401 || r.status === 403 || r.status === 409) {
+          if (over(false)) { dead = true; lost(waiting.stop); }
+          return;
         }
-      }, function(){ busy = false; again(); });
+        if (!r.ok) { over(false); return; }
+        return r.json().then(function(b){
+          var first = b && b.places && b.places[0], taken = !first || first.result !== "busy";
+          if (over(taken) && taken) send();
+        });
+      }).then(null, function(){ over(false); });
     }
-    return function(atMs, stop, leaving){
-      waiting = {atMs: Math.floor(atMs), stop: stop, savedMs: Date.now()};
-      send(leaving);
+    return {
+      put: function(atMs, stop, leaving){
+        waiting = {atMs: Math.floor(atMs), stop: stop, savedMs: Date.now()};
+        send(leaving);
+      },
+      send: send
     };
   }
 
@@ -160,7 +174,8 @@ var hdPositions = (function(){
     var source = "";      // "account" or "browser" once known
     var offered = false;  // a place that came late is on the line
     var place = 0;        // where the kept place starts, in ms
-    var tell = sender(key, function(stop){ source = "browser"; save(key, stop); });
+    var tell = null;      // the account's sender
+    var told = -1;        // where the player stood when it was last told, in ms
 
     function now(){
       if (media.readyState > 0 && isFinite(media.duration)) {
@@ -174,8 +189,13 @@ var hdPositions = (function(){
       savedAt = Date.now();
       var stop = {atMs: s.atMs, durationMs: s.durationMs, ended: how === "ended", moved: how === "moved"};
       if (source === "browser") { save(key, stop); return; }
+      // Standing where it stood is no new stop: another device may have moved
+      // on since.
+      if (Math.floor(s.atMs) === told && how !== "moved") { tell.send(how === "away"); return; }
       var what = decide(stop);
-      if (what !== "leave") tell(what === "save" ? stop.atMs : 0, stop, how === "away");
+      if (what === "leave") return;
+      told = Math.floor(s.atMs);
+      tell.put(what === "save" ? stop.atMs : 0, stop, how === "away");
     }
     function go(seconds){ jump = seconds; media.currentTime = seconds; }
     function hush(){
@@ -206,7 +226,7 @@ var hdPositions = (function(){
       at = 0;
       went = true;
       go(0);
-      if (source === "account") tell(0, {atMs: 0, durationMs: now().durationMs, moved: true}); else forget(key);
+      if (source === "account") { told = 0; tell.put(0, {atMs: 0, durationMs: now().durationMs, moved: true}); } else forget(key);
     }
     function fits(){ return place > 0 && place < media.duration * 1000; }
     function begin(){
@@ -226,6 +246,7 @@ var hdPositions = (function(){
     ask(key, function(account, atMs){
       if (gone) return;
       source = account ? "account" : "browser";
+      tell = sender(key, account, function(stop){ source = "browser"; save(key, stop); });
       place = account ? startMs(Math.max(0, atMs)) : start(key);
       if (!placed) {
         if (media.readyState > 0) begin();
@@ -255,6 +276,9 @@ var hdPositions = (function(){
         var own = jump >= 0 && Math.abs(media.currentTime - jump) < 1;
         jump = -1;
         if (own) return;
+        // Moved before the start was decided: this is where it starts.
+        placed = true;
+        clearTimeout(waiting);
         went = true;
         keep("moved");
       }

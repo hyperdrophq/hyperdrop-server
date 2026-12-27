@@ -393,35 +393,43 @@ var (
 	placesPause = 500 * time.Millisecond
 	placesRest  = time.Duration(9)
 	placesLimit = 10 * time.Minute
+	// afterPlacesStep, set by a test, runs after each transaction.
+	afterPlacesStep func()
 )
 
 func placesWait(took time.Duration) time.Duration { return max(placesPause, placesRest*took) }
 
 // prunePlaces removes the places in deleted shares and those older than
-// metadb.PlacesFor, a bounded transaction at a time, until none is left,
-// placesLimit passes or ctx ends.
+// metadb.PlacesFor in turn, a bounded transaction at a time, so a backlog of
+// one does not keep the other waiting, until none is left, placesLimit passes
+// or ctx ends.
 func (p *Pass) prunePlaces(ctx context.Context, now time.Time) error {
 	begun := time.Now()
-	for _, prune := range []func() (bool, error){
+	left := []func() (bool, error){
 		p.DB.PruneGonePlayPlaces,
 		func() (bool, error) { return p.DB.PrunePlayPlaces(now.Add(-metadb.PlacesFor)) },
-	} {
-		for ctx.Err() == nil {
-			start := time.Now()
-			more, err := prune()
-			if err != nil {
-				return err
-			}
-			if !more {
-				break
-			}
-			if time.Since(begun) >= placesLimit {
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(placesWait(time.Since(start))):
-			}
+	}
+	for len(left) > 0 && ctx.Err() == nil {
+		prune := left[0]
+		left = left[1:]
+		start := time.Now()
+		more, err := prune()
+		if err != nil {
+			return err
+		}
+		if afterPlacesStep != nil {
+			afterPlacesStep()
+		}
+		if !more {
+			continue
+		}
+		left = append(left, prune)
+		if time.Since(begun) >= placesLimit {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(placesWait(time.Since(start))):
 		}
 	}
 	return nil
