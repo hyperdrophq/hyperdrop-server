@@ -111,16 +111,7 @@ func (c Credentials) validate() error {
 	if c.WebSignIn != "" && c.DesktopSignIn != "" {
 		return fmt.Errorf("%w: a code is a browser's or a computer's sign-in request, not both", ErrInvalid)
 	}
-	if c.DesktopSignIn != "" {
-		if c.ServerID == "" {
-			return fmt.Errorf("%w: the sign-in request names no server identity", ErrInvalid)
-		}
-		if c.User != "" || c.Password != "" || c.Token != "" || c.DeviceLink != "" {
-			return fmt.Errorf("%w: a sign-in request carries no account, password, invite or device link", ErrInvalid)
-		}
-		return nil
-	}
-	if c.WebSignIn != "" {
+	if c.DesktopSignIn != "" || c.WebSignIn != "" {
 		if c.ServerID == "" {
 			return fmt.Errorf("%w: the sign-in request names no server identity", ErrInvalid)
 		}
