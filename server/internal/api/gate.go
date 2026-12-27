@@ -318,6 +318,8 @@ type rateLimits struct {
 	// inboxFail bounds, per address, the anonymous uploads that fail after
 	// their row is declared (inboxslots.go).
 	inboxFail *createLimiter
+	// places bounds the saves of playing positions per account (positions.go).
+	places *createLimiter
 }
 
 // gateOutcome is the public gate's answer about one share. The zero value

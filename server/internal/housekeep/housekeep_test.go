@@ -13,6 +13,7 @@ import (
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 
 	_ "modernc.org/sqlite"
 )
@@ -811,7 +812,7 @@ func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
 	for _, s := range res.Steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize"}
+	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "places", "optimize"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps = %v, want %v", names, want)
 	}
@@ -1138,5 +1139,69 @@ func TestAPassForgetsExpiredSignInsInMemory(t *testing.T) {
 	p.Run(context.Background())
 	if len(got) != 1 || !got[0].Equal(f.now) {
 		t.Fatalf("ForgetExpired ran at %v, want once at the pass's time %v", got, f.now)
+	}
+}
+
+// A share many people watched goes with one short write; its places follow in
+// the pass, in transactions with room for other writes between them.
+func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
+	x := setup(t)
+	d, keep := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{Name: "k", Inbox: true})
+	var places []metadb.PlayPlace
+	for range 2000 {
+		places = append(places, metadb.PlayPlace{PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+	}
+	stays := metadb.PlaceKey{Username: "alice", ShareID: keep.ID, Slug: shareid.NewSlug()}
+	places = append(places, metadb.PlayPlace{PlaceKey: stays, AtMS: 1, SavedAt: x.now})
+	for left := places; len(left) > 0; {
+		n, _, err := x.db.PutPlayPlaces(left)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = left[n:]
+	}
+	if err := x.db.DeleteShare(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan Result)
+	go func() { done <- x.pass(x.now) }()
+	wrote := 0
+	var res Result
+	for running := true; running; {
+		select {
+		case res = <-done:
+			running = false
+		default:
+			if err := x.db.RecordShareEvent(keep.ID, "alice", metadb.ShareEventUpload, "a", x.now); err != nil {
+				t.Fatal(err)
+			}
+			wrote++
+		}
+	}
+	if res.PlacesErr != nil || wrote < 2 {
+		t.Fatalf("PlacesErr %v, %d other writes got in", res.PlacesErr, wrote)
+	}
+	for _, p := range places[:2000] {
+		if _, ok, _ := x.db.PlayPlace(p.PlaceKey); ok {
+			t.Fatal("a deleted share's place is left")
+		}
+	}
+	if _, ok, _ := x.db.PlayPlace(stays); !ok {
+		t.Fatal("another share's place went with it")
+	}
+	if res := x.pass(x.now.Add(metadb.PlacesFor + time.Minute)); res.PlacesErr != nil {
+		t.Fatal(res.PlacesErr)
+	}
+	if _, ok, _ := x.db.PlayPlace(stays); ok {
+		t.Fatal("a place past its 180 days is left")
+	}
+}
+
+func TestAStoppedPassLeavesThePlacesToTheNext(t *testing.T) {
+	x := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := (&Pass{DB: x.db, FS: x.fs}).prunePlaces(ctx, x.now); err != nil {
+		t.Fatal(err)
 	}
 }

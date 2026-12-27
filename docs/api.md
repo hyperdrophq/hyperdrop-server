@@ -2357,6 +2357,13 @@ leave the server except in the requests they exist for.
 [§ Your account](#your-account), [§ Editing a share](#editing-a-share) and
 [§ Upload speed probe](#upload-speed-probe).
 
+### Playing positions
+
+| Route | Does |
+|---|---|
+| `POST /api/me/positions` `{"places":[{"share","slug","size","committedMs","atMs","agoMs"}]}` | *Since 1.16.* Saves where the caller stopped in 1 to 100 videos or sounds, for every device of the account → `200 {"places":[{"share","slug","result"}]}` in the order sent. `size` and `committedMs` name the version of the file; `atMs` is the place, `0` for a file finished or started over; `agoMs` is how long ago the stop was made, so its time is the server's clock and not the device's. `result` is `kept`; `older`, when the account holds a newer stop in the file, which stays; `not-found`, for a share the caller may not open (the same as a missing one); or `busy`, for one to send again later. A caller may save in a share they view, and in one whose public page this request opens: its links on, not expired, its password already given in this browser. An inbox is its owner's alone. An account keeps its newest 500 places, each for 180 days. A save moves no `modifiedAt` and appears in no feed or log. No places, more than 100, or a negative number → **400** `invalid`; more than 120 saves in a minute → **429** `rate-limited` with `Retry-After`. |
+| `GET /api/me/positions/{share}/{slug}` `?size=&committedMs=` | *Since 1.16.* The caller's place in the file → `200 {"atMs","agoMs"}`, or `200 {}` when they hold none in that version of it. A share they may not open → **404** `not-found`. `size` or `committedMs` missing or no number → **400** `invalid`. |
+
 ## AI apps (MCP)
 
 Contract 1.10. The server is a remote [Model Context Protocol](https://modelcontextprotocol.io)
@@ -3169,6 +3176,8 @@ administrator.
 | `DELETE /api/me/push` | token | [Push notifications](#registering-a-device) |
 | `PUT /api/me/activity` | token | [Push notifications](#registering-a-device) |
 | `GET /api/me/presence` | token | [Push notifications](#registering-a-device) |
+| `POST /api/me/positions` | token | [Playing positions](#playing-positions) |
+| `GET /api/me/positions/{share}/{slug}` | token | [Playing positions](#playing-positions) |
 | `GET /api/me/totp` | token | [Two-factor authentication](#two-factor-authentication) |
 | `POST /api/me/totp` | token | [Two-factor authentication](#two-factor-authentication) |
 | `POST /api/me/totp/confirm` | token | [Two-factor authentication](#two-factor-authentication) |

@@ -110,6 +110,7 @@ type handler struct {
 	inboxSlots *inboxSlots
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
+	places *placeTracker
 	// committing holds the ranged commits between their rename and their
 	// row (ranged.go).
 	committing rangedCommits
@@ -423,6 +424,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
 	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
 	mux.Handle("GET /api/me/presence", h.read(h.getPresence))
+	// Where the caller stopped in the videos and sounds they play, on any
+	// of their devices (positions.go).
+	mux.Handle("POST /api/me/positions", h.auth(h.putPositions))
+	mux.Handle("GET /api/me/positions/{share}/{slug}", h.auth(h.getPosition))
 	// Optional TOTP second factor, self-scope. The literal /confirm,
 	// /recovery and /replace segments sit under the same /api/me/totp path
 	// with distinct methods, so no wildcard is involved.

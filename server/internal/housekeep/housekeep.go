@@ -166,6 +166,9 @@ type Result struct {
 	// metadb.ShareEventsRetention after they were written.
 	ShareEvents    int
 	ShareEventsErr error
+	// PlacesErr is why the sweep of old playing positions, and of those in
+	// deleted shares, stopped early.
+	PlacesErr error
 	// ActivitySpans counts the spans of a computer in use swept
 	// metadb.ActivitySpansFor after they ended.
 	ActivitySpans    int
@@ -258,6 +261,9 @@ func (r Result) Lines() []string {
 	add(r.ShareEvents, r.ShareEventsErr, "removed old events:", "share history")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
 	add(r.LoginStarts, r.LoginStartsErr, "removed expired ones:", "company sign-ins in flight")
+	if r.PlacesErr != nil {
+		out = append(out, fmt.Sprintf("playing positions: %v", r.PlacesErr))
+	}
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -364,6 +370,7 @@ func (p *Pass) Run(ctx context.Context) Result {
 			p.ForgetExpired(now)
 		}
 	})
+	step("places", func() { r.PlacesErr = p.prunePlaces(ctx, now) })
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" && !p.BackupApart {
 		step("backup", func() { p.backupStep(ctx, now, &r) })
@@ -373,6 +380,35 @@ func (p *Pass) Run(ctx context.Context) Result {
 	}
 	r.Took = time.Since(start)
 	return r
+}
+
+// placesPause is how long the sweep of places waits between two transactions,
+// so an upload's commit gets its turn at the one write connection.
+var placesPause = 100 * time.Millisecond
+
+// prunePlaces removes the places in deleted shares and those older than
+// metadb.PlacesFor, a bounded transaction at a time, until none is left or
+// ctx ends; what remains then is the next pass's.
+func (p *Pass) prunePlaces(ctx context.Context, now time.Time) error {
+	for _, prune := range []func() (bool, error){
+		p.DB.PruneGonePlayPlaces,
+		func() (bool, error) { return p.DB.PrunePlayPlaces(now.Add(-metadb.PlacesFor)) },
+	} {
+		for ctx.Err() == nil {
+			more, err := prune()
+			if err != nil {
+				return err
+			}
+			if !more {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(placesPause):
+			}
+		}
+	}
+	return nil
 }
 
 // RunBackup is the backup step alone, for the loop of a pass whose
