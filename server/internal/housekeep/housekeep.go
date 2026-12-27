@@ -382,19 +382,32 @@ func (p *Pass) Run(ctx context.Context) Result {
 	return r
 }
 
-// placesPause is how long the sweep of places waits between two transactions,
-// so an upload's commit gets its turn at the one write connection.
-var placesPause = 100 * time.Millisecond
+// The sweep of places shares the one write connection with every upload's
+// commit, and a transaction of it touches pages all over a big table. After
+// each it waits placesRest times as long as that one took, at least
+// placesPause: the pages it changed are written to the database again later,
+// often by an upload's commit, so its own time is not all it costs. It ends
+// after placesLimit, so a share that many people watched does not hold up the
+// next pass; what remains is that pass's. Variables so a test can change them.
+var (
+	placesPause = 500 * time.Millisecond
+	placesRest  = time.Duration(9)
+	placesLimit = 10 * time.Minute
+)
+
+func placesWait(took time.Duration) time.Duration { return max(placesPause, placesRest*took) }
 
 // prunePlaces removes the places in deleted shares and those older than
-// metadb.PlacesFor, a bounded transaction at a time, until none is left or
-// ctx ends; what remains then is the next pass's.
+// metadb.PlacesFor, a bounded transaction at a time, until none is left,
+// placesLimit passes or ctx ends.
 func (p *Pass) prunePlaces(ctx context.Context, now time.Time) error {
+	begun := time.Now()
 	for _, prune := range []func() (bool, error){
 		p.DB.PruneGonePlayPlaces,
 		func() (bool, error) { return p.DB.PrunePlayPlaces(now.Add(-metadb.PlacesFor)) },
 	} {
 		for ctx.Err() == nil {
+			start := time.Now()
 			more, err := prune()
 			if err != nil {
 				return err
@@ -402,9 +415,12 @@ func (p *Pass) prunePlaces(ctx context.Context, now time.Time) error {
 			if !more {
 				break
 			}
+			if time.Since(begun) >= placesLimit {
+				return nil
+			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(placesPause):
+			case <-time.After(placesWait(time.Since(start))):
 			}
 		}
 	}

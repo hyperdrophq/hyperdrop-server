@@ -1163,6 +1163,9 @@ func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
 	if err := x.db.DeleteShare(d.ID); err != nil {
 		t.Fatal(err)
 	}
+	pause := placesPause
+	placesPause = 10 * time.Millisecond
+	t.Cleanup(func() { placesPause = pause })
 	done := make(chan Result)
 	go func() { done <- x.pass(x.now) }()
 	wrote := 0
@@ -1194,6 +1197,45 @@ func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
 	}
 	if _, ok, _ := x.db.PlayPlace(stays); ok {
 		t.Fatal("a place past its 180 days is left")
+	}
+}
+
+// The sweep rests nine times as long as it wrote, and a pass past its limit
+// leaves the rest to the next one.
+func TestThePlacesSweepRestsAndEnds(t *testing.T) {
+	for took, want := range map[time.Duration]time.Duration{time.Millisecond: 500 * time.Millisecond, 100 * time.Millisecond: 900 * time.Millisecond} {
+		if got := placesWait(took); got != want {
+			t.Errorf("after %v it waits %v, want %v", took, got, want)
+		}
+	}
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	var places []metadb.PlayPlace
+	for range metadb.PlacePruneMax + 1 {
+		places = append(places, metadb.PlayPlace{PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+	}
+	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
+		t.Fatalf("put %d, %v", n, err)
+	}
+	if err := x.db.DeleteShare(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	limit := placesLimit
+	placesLimit = 0
+	t.Cleanup(func() { placesLimit = limit })
+	for _, want := range []int{1, 0} {
+		if res := x.pass(x.now); res.PlacesErr != nil {
+			t.Fatal(res.PlacesErr)
+		}
+		left := 0
+		for _, p := range places {
+			if _, ok, _ := x.db.PlayPlace(p.PlaceKey); ok {
+				left++
+			}
+		}
+		if left != want {
+			t.Fatalf("%d places left, want %d", left, want)
+		}
 	}
 }
 
