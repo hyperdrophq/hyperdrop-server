@@ -158,7 +158,7 @@ func TestDeletingAShareOnlyQueuesItsPlaces(t *testing.T) {
 	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	other := mustShare(t, db, CreateOptions{Name: "y", Owner: "alice"})
 	var many []PlayPlace
-	for range 1200 {
+	for range 240 {
 		many = append(many, placeAt("alice", d.ID, shareid.NewSlug(), 60_000, at))
 	}
 	stays := placeAt("alice", other.ID, shareid.NewSlug(), 60_000, at)
@@ -166,13 +166,13 @@ func TestDeletingAShareOnlyQueuesItsPlaces(t *testing.T) {
 	if err := db.DeleteShare(d.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n, q := countRows(t, db, `SELECT count(*) FROM play_places`), countRows(t, db, `SELECT count(*) FROM play_places_gone`); n != 1201 || q != 1 {
-		t.Fatalf("after the delete %d places and %d queued, want 1201 and 1", n, q)
+	if n, q := countRows(t, db, `SELECT count(*) FROM play_places`), countRows(t, db, `SELECT count(*) FROM play_places_gone`); n != 241 || q != 1 {
+		t.Fatalf("after the delete %d places and %d queued, want 241 and 1", n, q)
 	}
 	for i, want := range []struct {
 		left int
 		more bool
-	}{{701, true}, {201, true}, {1, false}} {
+	}{{141, true}, {41, true}, {1, false}} {
 		more, err := db.PruneGonePlayPlaces()
 		if err != nil || more != want.more {
 			t.Fatalf("pass %d: more %v, %v", i, more, err)
@@ -214,12 +214,12 @@ func TestOldPlacesGoABatchAtATime(t *testing.T) {
 	seedUser(t, db, "alice")
 	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	var many []PlayPlace
-	for range 700 {
+	for range 140 {
 		many = append(many, placeAt("alice", d.ID, shareid.NewSlug(), 60_000, at))
 	}
 	stays := placeAt("alice", d.ID, shareid.NewSlug(), 60_000, at.Add(time.Hour))
 	putPlaces(t, db, append(many, stays)...)
-	for i, want := range []int{201, 1} {
+	for i, want := range []int{41, 1} {
 		more, err := db.PrunePlayPlaces(at.Add(time.Minute))
 		if err != nil || more != (i == 0) {
 			t.Fatalf("pass %d: more %v, %v", i, more, err)

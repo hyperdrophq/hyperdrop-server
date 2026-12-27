@@ -31,11 +31,14 @@ type PlayPlace struct {
 // PlacesPerAccount is how many places an account keeps (TrimPlayPlaces), and
 // PlacesFor how long one is kept (PrunePlayPlaces). PlaceBatchMax and
 // PlaceBatchBudget bound every write here, so a write queued behind one waits
-// for the budget and one row more. Variables so a test can change them.
+// for the budget and one row more; PlacePruneMax bounds the sweeps' deletes,
+// which have no budget of their own and touch pages far apart, five for each
+// row. Variables so a test can change them.
 var (
 	PlacesPerAccount = 500
 	PlaceBatchMax    = 500
 	PlaceBatchBudget = 50 * time.Millisecond
+	PlacePruneMax    = 100
 )
 
 const PlacesFor = 180 * 24 * time.Hour
@@ -133,12 +136,12 @@ func (db *DB) TrimPlayPlaces(username string) (int, error) {
 }
 
 // PrunePlayPlaces removes the places made before olderThan, the oldest first
-// and at most PlaceBatchMax, and reports whether another call may find more.
+// and at most PlacePruneMax, and reports whether another call may find more.
 func (db *DB) PrunePlayPlaces(olderThan time.Time) (more bool, err error) {
 	n, err := db.execCount(`DELETE FROM play_places WHERE (username, share_id, slug) IN (
 		SELECT username, share_id, slug FROM play_places WHERE saved_at < ? ORDER BY saved_at LIMIT ?)`,
-		toNS(olderThan), PlaceBatchMax)
-	return n >= PlaceBatchMax, err
+		toNS(olderThan), PlacePruneMax)
+	return n >= PlacePruneMax, err
 }
 
 // queueGonePlaces notes, in the transaction that deletes a share, that the
@@ -149,7 +152,7 @@ func queueGonePlaces(tx *sql.Tx, shareID string) error {
 	return err
 }
 
-// PruneGonePlayPlaces removes at most PlaceBatchMax places of one deleted
+// PruneGonePlayPlaces removes at most PlacePruneMax places of one deleted
 // share, and its queue entry with the last of them. more reports whether
 // another call has work.
 func (db *DB) PruneGonePlayPlaces() (more bool, err error) {
@@ -164,7 +167,7 @@ func (db *DB) PruneGonePlayPlaces() (more bool, err error) {
 	}
 	err = db.write(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`DELETE FROM play_places WHERE (username, share_id, slug) IN (
-			SELECT username, share_id, slug FROM play_places WHERE share_id = ? LIMIT ?)`, id, PlaceBatchMax)
+			SELECT username, share_id, slug FROM play_places WHERE share_id = ? LIMIT ?)`, id, PlacePruneMax)
 		if err != nil {
 			return err
 		}
@@ -172,7 +175,7 @@ func (db *DB) PruneGonePlayPlaces() (more bool, err error) {
 		if err != nil {
 			return err
 		}
-		if n >= int64(PlaceBatchMax) {
+		if n >= int64(PlacePruneMax) {
 			more = true
 			return nil
 		}
