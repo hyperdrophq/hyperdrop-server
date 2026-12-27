@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>HyperDrop Server Management</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="panel" class="panel">
+    <div class="panel-badge" aria-hidden="true"><svg viewBox="262 317 500 500" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="312" y="350" width="400" height="150" rx="34" stroke-width="52"/><rect x="312" y="530" width="400" height="150" rx="34" stroke-width="52"/><path d="M378 395H512M378 455H512M378 575H512M378 635H512" stroke-width="34"/><path d="M512 680V758M392 784H632" stroke-width="52"/><circle cx="620" cy="425" r="26" fill="currentColor" stroke="none"/><circle cx="620" cy="605" r="26" fill="currentColor" stroke="none"/></svg></div>
+    <p id="panel-who" class="panel-who" hidden></p>
+    <h2 id="panel-title" class="panel-title"></h2>
+    <div id="panel-text" class="panel-text"></div>
+    <ol id="panel-items" class="panel-items"></ol>
+    <nav id="panel-steps" class="panel-steps" aria-label="Steps"></nav>
+    <div id="panel-chip" class="panel-chip" hidden></div>
+    <div class="panel-bottom">
+      <div id="panel-actions" class="panel-actions"></div>
+      <p id="panel-footer" class="panel-footer" hidden></p>
+    </div>
+  </aside>
+  <div class="content">
+  <main>
+    <div id="update" class="update" hidden></div>
+    <div class="head"><h1 id="title"></h1><div id="head-actions" class="head-actions"></div></div>
+    <p id="sub" class="sub" hidden></p>
+    <p id="notice" class="notice" aria-live="polite" hidden></p>
+    <div id="progress"></div>
+    <div id="records"></div>
+    <div id="welcome" class="welcome" hidden></div>
+    <div id="servers" class="servers" hidden></div>
+    <div id="reveal"></div>
+    <div id="agents"></div>
+    <div id="prompts"></div>
+    <form id="form" autocomplete="off"></form>
+    <div id="actions"></div>
+    <p id="busy" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text"></span></p>
+    <p id="foot" class="foot" hidden></p>
+    <div id="log-wrap" hidden>
+      <button type="button" id="log-copy" class="copy">Copy</button>
+      <pre id="log"></pre>
+    </div>
+    <p id="disconnected" data-job-text="This job has ended or Server Management quit." aria-live="polite" hidden>The wizard is not reachable. Close this window and open it again from HyperDrop.</p>
+    <p id="finished" aria-live="polite" hidden>Done. You can close this tab.</p>
+    <button type="button" id="job-close" class="primary" hidden>Close</button>
+    <p id="job-close-tab" aria-live="polite" hidden>Your browser keeps this tab open. Close it to finish.</p>
+  </main>
+  </div>
+</div>
+<div id="change" class="change veil" hidden></div>
+<template id="lock-icon"><svg class="lock" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></template>
+<script src="/static/app.js"></script>
+</body>
+</html>

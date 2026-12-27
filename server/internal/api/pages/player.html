@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+{{template "favicon"}}
+<title>{{.Name}}</title>
+{{.OG}}
+<style>
+  /* Dark in both appearances: the picture is the page. */
+  :root {
+    {{template "brandTokens"}}
+    {{template "brandTokensDark"}}
+    --ink: #F2F2F7; --paper: #131315; --muted: #A1A1A8; --hairline: #2C2C2F;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: flex; flex-direction: column; height: 100dvh;
+    font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+    color: var(--ink); background: var(--paper);
+  }
+  header {
+    display: flex; align-items: center; gap: .6rem;
+    padding: .6rem max(1rem, env(safe-area-inset-right)) .6rem max(1rem, env(safe-area-inset-left));
+  }
+  h1 { margin: 0; font-size: .95rem; font-weight: 600; min-width: 0;
+       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header small { color: var(--muted); font-size: .8rem; white-space: nowrap; margin-right: auto; }
+  .btn { display: inline-block; padding: .45rem .95rem; border-radius: 999px; white-space: nowrap;
+         font-size: .85rem; font-weight: 500; text-decoration: none;
+         color: var(--ink); background: var(--hairline); }
+  .btn:hover { background: #3A3A3C; }
+  .btn.main { color: var(--on-accent); background: var(--accent); }
+  .btn.main:hover { background: var(--accent-hover); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  main { flex: 1; min-height: 0; position: relative; display: flex;
+         align-items: center; justify-content: center; }
+  video { width: 100%; height: 100%; background: #000; }
+  audio { width: min(36rem, calc(100% - 2rem)); }
+  {{template "resumedStyle"}}
+  .resumed { top: 1rem; }
+  .unseen { position: absolute; inset: 0; margin: auto; height: fit-content; max-width: 24rem;
+            text-align: center; pointer-events: none; }
+  .unseen p { margin: 0 0 1.1rem; font-weight: 600; }
+  .unseen a { pointer-events: auto; }
+  .failed { padding: 1rem; text-align: center; }
+  .failed p { margin: 0 0 1.1rem; font-weight: 600; }
+  .failed .btn { margin: .25rem; }
+  footer { display: flex; align-items: center; justify-content: center; gap: .45rem;
+           padding: .6rem 1rem max(.6rem, env(safe-area-inset-bottom));
+           color: var(--muted); font-size: .8rem; }
+  footer a { color: var(--ink); font-weight: 600; text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header><h1 title="{{.Name}}">{{.Name}}</h1><small>{{.Size}}</small><a class="btn" id="down" href="{{.Down}}">Download</a></header>
+<main>
+  {{if .Audio}}<audio id="media" src="{{.Src}}" autoplay controls preload="auto"></audio>
+  {{- else}}<video id="media" src="{{.Src}}" autoplay controls playsinline preload="auto"></video>{{end}}
+  {{if not .Audio}}<div class="unseen" id="unseen" role="status" hidden>
+    <p>Only the sound plays in this browser.</p>
+    <a class="btn" href="{{.Src}}">Open the file itself</a>
+  </div>{{end}}
+  <div class="failed" id="cant" role="alert" hidden>
+    <p>This browser can't play this {{if .Audio}}audio{{else}}video{{end}}.</p>
+    <a class="btn main" href="{{.Down}}">Download</a><a class="btn" href="{{.Src}}">Open the file itself</a>
+  </div>
+  <div class="failed" id="stopped" role="alert" hidden>
+    <p>The {{if .Audio}}audio{{else}}video{{end}} stopped loading.</p>
+    <a class="btn main" id="again" href="{{.Again}}">Try again</a>
+  </div>
+</main>
+<footer>{{template "mark" 14}}<span>Shared with <a href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></span></footer>
+<script nonce="{{.Nonce}}">
+(function(){
+"use strict";
+{{template "playpos"}}
+var media = document.getElementById("media");
+var page = "/share/" + {{.ID}};
+var isProtected = {{.Protected}};
+// Set in this tab while the file's access is being renewed. It outlives the
+// reload the renewal ends in, so a file that still does not load is not
+// renewed a second time.
+var mark = "hd.renewed." + {{.ID}};
+var opened = false, failed = false;
+
+function marked(){ try { return sessionStorage.getItem(mark) !== null; } catch (e) { return true; } }
+function setMark(){ try { sessionStorage.setItem(mark, "1"); return true; } catch (e) { return false; } }
+function clearMark(){ try { sessionStorage.removeItem(mark); } catch (e) {} }
+
+function show(id){
+  if (failed) return;
+  failed = true;
+  following.stop();
+  media.pause();
+  media.removeAttribute("src");
+  media.load();
+  media.hidden = true;
+  if (unseen) unseen.hidden = true;
+  document.getElementById("down").hidden = id === "cant";
+  document.getElementById(id).hidden = false;
+}
+
+// A file that never opened looks the same whether the browser cannot read
+// it, its access lapsed or the share is gone. The page's own address tells
+// them apart: while the share opens as this file it answers a redirect.
+function neverOpened(){
+  fetch(page, {method: "HEAD", redirect: "manual", cache: "no-store"}).then(function(r){
+    if (r.type !== "opaqueredirect") { show("stopped"); return; }
+    if (isProtected && !marked() && setMark()) {
+      location.replace(document.getElementById("again").href);
+      return;
+    }
+    clearMark();
+    show("cant");
+  }, function(){ show("stopped"); });
+}
+
+function onOpened(){ opened = true; clearMark(); }
+// Sound with no picture is a file that holds none, or one this browser has no
+// decoder for. The sound is worth hearing either way, so it plays on.
+var unseen = document.getElementById("unseen");
+function onData(){ if (unseen && !failed) unseen.hidden = media.videoWidth > 0; }
+function onError(){
+  var code = media.error ? media.error.code : 0;
+  if (failed || code < 2) return;
+  if (code === 3) show("cant");
+  else if (opened) show("stopped");
+  else neverOpened();
+}
+media.addEventListener("loadedmetadata", onOpened);
+media.addEventListener("loadeddata", onData);
+media.addEventListener("error", onError);
+var following = hdPositions.follow(media, {id: {{.ID}} + "/" + {{.Slug}}, size: {{.Bytes}}, committedMs: {{.CommittedMS}}},
+  document.querySelector("main"));
+// Events that fired before this script ran.
+if (media.readyState > 0) onOpened();
+if (media.readyState > 1) onData();
+if (media.error) onError();
+})();
+</script>
+</body>
+</html>
