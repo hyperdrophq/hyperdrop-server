@@ -65,6 +65,12 @@ var playposPartials = `{{define "playpos"}}` + mustReadPage("playpos.js") + `{{e
   .resumed button { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .resumed button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 3px; }{{end}}`
 
+// pageClient is the X-HyperDrop-Client a page of ours names itself by when it
+// asks for the place of the account this browser is signed in to: the web
+// client's, whose session cookie is taken from nothing else, at this server's
+// own version.
+func (h *handler) pageClient() string { return h.version + " web" }
+
 // mustReadPage reads an embedded page file. A missing one is a build-time
 // mistake: the file either shipped in the binary or the binary is wrong.
 func mustReadPage(file string) string {

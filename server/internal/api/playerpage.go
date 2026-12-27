@@ -25,7 +25,9 @@ type playerData struct {
 	// Bytes and CommittedMS name this version of the file: a replaced one
 	// changes at least one of them. CommittedMS is 0 when no time is known.
 	Bytes, CommittedMS int64
-	Audio              bool
+	// Client is the page's X-HyperDrop-Client (pageClient).
+	Client string
+	Audio  bool
 	// Protected says the file origin admits the file by a cookie of its own,
 	// which can lapse while the page's holds.
 	Protected bool
@@ -52,7 +54,7 @@ func (h *handler) playsInPage(r *http.Request, v shareView, f fileView) bool {
 func (h *handler) playerPage(w http.ResponseWriter, r *http.Request, v shareView, f fileView) {
 	file := v.ID + "/" + f.Slug
 	d := &playerData{
-		ID: v.ID, Slug: f.Slug,
+		ID: v.ID, Slug: f.Slug, Client: h.pageClient(),
 		Name: path.Base(f.Path), Size: humanSize(f.Size), Bytes: f.Size,
 		Audio:     strings.HasPrefix(mimetype.BaseType(f.Mime), "audio/"),
 		Protected: v.PasswordHash != "" || v.LinksOff(),
