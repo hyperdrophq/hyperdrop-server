@@ -304,6 +304,16 @@ var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS login_starts_provider ON login_starts(provider_id)`,
 	`CREATE INDEX IF NOT EXISTS groups_provider ON groups(provider_id)`,
 	`CREATE INDEX IF NOT EXISTS share_notices_user ON share_notices(username)`,
+	`CREATE TABLE IF NOT EXISTS play_places (
+  username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  share_id TEXT NOT NULL, slug TEXT NOT NULL,
+  size INTEGER NOT NULL, committed_ms INTEGER NOT NULL, at_ms INTEGER NOT NULL, saved_at INTEGER NOT NULL,
+  PRIMARY KEY (username, share_id, slug)
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS play_places_share ON play_places(share_id)`,
+	`CREATE INDEX IF NOT EXISTS play_places_saved ON play_places(saved_at)`,
+	`CREATE INDEX IF NOT EXISTS play_places_user ON play_places(username, saved_at)`,
+	`CREATE TABLE IF NOT EXISTS play_places_gone (share_id TEXT PRIMARY KEY) STRICT, WITHOUT ROWID`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

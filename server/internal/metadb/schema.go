@@ -478,4 +478,21 @@ CREATE TABLE scim_group_members (
   FOREIGN KEY (provider_id, scim_group_id) REFERENCES scim_groups ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX scim_group_members_user ON scim_group_members(provider_id, scim_user_id);
+
+CREATE TABLE play_places (                       -- where an account stopped in a video or sound; ADDITIVE at stamp 1 (additive.go)
+  username     TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  share_id     TEXT NOT NULL,                    -- no reference: a share's delete queues its places (play_places_gone) instead of removing them itself
+  slug         TEXT NOT NULL,                    -- the file's slug in files or linked_slugs
+  size         INTEGER NOT NULL,                 -- with committed_ms, the version of the file the place is in
+  committed_ms INTEGER NOT NULL,
+  at_ms        INTEGER NOT NULL,                 -- 0 = finished or started over
+  saved_at     INTEGER NOT NULL,                 -- when the person stopped, by this server's clock
+  PRIMARY KEY (username, share_id, slug)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX play_places_share ON play_places(share_id);
+CREATE INDEX play_places_saved ON play_places(saved_at);
+CREATE INDEX play_places_user ON play_places(username, saved_at);
+CREATE TABLE play_places_gone (                  -- a deleted share whose places are still to go (PruneGonePlayPlaces); ADDITIVE at stamp 1 (additive.go)
+  share_id TEXT PRIMARY KEY
+) STRICT, WITHOUT ROWID;
 `
