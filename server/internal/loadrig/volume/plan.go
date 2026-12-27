@@ -60,6 +60,9 @@ type Plan struct {
 	InboxCap   int
 	Epoch      time.Time
 	OneAccount bool `json:",omitempty"`
+	// Places is how many playing positions the volume holds, spread evenly
+	// over the accounts, at most metadb.PlacesPerAccount to each.
+	Places int `json:",omitempty"`
 }
 
 const (

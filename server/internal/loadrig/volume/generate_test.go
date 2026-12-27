@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -409,5 +410,31 @@ func TestABlobTakesNoMoreLinksThanItsFilesystemAllows(t *testing.T) {
 		if n := maxLinksPerBlob(goos); n < 1 || n > 65000 {
 			t.Fatalf("%s: %d links per blob, ext4 allows 65,000", goos, n)
 		}
+	}
+}
+
+func TestAVolumeHoldsThePlacesPlanned(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "volume")
+	p := NewPlan(300, 1)
+	p.Places = p.Accounts*metadb.PlacesPerAccount + 1
+	if _, err := Generate(context.Background(), Options{Dir: dir, Plan: p}); err == nil {
+		t.Fatal("more places than the accounts may hold were taken")
+	}
+	p.Places = 5003
+	if _, err := Generate(context.Background(), Options{Dir: dir, Plan: p}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", fileURI(filepath.Join(dir, metadb.FileName)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var all, accounts, most int
+	if err := db.QueryRow(`SELECT count(*), count(DISTINCT username), (SELECT max(n) FROM (SELECT count(*) AS n FROM play_places GROUP BY username)) FROM play_places`).
+		Scan(&all, &accounts, &most); err != nil {
+		t.Fatal(err)
+	}
+	if all != p.Places || accounts != p.Accounts || most != (p.Places+p.Accounts-1)/p.Accounts {
+		t.Fatalf("%d places over %d accounts, at most %d each; planned %d over %d", all, accounts, most, p.Places, p.Accounts)
 	}
 }
