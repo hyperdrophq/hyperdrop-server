@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -328,7 +329,7 @@ func (f *Flow) serverRow(r servers.Row) ServerRow {
 		out.Pills = append(out.Pills, Pill{Tone: "none", Text: "Checking…"})
 	case st.State == "online":
 		text := "Online"
-		if v := firstNonEmpty(st.Version, r.Version); v != "" {
+		if v := cmp.Or(st.Version, r.Version); v != "" {
 			text += " · " + v
 		}
 		out.Pills = append(out.Pills, Pill{Tone: "ok", Text: text})
@@ -348,9 +349,7 @@ func (f *Flow) serverRow(r servers.Row) ServerRow {
 	check := Action{ID: "row-check:" + r.ID, Label: "Check"}
 	forget := Action{ID: "row-forget:" + r.ID, Label: "Forget"}
 	switch {
-	case !probed:
-		out.Actions = []Action{check, forget}
-	case st.State == "changed":
+	case !probed, st.State == "changed":
 		out.Actions = []Action{check, forget}
 	default:
 		out.Actions = []Action{check, {ID: "row-rescue:" + r.ID, Label: "Account rescue"},
@@ -410,15 +409,6 @@ func (f *Flow) tilde(p string) string {
 		return "~/" + rest
 	}
 	return p
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // ---- check ----

@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -235,17 +236,8 @@ func newID(rows []Row) string {
 	for {
 		_, _ = rand.Read(b)
 		id := hex.EncodeToString(b)
-		if _, used := findByID(rows, id); !used {
+		if !slices.ContainsFunc(rows, func(r Row) bool { return r.ID == id }) {
 			return id
 		}
 	}
-}
-
-func findByID(rows []Row, id string) (Row, bool) {
-	for _, row := range rows {
-		if row.ID == id {
-			return row, true
-		}
-	}
-	return Row{}, false
 }
