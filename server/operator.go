@@ -227,10 +227,7 @@ func runAdmins(dataDir string, args []string) int {
 // the login's label and the person's email (or the login's own id for them
 // when it gave none), several joined by ", ", or "-" for none.
 func longFields(u metadb.User, ids []metadb.AccountIdentity) string {
-	signIn := "on"
-	if u.SignInOffAt != nil {
-		signIn = "off"
-	}
+	signIn := onOff(u.SignInOffAt == nil)
 	identity := "-"
 	if len(ids) > 0 {
 		parts := make([]string, len(ids))
@@ -255,6 +252,14 @@ func oneField(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// onOff is a switch as the operator subcommands print it: "on" or "off".
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // standing is whether an account can sign in, as the operator subcommands
@@ -301,10 +306,7 @@ func runAccounts(dataDir string, args []string) int {
 	}
 	now := time.Now()
 	for _, u := range users {
-		twoFactor := "off"
-		if u.TwoFactorEnabled() {
-			twoFactor = "on"
-		}
+		twoFactor := onOff(u.TwoFactorEnabled())
 		line := fmt.Sprintf("%s\t%s\t%s\t%s", u.Username, u.Role, standing(u, now), twoFactor)
 		if long {
 			line += "\t" + longFields(u, identities[u.Username])
@@ -437,11 +439,7 @@ func runAutoUpdate(dataDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
 		return 1
 	}
-	if on {
-		fmt.Println("on")
-	} else {
-		fmt.Println("off")
-	}
+	fmt.Println(onOff(on))
 	if official != "true" {
 		fmt.Println("unavailable:", notOfficialUpdates)
 	}
@@ -483,11 +481,7 @@ func runAuditLog(dataDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
 		return 1
 	}
-	if on {
-		fmt.Println("on")
-	} else {
-		fmt.Println("off")
-	}
+	fmt.Println(onOff(on))
 	return 0
 }
 
