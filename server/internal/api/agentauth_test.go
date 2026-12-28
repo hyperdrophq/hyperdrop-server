@@ -387,6 +387,18 @@ func TestAPendingConnectionCallsNothingAndIsPruned(t *testing.T) {
 	}
 }
 
+// forgedClientID is clientID under another signature. It changes the
+// signature's first character, whose six bits all count: the last one's low
+// bits are ignored in decoding, so a change there can leave the id valid.
+func forgedClientID(clientID string) string {
+	at := strings.LastIndexByte(clientID, '.') + 1
+	first := "A"
+	if clientID[at] == 'A' {
+		first = "B"
+	}
+	return clientID[:at] + first + clientID[at+1:]
+}
+
 func TestTheSignInRefusesWhatItDidNotIssue(t *testing.T) {
 	h, db, _ := newMultiUserAPI(t)
 	seedUser(t, db, "bob")
@@ -403,7 +415,7 @@ func TestTheSignInRefusesWhatItDidNotIssue(t *testing.T) {
 	// An unknown client and an unregistered return address are answered on
 	// the page, never redirected.
 	for name, change := range map[string]func(url.Values){
-		"forged client":       func(q url.Values) { q.Set("client_id", clientID[:len(clientID)-2]+"xx") },
+		"forged client":       func(q url.Values) { q.Set("client_id", forgedClientID(clientID)) },
 		"unregistered return": func(q url.Values) { q.Set("redirect_uri", "https://evil.example/cb") },
 	} {
 		q := url.Values{}
