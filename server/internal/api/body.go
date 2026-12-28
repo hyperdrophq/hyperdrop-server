@@ -178,15 +178,21 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, limit int64,
 // and writeError (respond.go), so every handler reading a JSON body shares
 // one size cap and one 400.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-	if err == nil {
-		err = decodeRequest(data, dst)
-	}
-	if err != nil {
+	if err := readRequest(w, r, limit, dst); err != nil {
 		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return false
 	}
 	return true
+}
+
+// readRequest reads a size-capped JSON body into dst (decodeRequest) and
+// answers what stopped it; the caller writes its own refusal.
+func readRequest(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return err
+	}
+	return decodeRequest(data, dst)
 }
 
 // decodeRequest decodes one JSON request body into dst, refusing a field

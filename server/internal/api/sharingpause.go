@@ -1,7 +1,6 @@
 package api
 
 import (
-	"io"
 	"net/http"
 	"time"
 )
@@ -28,10 +27,7 @@ func (h *handler) postSharingPause(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"currentPassword"`
 		TOTP            string `json:"totp"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &in)
-	}
+	err := readRequest(w, r, 4<<10, &in)
 	if err != nil || in.Paused == nil {
 		writeInvalidBody(w, err, `expected {"paused": true or false, "currentPassword": "...", "totp": "..."}`)
 		return

@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"slices"
@@ -317,10 +316,7 @@ func (h *handler) addPeople(w http.ResponseWriter, r *http.Request) {
 		Notify *bool `json:"notify"`
 		Slack  bool  `json:"slack"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 64<<10, &req)
 	if err != nil {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", badJSONMessage(err))
 		return
@@ -417,10 +413,7 @@ func (h *handler) changePerson(w http.ResponseWriter, r *http.Request) {
 		Edit  *bool `json:"edit"`
 		Share *bool `json:"share"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 4<<10, &req)
 	if err != nil {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", badJSONMessage(err))
 		return

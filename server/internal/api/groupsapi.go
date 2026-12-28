@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -181,10 +180,7 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 		Name    *string      `json:"name"`
 		Follows followsField `json:"follows"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 4<<10, &req)
 	if err != nil || (req.Name == nil && !req.Follows.set) {
 		writeInvalidBody(w, err, `expected {"name": "<name>"} or {"follows": {"provider", "userGroup"} or null}`)
 		return

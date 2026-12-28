@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -126,10 +125,7 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 		Answer   string `json:"answer"`
 		Everyone *bool  `json:"everyone"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &in)
-	}
+	err := readRequest(w, r, 4<<10, &in)
 	if err != nil || in.Everyone == nil || !*in.Everyone {
 		writeInvalidBody(w, err, `expected {"answer": "<the create's whoSeesWhomAnswer>", "everyone": true}`)
 		return

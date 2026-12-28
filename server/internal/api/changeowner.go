@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"log"
 	"math"
 	"net/http"
@@ -67,10 +66,7 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 4<<10, &req)
 	if err != nil || req.Username == "" {
 		writeInvalidBody(w, err, `expected {"username": "<account>"}`)
 		return

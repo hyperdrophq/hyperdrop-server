@@ -1,7 +1,6 @@
 package api
 
 import (
-	"io"
 	"net/http"
 	"time"
 
@@ -194,10 +193,7 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"currentPassword"`
 		TOTP            string `json:"totp"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &in)
-	}
+	err := readRequest(w, r, 4<<10, &in)
 	badPolicy := in.WebUpdatePolicy != nil && *in.WebUpdatePolicy != "server" && *in.WebUpdatePolicy != "automatic"
 	if err != nil || badPolicy ||
 		(in.AutoUpdate == nil && in.WebApp == nil && in.WebUpdatePolicy == nil && in.DesktopSignIn == nil && in.RequireTwoFactor == nil &&
