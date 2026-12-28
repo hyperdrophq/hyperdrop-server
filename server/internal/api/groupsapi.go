@@ -50,18 +50,7 @@ const (
 // group's, or the 16 lowercase hexadecimal characters a made group's id is.
 // A path wildcard arrives percent-decoded, so it is checked before any query.
 func validGroupID(id string) bool {
-	if id == metadb.EveryoneID {
-		return true
-	}
-	if len(id) != 16 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return id == metadb.EveryoneID || len(id) == 16 && lowerHex(id)
 }
 
 // adminGroupOut is a group as the list and the writes answer it: memberCount

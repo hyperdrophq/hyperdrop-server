@@ -258,12 +258,7 @@ func isGrantShaped(seg string) bool {
 			return false
 		}
 	}
-	for i := dot + 1; i < len(seg); i++ {
-		if !isHexDigit(seg[i]) || seg[i] >= 'A' && seg[i] <= 'F' {
-			return false
-		}
-	}
-	return true
+	return lowerHex(seg[dot+1:])
 }
 
 // grantTTL is how long a site grant verifies. It is shorter than either
