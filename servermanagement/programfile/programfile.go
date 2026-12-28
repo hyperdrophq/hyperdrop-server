@@ -45,9 +45,9 @@ func Extract(name string, archive []byte) ([]byte, error) {
 	case strings.HasSuffix(base, ".zip"):
 		return fromZip(base, archive)
 	case strings.HasSuffix(base, ".deb"):
-		return fromDeb(base, archive)
+		return programOf(base, archive, debEntries)
 	case strings.HasSuffix(base, ".rpm"):
-		return fromRPM(base, archive)
+		return programOf(base, archive, rpmEntries)
 	}
 	return nil, fmt.Errorf("%s is neither a .zip, a .deb nor an .rpm: no program to read", base)
 }
@@ -280,14 +280,6 @@ func programOf(base string, archive []byte, entries func(string, []byte, visit) 
 		return nil, fmt.Errorf("%s holds no %s", base, packagedPath)
 	}
 	return program, nil
-}
-
-func fromDeb(base string, archive []byte) ([]byte, error) {
-	return programOf(base, archive, debEntries)
-}
-
-func fromRPM(base string, archive []byte) ([]byte, error) {
-	return programOf(base, archive, rpmEntries)
 }
 
 // gunzip opens a gzip stream, and names any other compression by what
