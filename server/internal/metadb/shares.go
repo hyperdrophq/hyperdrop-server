@@ -228,6 +228,13 @@ func (db *DB) SharesByID(ids []string, maxFiles int) (shares []Share, err error)
 	if maxFiles <= 0 {
 		maxFiles = DefaultMaxFilesPerShare
 	}
+	unique := uniqueValidIDs(ids)
+	return db.fetchPagePieces(unique, maxFiles, maxFiles*len(unique))
+}
+
+// uniqueValidIDs is the valid share ids of ids, each once, in first-seen
+// order.
+func uniqueValidIDs(ids []string) []string {
 	seen := make(map[string]bool, len(ids))
 	unique := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -236,7 +243,7 @@ func (db *DB) SharesByID(ids []string, maxFiles int) (shares []Share, err error)
 			unique = append(unique, id)
 		}
 	}
-	return db.fetchPagePieces(unique, maxFiles, maxFiles*len(unique))
+	return unique
 }
 
 // SharesByIDPage is SharesByID with the page's file budget given: no more
@@ -249,15 +256,7 @@ func (db *DB) SharesByIDPage(ids []string, maxFiles, pageFiles int) (shares []Sh
 	if pageFiles <= 0 {
 		pageFiles = DefaultMaxFilesPerPage
 	}
-	seen := make(map[string]bool, len(ids))
-	unique := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if shareid.ValidID(id) && !seen[id] {
-			seen[id] = true
-			unique = append(unique, id)
-		}
-	}
-	return db.fetchPagePieces(unique, maxFiles, pageFiles)
+	return db.fetchPagePieces(uniqueValidIDs(ids), maxFiles, pageFiles)
 }
 
 func validateCreate(o CreateOptions) error {
