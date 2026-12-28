@@ -138,43 +138,9 @@ func (db *DB) MintWebSessionIfPasswordIs(name, label, passwordHash, code string,
 // via_token. A session approved by a device token with an end is limited
 // and ends no later (approverEnd).
 func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.Time) (u User, raw string, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL
-			AND sign_in_method IS NOT ?`, approverID, name, SignInMethodPhone).Scan(&n); err != nil {
-			return err
-		}
-		end, ended, err := approverEnd(tx, approverID, now)
-		if err != nil {
-			return err
-		}
-		if n == 0 || ended {
-			return ErrNoSuchToken
-		}
-		if u, err = scanUser(tx, name); err != nil {
-			return err
-		}
-		if !u.Active(now) {
-			return ErrInactive
-		}
-		if err := accountAssignedTx(tx, u); err != nil {
-			return err
-		}
-		if raw, err = mintWebSessionTx(tx, name, label, false, webEnd{By: end}, now, now); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2,
-			approved_by_label = (SELECT label FROM tokens WHERE id = ?1) WHERE sha256 = ?3`,
-			approverID, SignInMethodApproved, WebSessionHash(raw)); err != nil {
-			return err
-		}
-		u, err = scanUser(tx, name)
-		return err
-	})
-	if err != nil {
-		return User{}, "", err
-	}
-	return u, raw, nil
+	return db.mintWebSessionVia(name, approverID, label, SignInMethodApproved, now,
+		`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL
+			AND sign_in_method IS NOT ?`, approverID, name, SignInMethodPhone)
 }
 
 // MintWebHandoffSession mints the public web session the account's device
@@ -192,13 +158,26 @@ func (db *DB) MintWebSessionApprovedBy(name, approverID, label string, now time.
 // session opened by a device token with an end is limited and ends no later
 // (approverEnd).
 func (db *DB) MintWebHandoffSession(name, deviceID, label string, now time.Time) (u User, raw string, err error) {
+	return db.mintWebSessionVia(name, deviceID, label, SignInMethodHandoff, now,
+		`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL`,
+		deviceID, name)
+}
+
+// mintWebSessionVia mints the public web session of the account name that
+// the token viaID stands behind, in one transaction: held, a count statement
+// with its arguments, answers whether viaID is a token that may (none, or
+// one that has ended at now: ErrNoSuchToken), the account is active
+// (ErrInactive) and assigned (accountAssignedTx), and the session records
+// viaID as its via_token, that token's label as approved_by_label and
+// method as its sign_in_method, ending no later than viaID does
+// (approverEnd).
+func (db *DB) mintWebSessionVia(name, viaID, label, method string, now time.Time, held string, heldArgs ...any) (u User, raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ? AND kind IS NULL`,
-			deviceID, name).Scan(&n); err != nil {
+		if err := tx.QueryRow(held, heldArgs...).Scan(&n); err != nil {
 			return err
 		}
-		end, ended, err := approverEnd(tx, deviceID, now)
+		end, ended, err := approverEnd(tx, viaID, now)
 		if err != nil {
 			return err
 		}
@@ -219,7 +198,7 @@ func (db *DB) MintWebHandoffSession(name, deviceID, label string, now time.Time)
 		}
 		if _, err = tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2,
 			approved_by_label = (SELECT label FROM tokens WHERE id = ?1) WHERE sha256 = ?3`,
-			deviceID, SignInMethodHandoff, WebSessionHash(raw)); err != nil {
+			viaID, method, WebSessionHash(raw)); err != nil {
 			return err
 		}
 		u, err = scanUser(tx, name)
