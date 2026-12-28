@@ -3,7 +3,6 @@ package metadb
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"hyperdrop/core/domainconn"
@@ -19,9 +18,8 @@ const domainChangesSetting = "domainChanges"
 // starts the list afresh.
 func (db *DB) RecordDomainChange(c domainconn.Change, now time.Time) error {
 	return db.write(func(tx *sql.Tx) error {
-		var raw string
-		err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+domainChangesSetting).Scan(&raw)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		raw, _, err := settingTx(tx, domainChangesSetting)
+		if err != nil {
 			return err
 		}
 		list := decodeDomainChanges(raw)
