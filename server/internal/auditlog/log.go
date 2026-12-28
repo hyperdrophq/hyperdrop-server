@@ -824,12 +824,7 @@ func (l *Log) keepLost(g Gap) {
 		var old Gap
 		if json.Unmarshal(b, &old) == nil && !old.From.IsZero() {
 			g.Dropped += old.Dropped
-			if old.From.Before(g.From) {
-				g.From = old.From
-			}
-			if old.To.After(g.To) {
-				g.To = old.To
-			}
+			g.widen(old.From, old.To)
 		}
 	}
 	g.Why = WhyNotWritten
@@ -919,28 +914,28 @@ func (l *Log) turnOff(last Entry) error {
 	return err
 }
 
+// widen stretches g to cover the span from from to to.
+func (g *Gap) widen(from, to time.Time) {
+	if from.Before(g.From) {
+		g.From = from
+	}
+	if to.After(g.To) {
+		g.To = to
+	}
+}
+
 // discarded answers the gap that records what the writer holds, entries and
 // owed gaps together, as lost: the count, and from the earliest to now.
 func (l *Log) discarded(now time.Time) (Gap, bool) {
 	g := Gap{From: now, To: now, Why: WhyNotWritten}
 	for _, p := range l.gaps {
 		g.Dropped += p.Dropped
-		if p.From.Before(g.From) {
-			g.From = p.From
-		}
-		if p.To.After(g.To) {
-			g.To = p.To
-		}
+		g.widen(p.From, p.To)
 	}
 	for _, es := range [][]Entry{l.heldSec, l.heldAcc} {
 		g.Dropped += len(es)
 		for _, e := range es {
-			if e.At.Before(g.From) {
-				g.From = e.At
-			}
-			if e.At.After(g.To) {
-				g.To = e.At
-			}
+			g.widen(e.At, e.At)
 		}
 	}
 	return g, g.Dropped > 0 || len(l.gaps) > 0
@@ -1046,12 +1041,7 @@ func (l *Log) addGap(g Gap) {
 				continue
 			}
 			p.Dropped += g.Dropped
-			if g.From.Before(p.From) {
-				p.From = g.From
-			}
-			if g.To.After(p.To) {
-				p.To = g.To
-			}
+			p.widen(g.From, g.To)
 			return
 		}
 	}
