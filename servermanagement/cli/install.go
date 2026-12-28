@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"hyperdrop/core/accountrule"
-	"hyperdrop/core/apibase"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/jobs"
 	"hyperdrop/servermanagement/servers"
@@ -340,19 +339,9 @@ func claimFreeName(ctx context.Context, jobs Jobs, env Env, onEvent func(flow.Ev
 	}
 }
 
-// claimCode is a failed claim's code: the error's own (a coded error, or
-// the server's code on a refusal it relayed), else claim-failed.
-func claimCode(err error) string {
-	var ce *flow.CodedError
-	if errors.As(err, &ce) && ce.Code != "" {
-		return ce.Code
-	}
-	var he *apibase.HTTPError
-	if errors.As(err, &he) && he.Code != "" {
-		return he.Code
-	}
-	return "claim-failed"
-}
+// claimCode is jobs.ClaimCode, reachable where a parameter named jobs hides
+// the package.
+var claimCode = jobs.ClaimCode
 
 // handBack is what an install gives back once the server is installed.
 type handBack struct {

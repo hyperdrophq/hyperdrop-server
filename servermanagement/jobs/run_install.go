@@ -132,7 +132,7 @@ func (d Deps) claim(ctx context.Context, j *Job, name string, h *handover, ask f
 			return
 		case err != nil:
 			j.SetStep("claim", label, "failed")
-			h.failure = &flow.CodedError{Code: claimCode(err),
+			h.failure = &flow.CodedError{Code: ClaimCode(err),
 				Message: "could not claim " + h.fqdn + ": " + err.Error() + "; the server is installed on its address: choose the name again in HyperDrop Desktop under Settings, Servers, Domain"}
 			return
 		case c.Taken:
@@ -170,9 +170,9 @@ func (h *handover) interrupted(j *Job) {
 		Message: "the wait for approval of " + h.fqdn + " was interrupted: the server is installed on its address and the free name is not claimed; choose it again in HyperDrop Desktop under Settings, Servers, Domain"}
 }
 
-// claimCode is a failed claim's code: the error's own (a coded error, or
+// ClaimCode is a failed claim's code: the error's own (a coded error, or
 // the server's code on a refusal it relayed), else claim-failed.
-func claimCode(err error) string {
+func ClaimCode(err error) string {
 	var ce *flow.CodedError
 	if errors.As(err, &ce) && ce.Code != "" {
 		return ce.Code
