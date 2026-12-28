@@ -114,12 +114,7 @@ func (h *handler) webSessionOnly(w http.ResponseWriter, r *http.Request) bool {
 // (webServed, around it in routes).
 func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
-	if h.refuseClientOutsideWindow(w, r, client.Version) {
-		return
-	}
-	if !h.webCookieAccepted(r) {
-		writeErrorCode(w, http.StatusForbidden, "web-session-refused", "sign in from the web client on this server's own address")
+	if !h.loginStepAccepted(w, r) {
 		return
 	}
 	now := time.Now()

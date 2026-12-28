@@ -1152,9 +1152,10 @@ func (h *handler) signInBound(w http.ResponseWriter, r *http.Request, st metadb.
 	return nil
 }
 
-// loginStepAccepted reports whether a request to a step after the callback
-// is the web app's own, as the password sign-in requires of its request
-// (webCookieAccepted), and answers the refusal itself otherwise.
+// loginStepAccepted reports whether a sign-in request (the password
+// sign-in's, or a step after a company login's callback) is the web app's
+// own: inside the version window and from the app's host and origin
+// (webCookieAccepted). It answers the refusal itself otherwise.
 func (h *handler) loginStepAccepted(w http.ResponseWriter, r *http.Request) bool {
 	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
 	if h.refuseClientOutsideWindow(w, r, client.Version) {
