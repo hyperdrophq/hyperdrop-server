@@ -215,12 +215,6 @@ func (db *DB) UserByAgentToken(raw string, now time.Time) (User, Token, error) {
 	return u, patchToken(&u, h, use.apply), nil
 }
 
-// RevokeAgentConnections deletes every account's agent connections and
-// answers how many, leaving every device token and web session.
-func (db *DB) RevokeAgentConnections() (int, error) {
-	return db.execCount(`DELETE FROM tokens WHERE kind = ?`, TokenKindAgent)
-}
-
 // TurnAgentsOff stores the AI apps switch off and deletes every account's
 // agent connections in one transaction, answering how many it deleted.
 func (db *DB) TurnAgentsOff() (n int, err error) {
