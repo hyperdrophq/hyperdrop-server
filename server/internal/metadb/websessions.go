@@ -271,10 +271,7 @@ func (db *DB) UserByWebSession(raw string, client ClientInfo, now time.Time, tou
 		return User{}, Token{}, err
 	}
 	if expired {
-		_ = db.write(func(tx *sql.Tx) error {
-			_, err := tx.Exec(`DELETE FROM tokens WHERE sha256 = ? AND kind = ?`, h, TokenKindWeb)
-			return err
-		})
+		_, _ = db.execCount(`DELETE FROM tokens WHERE sha256 = ? AND kind = ?`, h, TokenKindWeb)
 		return User{}, Token{}, ErrBadCredentials
 	}
 	if !u.Active(now) {
@@ -372,15 +369,9 @@ func (db *DB) ElevateWebSession(name, tokenID string, until time.Time) error {
 	})
 }
 
-// EndWebSession deletes the web session whose value is raw, whatever its
-// limits or its account's state say; a value that names none ends nothing.
-func (db *DB) EndWebSession(raw string) error {
-	_, _, err := db.EndWebSessionOf(raw)
-	return err
-}
-
-// EndWebSessionOf is EndWebSession answering the account the session
-// belonged to and its label, both "" when raw named none.
+// EndWebSessionOf deletes the web session whose value is raw, whatever its
+// limits or its account's state say, and answers the account it belonged to
+// and its label, both "" when raw named none.
 func (db *DB) EndWebSessionOf(raw string) (name, label string, err error) {
 	if !strings.HasPrefix(raw, WebTokenPrefix) {
 		return "", "", nil
@@ -399,18 +390,12 @@ func (db *DB) EndWebSessionOf(raw string) (name, label string, err error) {
 // RevokeWebSessions deletes every account's web sessions and answers how
 // many, leaving every device token.
 func (db *DB) RevokeWebSessions() (n int, err error) {
-	return db.deleteWebSessions(`kind = ?`, TokenKindWeb)
+	return db.execCount(`DELETE FROM tokens WHERE kind = ?`, TokenKindWeb)
 }
 
 // PruneWebSessions deletes the web sessions past their idle or absolute
 // limit at now and answers how many.
 func (db *DB) PruneWebSessions(now time.Time) (int, error) {
-	return db.deleteWebSessions(`kind = ?1 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2)`,
+	return db.execCount(`DELETE FROM tokens WHERE kind = ?1 AND (idle_until IS NULL OR idle_until <= ?2 OR expires_at IS NULL OR expires_at <= ?2)`,
 		TokenKindWeb, toNS(now))
-}
-
-// deleteWebSessions deletes the token rows the condition where selects and
-// answers how many.
-func (db *DB) deleteWebSessions(where string, args ...any) (int, error) {
-	return db.execCount(`DELETE FROM tokens WHERE `+where, args...)
 }
