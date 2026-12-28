@@ -3,11 +3,11 @@ package servermanagement
 import "fmt"
 
 // Package names the Linux package format this copy was installed from,
-// "deb" or "rpm", and is empty for every other build. build-program.sh sets
+// "deb", "rpm" or "flatpak", and is empty for every other build. The build sets
 // it with -ldflags "-X hyperdrop/servermanagement.Package=<format>" for the
 // binary a package holds. The package manager owns a packaged copy's file, so
 // that copy never replaces itself: an update arrives as the next package,
-// through the HyperDrop package repository (RepositoryPage).
+// through its package repository.
 var Package string
 
 // RepositoryPage is the section of the download page that adds the HyperDrop
@@ -21,6 +21,8 @@ func UpgradeCommand(format string) string {
 	switch format {
 	case "deb":
 		return "sudo apt update && sudo apt install --only-upgrade hyperdrop-server-management"
+	case "flatpak":
+		return "flatpak update " + BundleID
 	case "rpm":
 		return "sudo dnf upgrade --refresh hyperdrop-server-management"
 	}

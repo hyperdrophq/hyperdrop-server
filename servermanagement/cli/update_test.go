@@ -192,6 +192,22 @@ func TestUpdateWithNoSignedBuildHereNamesTheDownloadPage(t *testing.T) {
 	}
 }
 
+func TestFlatpakUpdateStaysWithItsRemote(t *testing.T) {
+	h := newHarness(t, "")
+	f := &fakeUpdate{manifestOK: true, plan: &newerPlan}
+	h.env.Update = f.selfUpdate()
+	h.env.Update.Package = "flatpak"
+	if code := h.run("update", "--json"); code != 0 {
+		t.Fatalf("exit = %d, stderr %s", code, h.stderr)
+	}
+	got := oneObject(t, h.stdout)
+	reason, _ := got["reason"].(string)
+	if got["updated"] != false || len(f.applied) != 0 ||
+		!strings.Contains(reason, "flatpak update "+servermanagement.BundleID) {
+		t.Fatalf("answer = %v, applied %d updates", got, len(f.applied))
+	}
+}
+
 // A copy installed from a .deb or .rpm never replaces itself, even when a
 // signed archive for this platform is published: update names the newer
 // version, the package repository and the package manager's command, and

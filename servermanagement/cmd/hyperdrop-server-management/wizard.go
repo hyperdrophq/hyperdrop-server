@@ -215,6 +215,9 @@ func runWizard(ctx context.Context, opts wizardOptions) error {
 		notice := flow.UpdateNotice{Version: o.Release.Version, Notes: o.Release.Notes, URL: servermanagement.DownloadPage}
 		if cmd := servermanagement.UpgradeCommand(servermanagement.Package); cmd != "" {
 			notice.Command, notice.URL = cmd, servermanagement.RepositoryPage
+			if servermanagement.Package == "flatpak" {
+				notice.URL = "" // Flatpak already knows the installed app's update remote.
+			}
 		}
 		f.SetUpdate(notice, install)
 	}()
