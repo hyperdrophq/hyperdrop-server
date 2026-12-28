@@ -722,3 +722,21 @@ func TestTheSummaryPassStopsWaitingWhenTheDrainBegins(t *testing.T) {
 	release()
 	wantAllAccountedFor(t, x, 24+2_100)
 }
+
+// writeVisitSummaries writes every count and clears it, waiting for each
+// batch however long the log takes.
+func (h *handler) writeVisitSummaries() { h.summaryPass(context.Background()) }
+
+// len is how many addresses the table holds.
+func (c *visitCap) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.addrs.byKey)
+}
+
+// sizes is how many /48s and pairs the tables hold.
+func (c *visitCap) sizes() (nets, pairs int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.nets.byKey), len(c.pairs)
+}

@@ -505,24 +505,10 @@ func (c *visitorCap) clear() {
 	c.order.Init()
 }
 
-// len is how many groups the count holds.
-func (c *visitorCap) len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.groups)
-}
-
 // clear forgets every key: the log has turned off.
 func (t *transferTable) clear() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.keys = nil
 	t.order.Init()
-}
-
-// len is how many keys the table holds.
-func (t *transferTable) len() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.keys)
 }

@@ -587,10 +587,3 @@ func (c *copier) stop(wait time.Duration) {
 		log.Printf("duplicates: copies still running at shutdown; the next start removes them")
 	}
 }
-
-// stopping reports whether stop has been called.
-func (c *copier) stopping() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.stopped
-}
