@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"hyperdrop/servermanagement"
 )
 
 // Notice is a newer release: its version and build, what changed, and
@@ -140,7 +143,9 @@ func fetch(ctx context.Context, client *http.Client, manifestURL string) (releas
 	return release{Version: r.Version, Build: r.Build, Notes: r.Notes}, true
 }
 
-// Fetch GETs the manifest at manifestURL, bound to ctx, with its URL set. A
+// Fetch GETs the manifest at manifestURL, bound to ctx, with its URL set. The
+// request names this program, its version and the system, the same for every
+// install of that version: the website's daily totals count by it. A
 // request that fails, a non-200 status, a body past maxManifestBytes or an
 // unreadable body answer false.
 func Fetch(ctx context.Context, client *http.Client, manifestURL string) (Manifest, bool) {
@@ -148,6 +153,7 @@ func Fetch(ctx context.Context, client *http.Client, manifestURL string) (Manife
 	if err != nil {
 		return Manifest{}, false
 	}
+	req.Header.Set("User-Agent", "hyperdrop-server-management/"+servermanagement.Version+" ("+runtime.GOOS+")")
 	resp, err := client.Do(req)
 	if err != nil {
 		return Manifest{}, false

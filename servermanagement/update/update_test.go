@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,22 @@ func TestCheckOffersABuildOnlyRelease(t *testing.T) {
 	}
 	if _, ok := Cached(context.Background(), http.DefaultClient, cache, srv.URL, "0.4.0", 11, "https://d/"); ok {
 		t.Fatal("the cache offered the running build")
+	}
+}
+
+// The website's daily totals read the version from this name.
+func TestACheckNamesServerManagementAndItsVersion(t *testing.T) {
+	var agent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent = r.UserAgent()
+		w.Write([]byte(`{"releases":[]}`))
+	}))
+	defer srv.Close()
+	if _, ok := Fetch(context.Background(), srv.Client(), srv.URL); !ok {
+		t.Fatal("the manifest was not read")
+	}
+	if want := "hyperdrop-server-management/" + servermanagement.Version + " (" + runtime.GOOS + ")"; agent != want {
+		t.Fatalf("User-Agent = %q, want %q", agent, want)
 	}
 }
 
