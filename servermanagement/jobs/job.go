@@ -419,9 +419,6 @@ func (j *Job) ID() string { return j.id }
 // Kind is what the job does.
 func (j *Job) Kind() Kind { return j.kind }
 
-// Agent is the MCP client that started the job.
-func (j *Job) Agent() string { return j.agent }
-
 // Params is the job's inputs beyond the connection.
 func (j *Job) Params() Params { return j.params }
 
@@ -1001,14 +998,6 @@ func (j *Job) WaitCredentials(c Credentials) (saved bool, err error) {
 	}
 	j.mu.Unlock()
 	return r.yes, err
-}
-
-// credentials is what the credentials screen reveals; empty outside that
-// wait.
-func (j *Job) credentials() Credentials {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.creds
 }
 
 // SetStep adds the step id, or updates it in place when it is already

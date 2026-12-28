@@ -797,3 +797,11 @@ func TestAStepAddedWithoutALabelIsLabelledWithItsID(t *testing.T) {
 		t.Fatalf("steps %+v", s.Steps)
 	}
 }
+
+// credentials is what the credentials screen reveals; empty outside that
+// wait.
+func (j *Job) credentials() Credentials {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.creds
+}
