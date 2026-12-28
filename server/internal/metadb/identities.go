@@ -79,29 +79,8 @@ func (db *DB) DisplayNameOf(username string) (string, error) {
 // does, keyed by username, in one statement; "" for an account with no name
 // and for a name that is no account.
 func (db *DB) DisplayNames(names []string) (out map[string]string, err error) {
-	out = map[string]string{}
-	if len(names) == 0 {
-		return out, nil
-	}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT j.value, `+nameOfAccount("j.value", adminNameOf("j.value"))+
-			` FROM json_each(?) j`, idSet(names))
-		if err != nil {
-			return err
-		}
-		return eachRow(rows, func() error {
-			var name, display string
-			if err := rows.Scan(&name, &display); err != nil {
-				return err
-			}
-			out[name] = display
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return db.namesByAccount(names, `SELECT j.value, `+nameOfAccount("j.value", adminNameOf("j.value"))+
+		` FROM json_each(?) j`)
 }
 
 // IdentityNames answers, for each account of names that has a bound
@@ -109,13 +88,20 @@ func (db *DB) DisplayNames(names []string) (out map[string]string, err error) {
 // one statement. An account with no identity is absent from the answer, so
 // presence means "bound"; an identity whose name is empty answers "".
 func (db *DB) IdentityNames(names []string) (out map[string]string, err error) {
+	return db.namesByAccount(names, `SELECT j.value, coalesce(`+identityNameOf("j.value")+`, '') FROM json_each(?) j
+			WHERE EXISTS (SELECT 1 FROM user_identities e WHERE e.username = j.value)`)
+}
+
+// namesByAccount runs query, which takes names as one JSON list and answers
+// rows of a username and a name, and answers the names keyed by username;
+// with no names it reads nothing.
+func (db *DB) namesByAccount(names []string, query string) (out map[string]string, err error) {
 	out = map[string]string{}
 	if len(names) == 0 {
 		return out, nil
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT j.value, coalesce(`+identityNameOf("j.value")+`, '') FROM json_each(?) j
-			WHERE EXISTS (SELECT 1 FROM user_identities e WHERE e.username = j.value)`, idSet(names))
+		rows, err := tx.Query(query, idSet(names))
 		if err != nil {
 			return err
 		}
