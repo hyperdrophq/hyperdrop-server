@@ -323,6 +323,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
 (function(){
 "use strict";
 {{template "playpos"}}
+hdPositions.client = {{.Client}};
 var dataEl = document.getElementById("data");
 var ITEMS = [];
 try { ITEMS = JSON.parse(dataEl.textContent) || []; } catch (e) { ITEMS = []; }

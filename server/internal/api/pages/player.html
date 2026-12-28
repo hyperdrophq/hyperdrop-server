@@ -80,6 +80,7 @@
 (function(){
 "use strict";
 {{template "playpos"}}
+hdPositions.client = {{.Client}};
 var media = document.getElementById("media");
 var page = "/share/" + {{.ID}};
 var isProtected = {{.Protected}};

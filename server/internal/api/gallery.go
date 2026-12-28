@@ -141,7 +141,9 @@ var galleryTmpl = page("gallery", "gallery.html")
 // galleryData is what the gallery template renders.
 type galleryData struct {
 	pageScript
-	ID        string
+	ID string
+	// Client is the page's X-HyperDrop-Client (pageClient).
+	Client    string
 	Title     string
 	Count     int
 	TotalSize string
@@ -188,7 +190,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, p *publicS
 	}
 	count, total := v.Totals()
 	h.renderPage(w, framable, 0, false, galleryTmpl, &galleryData{
-		ID: v.ID, Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
+		ID: v.ID, Client: h.pageClient(), Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data), // #nosec G203 -- json.Marshal escapes <, > and &, see Items
 		ZipURL:   h.payloadURL("/zip/" + v.ID),
 		FilesURL: "/share/" + v.ID + "?files=1",

@@ -179,7 +179,7 @@ func TestAllRunsHousekeepingFirstAndOverloadLast(t *testing.T) {
 		}
 		names = append(names, s.Name)
 	}
-	if got := strings.Join(names, ","); got != "housekeeping,startup,startup-killed,reads,visitors,zips,upload,catchup,accounts,watchers,overload" {
+	if got := strings.Join(names, ","); got != "housekeeping,startup,startup-killed,reads,visitors,zips,upload,catchup,accounts,watchers,positions,overload" {
 		t.Fatalf("All() = %s", got)
 	}
 }
@@ -1138,5 +1138,30 @@ func TestWatchersHoldAWatcherPerAccountWhileTheTrafficRuns(t *testing.T) {
 	}
 	if _, ok := valueNamed(sc, valWatcherCPU(label)); !ok {
 		t.Fatalf("no %s", valWatcherCPU(label))
+	}
+}
+
+func TestPositionsAreSavedReadAndGoWithTheirShare(t *testing.T) {
+	tg, e := start(t, "positions")
+	settle(t, tg)
+	e.Scale = loadScale
+	sc := run(t, byName(t, "positions"), e)
+	completed(t, sc)
+	for _, op := range []string{opPlaceSeed, opPlaceRead, opPlaceNone, opPlaceSave, opPlaceSaveNew, opPlacesFill, opDeleteEmpty, opDeleteFull} {
+		noWrongOp(t, sc, op)
+	}
+	for _, when := range []string{"alone", "beside viewers"} {
+		upload, list := besideOps(when)
+		noWrongOp(t, sc, upload)
+		noWrongOp(t, sc, list)
+	}
+	if v, ok := valueNamed(sc, valPlacesKept); !ok || v.V <= 0 {
+		t.Fatalf("%s = %+v", valPlacesKept, v)
+	}
+	if v, ok := valueNamed(sc, valPlacesBusy); !ok || v.V != 0 {
+		t.Fatalf("%s = %+v", valPlacesBusy, v)
+	}
+	if v, ok := valueNamed(sc, valDeletePlaces); !ok || v.V <= 0 {
+		t.Fatalf("%s = %+v", valDeletePlaces, v)
 	}
 }

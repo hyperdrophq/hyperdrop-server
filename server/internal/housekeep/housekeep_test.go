@@ -13,6 +13,7 @@ import (
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 
 	_ "modernc.org/sqlite"
 )
@@ -811,7 +812,7 @@ func TestTheFirstPassAlwaysReportsItsTiming(t *testing.T) {
 	for _, s := range res.Steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "optimize"}
+	want := []string{"reservations", "scheduled", "expiry", "expiry-rows", "expiry-dirs", "stalled", "publishes", "empty", "prunes", "places", "optimize"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps = %v, want %v", names, want)
 	}
@@ -1138,5 +1139,160 @@ func TestAPassForgetsExpiredSignInsInMemory(t *testing.T) {
 	p.Run(context.Background())
 	if len(got) != 1 || !got[0].Equal(f.now) {
 		t.Fatalf("ForgetExpired ran at %v, want once at the pass's time %v", got, f.now)
+	}
+}
+
+// A share many people watched goes with one short write; its places follow in
+// the pass, in transactions with room for other writes between them.
+func aliceMade(t *testing.T, db *metadb.DB) time.Time {
+	t.Helper()
+	u, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.CreatedAt
+}
+
+// A backlog of deleted shares does not keep the places past their age
+// waiting: after two steps one of each has gone.
+func TestThePlacesSweepsTakeTurns(t *testing.T) {
+	x := setup(t)
+	keep, gone := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{})
+	pause, batch := placesPause, metadb.PlacePruneMax
+	placesPause, metadb.PlacePruneMax = 0, 1
+	t.Cleanup(func() { placesPause, metadb.PlacePruneMax = pause, batch })
+	var aged metadb.PlaceKey
+	var places []metadb.PlayPlace
+	for i, id := range []string{gone.ID, gone.ID, gone.ID, keep.ID} {
+		p := metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: id, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now}
+		if i == 3 {
+			p.SavedAt, aged = x.now.Add(-metadb.PlacesFor-time.Hour), p.PlaceKey
+		}
+		places = append(places, p)
+	}
+	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
+		t.Fatalf("put %d, %v", n, err)
+	}
+	if err := x.db.DeleteShare(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	steps := 0
+	afterPlacesStep = func() {
+		if steps++; steps == 2 {
+			stop()
+		}
+	}
+	t.Cleanup(func() { afterPlacesStep = nil })
+	if err := (&Pass{DB: x.db, FS: x.fs}).prunePlaces(ctx, x.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := x.db.PlayPlace(aged); ok {
+		t.Fatal("the place past its age waits for the deleted share's")
+	}
+}
+
+func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
+	x := setup(t)
+	d, keep := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{Name: "k", Inbox: true})
+	var places []metadb.PlayPlace
+	for range 2000 {
+		places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+	}
+	stays := metadb.PlaceKey{Username: "alice", ShareID: keep.ID, Slug: shareid.NewSlug()}
+	places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: stays, AtMS: 1, SavedAt: x.now})
+	for left := places; len(left) > 0; {
+		n, _, err := x.db.PutPlayPlaces(left)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = left[n:]
+	}
+	if err := x.db.DeleteShare(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	pause := placesPause
+	placesPause = 10 * time.Millisecond
+	t.Cleanup(func() { placesPause = pause })
+	done := make(chan Result)
+	go func() { done <- x.pass(x.now) }()
+	wrote := 0
+	var res Result
+	for running := true; running; {
+		select {
+		case res = <-done:
+			running = false
+		default:
+			if err := x.db.RecordShareEvent(keep.ID, "alice", metadb.ShareEventUpload, "a", x.now); err != nil {
+				t.Fatal(err)
+			}
+			wrote++
+		}
+	}
+	if res.PlacesErr != nil || wrote < 2 {
+		t.Fatalf("PlacesErr %v, %d other writes got in", res.PlacesErr, wrote)
+	}
+	for _, p := range places[:2000] {
+		if _, ok, _ := x.db.PlayPlace(p.PlaceKey); ok {
+			t.Fatal("a deleted share's place is left")
+		}
+	}
+	if _, ok, _ := x.db.PlayPlace(stays); !ok {
+		t.Fatal("another share's place went with it")
+	}
+	if res := x.pass(x.now.Add(metadb.PlacesFor + time.Minute)); res.PlacesErr != nil {
+		t.Fatal(res.PlacesErr)
+	}
+	if _, ok, _ := x.db.PlayPlace(stays); ok {
+		t.Fatal("a place past its 180 days is left")
+	}
+}
+
+// The sweep rests nine times as long as it wrote, and a pass past its limit
+// leaves the rest to the next one.
+func TestThePlacesSweepRestsAndEnds(t *testing.T) {
+	for took, want := range map[time.Duration]time.Duration{time.Millisecond: 500 * time.Millisecond, 100 * time.Millisecond: 900 * time.Millisecond} {
+		if got := placesWait(took); got != want {
+			t.Errorf("after %v it waits %v, want %v", took, got, want)
+		}
+	}
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	var places []metadb.PlayPlace
+	for range metadb.PlacePruneMax + 1 {
+		places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
+	}
+	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
+		t.Fatalf("put %d, %v", n, err)
+	}
+	if err := x.db.DeleteShare(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	limit := placesLimit
+	placesLimit = 0
+	t.Cleanup(func() { placesLimit = limit })
+	for _, want := range []int{1, 0} {
+		if res := x.pass(x.now); res.PlacesErr != nil {
+			t.Fatal(res.PlacesErr)
+		}
+		left := 0
+		for _, p := range places {
+			if _, ok, _ := x.db.PlayPlace(p.PlaceKey); ok {
+				left++
+			}
+		}
+		if left != want {
+			t.Fatalf("%d places left, want %d", left, want)
+		}
+	}
+}
+
+func TestAStoppedPassLeavesThePlacesToTheNext(t *testing.T) {
+	x := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := (&Pass{DB: x.db, FS: x.fs}).prunePlaces(ctx, x.now); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -166,6 +166,9 @@ type Result struct {
 	// metadb.ShareEventsRetention after they were written.
 	ShareEvents    int
 	ShareEventsErr error
+	// PlacesErr is why the sweep of old playing positions, and of those in
+	// deleted shares, stopped early.
+	PlacesErr error
 	// ActivitySpans counts the spans of a computer in use swept
 	// metadb.ActivitySpansFor after they ended.
 	ActivitySpans    int
@@ -258,6 +261,9 @@ func (r Result) Lines() []string {
 	add(r.ShareEvents, r.ShareEventsErr, "removed old events:", "share history")
 	add(r.ActivitySpans, r.ActivitySpansErr, "removed old spans:", "activity spans")
 	add(r.LoginStarts, r.LoginStartsErr, "removed expired ones:", "company sign-ins in flight")
+	if r.PlacesErr != nil {
+		out = append(out, fmt.Sprintf("playing positions: %v", r.PlacesErr))
+	}
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -364,6 +370,7 @@ func (p *Pass) Run(ctx context.Context) Result {
 			p.ForgetExpired(now)
 		}
 	})
+	step("places", func() { r.PlacesErr = p.prunePlaces(ctx, now) })
 	step("optimize", func() { r.OptimizeErr = p.DB.Optimize() })
 	if p.DataDir != "" && !p.BackupApart {
 		step("backup", func() { p.backupStep(ctx, now, &r) })
@@ -373,6 +380,59 @@ func (p *Pass) Run(ctx context.Context) Result {
 	}
 	r.Took = time.Since(start)
 	return r
+}
+
+// The sweep of places shares the one write connection with every upload's
+// commit, and a transaction of it touches pages all over a big table. After
+// each it waits placesRest times as long as that one took, at least
+// placesPause: the pages it changed are written to the database again later,
+// often by an upload's commit, so its own time is not all it costs. It ends
+// after placesLimit, so a share that many people watched does not hold up the
+// next pass; what remains is that pass's. Variables so a test can change them.
+var (
+	placesPause = 500 * time.Millisecond
+	placesRest  = time.Duration(9)
+	placesLimit = 10 * time.Minute
+	// afterPlacesStep, set by a test, runs after each transaction.
+	afterPlacesStep func()
+)
+
+func placesWait(took time.Duration) time.Duration { return max(placesPause, placesRest*took) }
+
+// prunePlaces removes the places in deleted shares and those older than
+// metadb.PlacesFor in turn, a bounded transaction at a time, so a backlog of
+// one does not keep the other waiting, until none is left, placesLimit passes
+// or ctx ends.
+func (p *Pass) prunePlaces(ctx context.Context, now time.Time) error {
+	begun := time.Now()
+	left := []func() (bool, error){
+		p.DB.PruneGonePlayPlaces,
+		func() (bool, error) { return p.DB.PrunePlayPlaces(now.Add(-metadb.PlacesFor)) },
+	}
+	for len(left) > 0 && ctx.Err() == nil {
+		prune := left[0]
+		left = left[1:]
+		start := time.Now()
+		more, err := prune()
+		if err != nil {
+			return err
+		}
+		if afterPlacesStep != nil {
+			afterPlacesStep()
+		}
+		if !more {
+			continue
+		}
+		left = append(left, prune)
+		if time.Since(begun) >= placesLimit {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(placesWait(time.Since(start))):
+		}
+	}
+	return nil
 }
 
 // RunBackup is the backup step alone, for the loop of a pass whose

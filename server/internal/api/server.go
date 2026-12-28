@@ -41,7 +41,8 @@ type Server struct {
 // after any send in flight, the membership recheck, the daily sync, the
 // group pass and the setup refresh, ending their calls to a directory or a
 // provider, writes every visit still pending and every audit count of the
-// visits past the cap (auditcap.go), so a shutdown loses none, and
+// visits past the cap (auditcap.go), so a shutdown loses none, writes the
+// saved positions still waiting, and
 // stops the duplicates' copies (duplicate.go).
 func (s *Server) Drain() {
 	if s.h.push != nil {
@@ -55,6 +56,7 @@ func (s *Server) Drain() {
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
+	s.h.places.close()
 	s.h.stopVisitSummaries()
 	s.h.drainVisitCap()
 	s.h.updates.Stop()
@@ -186,7 +188,7 @@ type Deployment struct {
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
-// visit-flusher goroutine, the audit log's summary pass of the visits past
+// visit-flusher goroutine, the saved positions', the audit log's summary pass of the visits past
 // the cap (auditcap.go), the company logins' membership recheck
 // (rostercheck.go), daily sync (rostersync.go), group pass (grouppass.go)
 // and setup refresh (loginrefresh.go) and, with push on, the pusher, so it is the constructor for
@@ -194,6 +196,7 @@ type Deployment struct {
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
+	go h.places.run(placeFlushInterval)
 	h.startVisitSummaries()
 	h.updates.Start()
 	h.startSlackEvents()
@@ -236,6 +239,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 			inboxFail: newTokenLimiter(inboxFailBurst, inboxFailPerHour),
+			places:    newTokenLimiter(placeSavesPerMinute, placeSavesPerMinute*60),
 		},
 		dl: newDownloads(),
 		watch: watchState{
@@ -250,6 +254,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			MaxFiles: liveShareManifestMaxFiles, MaxJobs: liveShareMaxJobs(ReadMemory().Limit),
 		}),
 		visits:        newVisitTracker(b.DB),
+		places:        newPlaceTracker(b.DB),
 		prep:          newPrepTracker(),
 		logins:        newLoginRegistry(b.DB, dep.Slack),
 		scimRate:      newSCIMLimiter(),

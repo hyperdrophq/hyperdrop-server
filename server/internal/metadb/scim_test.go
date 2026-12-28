@@ -626,10 +626,10 @@ func TestSCIMPeople(t *testing.T) {
 	}
 }
 
-// tableRows is every row of table, each rendered whole, in key order.
+// tableRows is every row of table, each rendered whole, sorted.
 func tableRows(t *testing.T, db *DB, table string) []string {
 	t.Helper()
-	rows, err := db.r.Query(`SELECT * FROM ` + table + ` ORDER BY 1, 2`)
+	rows, err := db.r.Query(`SELECT * FROM ` + table)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,6 +647,7 @@ func tableRows(t *testing.T, db *DB, table string) []string {
 		}
 		out = append(out, fmt.Sprintf("%q", fmt.Sprint(vals...)))
 	}
+	slices.Sort(out)
 	return out
 }
 

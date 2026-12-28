@@ -83,6 +83,9 @@ func Generate(ctx context.Context, o Options) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("generate: the plan's epoch %s is more than %d days from now: plan the volume for today",
 			o.Plan.Epoch.Format(time.DateOnly), int(epochSlack/(24*time.Hour)))
 	}
+	if most := o.Plan.Accounts * metadb.PlacesPerAccount; o.Plan.Places > most {
+		return Manifest{}, fmt.Errorf("generate: %d accounts hold at most %d playing positions", o.Plan.Accounts, most)
+	}
 	workers := o.Workers
 	if workers <= 0 {
 		workers = runtime.NumCPU()
@@ -117,6 +120,9 @@ func Generate(ctx context.Context, o Options) (Manifest, error) {
 		return m, err
 	}
 	if err := w.journal(ctx, res.events); err != nil {
+		return m, err
+	}
+	if err := w.places(ctx); err != nil {
 		return m, err
 	}
 	if err := w.finish(); err != nil {
@@ -285,6 +291,40 @@ func (w *writer) accounts() ([]Account, error) {
 		out[i] = Account{Name: w.plan.Account(i), Token: raw}
 	}
 	return out, nil
+}
+
+// places writes the plan's playing positions: an account's all in different
+// files, saved over the last 90 days.
+func (w *writer) places(ctx context.Context) error {
+	p := w.plan
+	for a, left := 0, p.Places; left > 0; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := inTx(w.bulk, func(tx *sql.Tx) error {
+			ins, err := tx.Prepare(`INSERT INTO play_places(username, share_id, slug, size, committed_ms, at_ms, saved_at) VALUES(?, ?, ?, 4, 5, 60000, ?)`)
+			if err != nil {
+				return err
+			}
+			defer ins.Close()
+			for wrote := 0; left > 0 && wrote < txFileRows; a++ {
+				n := (left + p.Accounts - a - 1) / (p.Accounts - a)
+				for k := range n {
+					saved := p.Epoch.Add(-time.Duration(mix(p.Seed, a*n+k, 11) % uint64(90*day)))
+					if _, err := ins.Exec(p.Account(a), ID((a*7+k)%p.Shares), shareid.NewSlug(), saved.UnixNano()); err != nil {
+						return err
+					}
+				}
+				left -= n
+				wrote += n
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func inTx(db *sql.DB, fn func(tx *sql.Tx) error) error {

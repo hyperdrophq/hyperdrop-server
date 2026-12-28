@@ -42,6 +42,9 @@ type createLimiter struct {
 	mu        sync.Mutex
 	byUser    map[string]*createBucket
 	lastPrune time.Time
+	// pruneAt is how many buckets the next prune waits for: twice what the
+	// last one left, so a prune's walk is paid for by the buckets made since.
+	pruneAt int
 	// burst/perHour are fields (not the consts directly) so tests can drive
 	// the limiter without sleeping for real refills.
 	burst   float64
@@ -87,12 +90,8 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 
 	b := l.byUser[user]
 	if b == nil {
-		if len(l.byUser) >= l.maxKeys {
-			l.lastPrune = time.Time{}
-			l.pruneLocked(now)
-			if len(l.byUser) >= l.maxKeys {
-				return 0, true
-			}
+		if l.fullLocked(now) {
+			return 0, true
 		}
 		b = &createBucket{tokens: l.burst, last: now}
 		l.byUser[user] = b
@@ -129,12 +128,8 @@ func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration
 
 	b := l.byUser[key]
 	if b == nil {
-		if len(l.byUser) >= l.maxKeys {
-			l.lastPrune = time.Time{}
-			l.pruneLocked(now)
-			if len(l.byUser) >= l.maxKeys {
-				return 0, nil, 0, true
-			}
+		if l.fullLocked(now) {
+			return 0, nil, 0, true
 		}
 		b = &createBucket{tokens: l.burst, last: now}
 		l.byUser[key] = b
@@ -172,7 +167,7 @@ func (l *createLimiter) settle(b *createBucket, served bool) {
 // pruneLocked shares buckets that have refilled completely: they carry no
 // information a fresh bucket wouldn't.
 func (l *createLimiter) pruneLocked(now time.Time) {
-	if len(l.byUser) <= createPruneAbove && now.Sub(l.lastPrune) < time.Hour {
+	if len(l.byUser) <= max(l.pruneAt, createPruneAbove) && now.Sub(l.lastPrune) < time.Hour {
 		return
 	}
 	l.lastPrune = now
@@ -185,6 +180,17 @@ func (l *createLimiter) pruneLocked(now time.Time) {
 			delete(l.byUser, user)
 		}
 	}
+	l.pruneAt = 2 * len(l.byUser)
+}
+
+// fullLocked reports whether there is no room for one more key. Full, it
+// prunes at most once a second, however many keys ask.
+func (l *createLimiter) fullLocked(now time.Time) bool {
+	if len(l.byUser) >= l.maxKeys && now.Sub(l.lastPrune) >= time.Second {
+		l.lastPrune = time.Time{}
+		l.pruneLocked(now)
+	}
+	return len(l.byUser) >= l.maxKeys
 }
 
 // allowCreate spends one of u's creation tokens, or answers 429 rate-limited
