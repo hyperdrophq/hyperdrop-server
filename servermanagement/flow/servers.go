@@ -443,35 +443,10 @@ func (f *Flow) renderCheck(s *Screen) {
 // asks the person to trust the key the box presented, and trust-host-key
 // checks again adopting exactly that key.
 func (f *Flow) checkAct(ctx context.Context, in Input) {
-	var c ConnectForm
-	switch in.Action {
-	case "back":
-		f.goHome(ctx, "", "")
-		return
-	case "check":
-		f.mu.Lock()
-		f.errs = map[string]string{}
-		f.hostKeyAsk = nil
-		c = f.readConnect(in.Values)
-		if len(f.errs) > 0 {
-			f.mu.Unlock()
-			f.show()
-			return
-		}
-	case "trust-host-key":
-		f.mu.Lock()
-		var ok bool
-		if c, ok = f.trusting(); !ok {
-			f.mu.Unlock()
-			return
-		}
-	default:
+	c, ok := f.dialForm(ctx, in)
+	if !ok {
 		return
 	}
-	title := f.checkTitle
-	f.say("", "")
-	f.mu.Unlock()
-
 	f.busy("Connecting to " + c.Host + "…")
 	res, err := f.a.Check(ctx, c)
 	if err != nil {
@@ -486,6 +461,7 @@ func (f *Flow) checkAct(ctx context.Context, in Input) {
 	f.mu.Lock()
 	f.busyText = ""
 	f.homeLog = logLines(res.Log)
+	title := f.checkTitle
 	f.mu.Unlock()
 	trusted := ""
 	if c.AdoptHostKey {
@@ -515,6 +491,40 @@ func (f *Flow) placeDialError(err error) {
 	}
 	f.hostKeyAsk = nil
 	f.placeConnectError(err)
+}
+
+// dialForm is the connection an action of a connect screen dials, with the
+// notice cleared: check reads the form, trust-host-key takes the one last
+// checked (trusting). It answers false when there is nothing to dial: back
+// returns home, a form with errors is shown again and any other action does
+// nothing.
+func (f *Flow) dialForm(ctx context.Context, in Input) (c ConnectForm, ok bool) {
+	switch in.Action {
+	case "back":
+		f.goHome(ctx, "", "")
+		return c, false
+	case "check":
+		f.mu.Lock()
+		f.errs = map[string]string{}
+		f.hostKeyAsk = nil
+		c = f.readConnect(in.Values)
+		if len(f.errs) > 0 {
+			f.mu.Unlock()
+			f.show()
+			return c, false
+		}
+	case "trust-host-key":
+		f.mu.Lock()
+		if c, ok = f.trusting(); !ok {
+			f.mu.Unlock()
+			return c, false
+		}
+	default:
+		return c, false
+	}
+	f.say("", "")
+	f.mu.Unlock()
+	return c, true
 }
 
 // trusting is the connection that trusts the host key being asked about:

@@ -24,34 +24,10 @@ var addPanel = Panel{Title: "Add a server", Text: []string{
 // list the welcome) returns with a notice naming it, and the typed secrets
 // are gone with the flow.
 func (f *Flow) addAct(ctx context.Context, in Input) {
-	var c ConnectForm
-	switch in.Action {
-	case "back":
-		f.goHome(ctx, "", "")
-		return
-	case "check":
-		f.mu.Lock()
-		f.errs = map[string]string{}
-		f.hostKeyAsk = nil
-		c = f.readConnect(in.Values)
-		if len(f.errs) > 0 {
-			f.mu.Unlock()
-			f.show()
-			return
-		}
-	case "trust-host-key":
-		f.mu.Lock()
-		var ok bool
-		if c, ok = f.trusting(); !ok {
-			f.mu.Unlock()
-			return
-		}
-	default:
+	c, ok := f.dialForm(ctx, in)
+	if !ok {
 		return
 	}
-	f.say("", "")
-	f.mu.Unlock()
-
 	f.busy("Checking " + c.Host + "…")
 	row, err := f.a.AddExisting(ctx, c)
 	f.mu.Lock()
