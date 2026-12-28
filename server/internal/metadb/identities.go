@@ -340,18 +340,14 @@ func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (groups []SCIM
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+	if err := eachRow(rows, func() error {
 		var b bound
 		if err := rows.Scan(&b.providerID, &b.subject); err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
 		ids = append(ids, b)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
