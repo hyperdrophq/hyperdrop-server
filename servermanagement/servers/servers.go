@@ -217,9 +217,7 @@ func splitHostPort(key string) (host string, port int, ok bool) {
 func newID(rows []Row) string {
 	b := make([]byte, 3)
 	for {
-		if _, err := rand.Read(b); err != nil {
-			panic(err)
-		}
+		_, _ = rand.Read(b)
 		id := hex.EncodeToString(b)
 		if _, used := findByID(rows, id); !used {
 			return id
