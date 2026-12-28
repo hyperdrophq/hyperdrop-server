@@ -551,8 +551,10 @@
       b.addEventListener("click", () => act("update-now"));
       links.appendChild(b);
     }
-    links.appendChild(el("a", { href: s.update.url, target: "_blank", rel: "noopener",
-      text: s.update.command ? "Add the package repository" : "Download it" }));
+    if (s.update.url) {
+      links.appendChild(el("a", { href: s.update.url, target: "_blank", rel: "noopener",
+        text: s.update.command ? "Add the package repository" : "Download it" }));
+    }
     box.appendChild(links);
     box.hidden = false;
   }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"hyperdrop/core/agents"
+	"hyperdrop/servermanagement"
 	"hyperdrop/servermanagement/flow"
 )
 
@@ -24,6 +25,12 @@ type Connectors struct {
 // NewConnectors is Connectors for the running binary, its symlinks
 // resolved, with the use record in configDir.
 func NewConnectors(configDir string) (*Connectors, error) {
+	if servermanagement.Package == "flatpak" {
+		return &Connectors{
+			Env:    agents.DefaultEnv(MCPUsePath(configDir)),
+			Server: agents.Server{Name: flow.MCPName, Bin: "flatpak", Args: []string{"run", servermanagement.BundleID, "mcp"}},
+		}, nil
+	}
 	return newConnectors(configDir, os.Executable)
 }
 

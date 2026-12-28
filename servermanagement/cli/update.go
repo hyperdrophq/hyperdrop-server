@@ -75,6 +75,9 @@ func NewSelfUpdate(exe string) *SelfUpdate {
 // installed when version is out: the system's own update installs it from
 // the HyperDrop package repository, which the repository page adds.
 func PackagedReason(format, version string) string {
+	if format == "flatpak" {
+		return fmt.Sprintf("Server Management %s is available. Check for a Flatpak update with %s", version, servermanagement.UpgradeCommand(format))
+	}
 	return fmt.Sprintf("Server Management %s is available; this copy was installed from a .%s package, so the system's updates install it from the HyperDrop package repository (%s), or now: %s",
 		version, format, servermanagement.RepositoryPage, servermanagement.UpgradeCommand(format))
 }
