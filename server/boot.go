@@ -84,11 +84,13 @@ func openServingVolume(bc bootConfig) (api.Backend, bootSweep, *auditlog.Log) {
 	if err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	audit := startAuditLog(dataDir, db, store, seeded)
 	if bc.DiskReserveErr != nil {
 		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", bc.DiskReserveErr)
 	}
 	store.ReservePercent = bc.DiskReserve
+	// The audit log's writer reads the store's space from its first moment,
+	// so every field of the store is set before it starts.
+	audit := startAuditLog(dataDir, db, store, seeded)
 	sweep := bootPass(db, store)
 	log.Printf("boot: volume ready: %s", bootDuration(time.Since(volumeStart)))
 	return api.Backend{DB: db, FS: store, Roots: roots}, sweep, audit
