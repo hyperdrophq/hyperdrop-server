@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,20 +162,43 @@ func TestWatchDoesNotWakeAdminForAnotherOwnersShare(t *testing.T) {
 }
 
 func TestWatchRefusesPastThePerOwnerCap(t *testing.T) {
-	h, _ := newTestWatchAPI(t, 3*time.Second)
+	b := testBackend(t)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	hd.watch.watchTimeout = time.Minute
+	h := hd.routes()
 	_, first := getWatch(t, h, testToken, "")
 
-	// Hold watchMaxPerOwner requests open, then try one more.
-	for i := 0; i < watchMaxPerOwner; i++ {
-		go getWatch(t, h, testToken, first.Cursor)
+	// Hold watchMaxPerOwner requests open, then try one more once every one
+	// of them has its slot, however slowly this machine starts them.
+	ctx, cancel := context.WithCancel(context.Background())
+	var held sync.WaitGroup
+	defer held.Wait()
+	defer cancel()
+	for range watchMaxPerOwner {
+		held.Go(func() {
+			r := httptest.NewRequestWithContext(ctx, "GET", "/api/shares/watch?since="+first.Cursor, nil)
+			r.Header.Set("Authorization", "Bearer "+testToken)
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		})
 	}
-	time.Sleep(500 * time.Millisecond)
-	code, b := getWatch(t, h, testToken, first.Cursor)
+	owners := hd.watch.owners
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
+		owners.mu.Lock()
+		n := owners.held[metadb.DefaultAdminName]
+		owners.mu.Unlock()
+		if n == watchMaxPerOwner {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d watches held", n, watchMaxPerOwner)
+		}
+	}
+	code, body := getWatch(t, h, testToken, first.Cursor)
 	if code != http.StatusTooManyRequests {
 		t.Fatalf("want 429 past the cap, got %d", code)
 	}
-	if b.Code != "too-many-watchers" {
-		t.Fatalf("want a code the client can act on, got %q", b.Code)
+	if body.Code != "too-many-watchers" {
+		t.Fatalf("want a code the client can act on, got %q", body.Code)
 	}
 }
 
