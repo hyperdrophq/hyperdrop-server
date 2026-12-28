@@ -164,9 +164,7 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 
 func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) error {
 	raw := make([]byte, 32)
-	if _, err := crand.Read(raw); err != nil {
-		return err
-	}
+	_, _ = crand.Read(raw)
 	if err := u.store.BeginClaim(name, base64.RawURLEncoding.EncodeToString(raw), serverID); err != nil {
 		return err
 	}

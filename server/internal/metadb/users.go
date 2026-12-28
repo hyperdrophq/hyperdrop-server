@@ -137,9 +137,7 @@ func ValidRole(role string) bool     { return role == RoleAdmin || role == RoleU
 
 func randomHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 

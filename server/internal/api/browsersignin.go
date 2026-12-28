@@ -145,9 +145,7 @@ var errWrongCode = errors.New("that is not the code the app shows")
 // hexSecret is 32 random bytes, hex.
 func hexSecret() string {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic("browser sign-in: " + err.Error())
-	}
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
@@ -161,9 +159,7 @@ func newBrowserSignInCode() string {
 	out := make([]byte, 0, browserSignInCodeLen)
 	var buf [16]byte
 	for len(out) < browserSignInCodeLen {
-		if _, err := rand.Read(buf[:]); err != nil {
-			panic("browser sign-in: " + err.Error())
-		}
+		_, _ = rand.Read(buf[:])
 		for _, c := range buf {
 			if int(c) < limit && len(out) < browserSignInCodeLen {
 				out = append(out, browserSignInCodeAlphabet[int(c)%n])

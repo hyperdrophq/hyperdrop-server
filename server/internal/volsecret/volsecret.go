@@ -61,9 +61,7 @@ func LoadOrCreate(dataDir string) ([]byte, error) {
 		return nil, fmt.Errorf("reading the volume secret: %w", err)
 	}
 	b = make([]byte, Len)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
+	_, _ = rand.Read(b)
 	if err := fsatomic.Write(path, b); err != nil {
 		return nil, err
 	}
@@ -130,9 +128,7 @@ func NewKey(secret []byte, info string) (Key, error) {
 // Seal answers format || nonce || ciphertext for plain, bound to ad.
 func (k Key) Seal(plain, ad []byte) ([]byte, error) {
 	nonce := make([]byte, k.g.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
+	_, _ = rand.Read(nonce)
 	out := append([]byte{format}, nonce...)
 	return k.g.Seal(out, nonce, plain, ad), nil
 }

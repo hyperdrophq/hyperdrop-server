@@ -275,9 +275,7 @@ func existsAt(path string) bool {
 // newRun answers a fresh run token.
 func newRun() (string, error) {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:]), nil
 }
 

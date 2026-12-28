@@ -117,9 +117,7 @@ func setLinkState(tx *sql.Tx, id, state string) error {
 // randomSecret is 32 random bytes as unpadded base64url.
 func randomSecret() string {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 

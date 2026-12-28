@@ -31,9 +31,7 @@ func RandomBase58(n int) string {
 	out := make([]byte, 0, n)
 	buf := make([]byte, n+n/4+8)
 	for len(out) < n {
-		if _, err := rand.Read(buf); err != nil {
-			panic(err) // crypto/rand failure is unrecoverable
-		}
+		_, _ = rand.Read(buf)
 		for _, c := range buf {
 			// A byte past the last whole run of the alphabet is thrown away:
 			// keeping it would favour the symbols at the alphabet's start.
@@ -91,9 +89,7 @@ func ValidFileKey(k string) bool {
 // NewSlug mints a UUIDv4, the public token of one file.
 func NewSlug() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err) // crypto/rand failure is unrecoverable
-	}
+	_, _ = rand.Read(b[:])
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	h := hex.EncodeToString(b[:])

@@ -142,9 +142,7 @@ func agentSecretHash(s string) string {
 
 func randomURLToken(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic("random token: " + err.Error())
-	}
+	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
