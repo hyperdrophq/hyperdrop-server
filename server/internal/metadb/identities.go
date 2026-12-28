@@ -359,13 +359,18 @@ func unbindIdentityTx(tx *sql.Tx, username string, now time.Time) (groups []SCIM
 func endUnboundSignInsTx(tx *sql.Tx, username string) error {
 	const ends = `username = ?1 AND (sign_in_method IS ?2
 		OR EXISTS (SELECT 1 FROM users u WHERE u.username = ?1 AND u.password_hash = ?3))`
-	var held bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, username, SignInMethodProvider,
-		ProviderPasswordMarker).Scan(&held); err != nil || !held {
-		return err
-	}
-	_, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, username, SignInMethodProvider, ProviderPasswordMarker)
+	_, err := endTokensTx(tx, ends, username, SignInMethodProvider, ProviderPasswordMarker)
 	return err
+}
+
+// endTokensTx deletes the token rows the condition ends selects and answers
+// whether there was any; with none it writes nothing. Runs inside tx.
+func endTokensTx(tx *sql.Tx, ends string, args ...any) (ended bool, err error) {
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, args...).Scan(&ended); err != nil || !ended {
+		return false, err
+	}
+	_, err = tx.Exec(`DELETE FROM tokens WHERE `+ends, args...)
+	return err == nil, err
 }
 
 // unbindSubjectTx removes the identity of subject at the login providerID
@@ -452,19 +457,8 @@ func recordCheckTx(tx *sql.Tx, providerID, subject, status string, revoke bool, 
 	if !revoke {
 		return false, nil
 	}
-	ends := `username = ?1 AND ` + endedByAnswer("?1", "?2", "?3", "?4")
-	args := []any{id.Username, RoleAdmin, ProviderPasswordMarker, SignInMethodProvider}
-	var held bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM tokens WHERE `+ends+`)`, args...).Scan(&held); err != nil {
-		return false, err
-	}
-	if !held {
-		return false, nil
-	}
-	if _, err := tx.Exec(`DELETE FROM tokens WHERE `+ends, args...); err != nil {
-		return false, err
-	}
-	return true, nil
+	return endTokensTx(tx, `username = ?1 AND `+endedByAnswer("?1", "?2", "?3", "?4"),
+		id.Username, RoleAdmin, ProviderPasswordMarker, SignInMethodProvider)
 }
 
 // endedByAnswer is the condition a tokens row (its columns unqualified)
