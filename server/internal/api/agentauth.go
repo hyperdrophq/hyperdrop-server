@@ -743,7 +743,7 @@ func (h *handler) agentApprove(w http.ResponseWriter, r *http.Request) {
 	collectBy := now.Add(agentCodeFor)
 	label := agentLabelPrefix + client.display(req.RedirectURI)
 	var raw, owner string
-	announce := func() {}
+	var announce func()
 	if req.Allow {
 		expired := func() {
 			writeErrorCode(w, http.StatusGone, "agent-link-expired", "the connect address ran out: sign in with your password, or copy a new address in HyperDrop")
@@ -912,5 +912,3 @@ func isAgentPath(path string) bool {
 	return path == "/mcp" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/.well-known/oauth-") ||
 		path == "/oauth/register" || path == "/oauth/token" || path == "/oauth/approve"
 }
-
-//lint:file-ignore SA4006 agentSignInAllow starts announce as a no-op that both of its branches replace before the call.
