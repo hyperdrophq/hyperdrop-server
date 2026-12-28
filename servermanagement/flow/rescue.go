@@ -3,9 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
-	"net"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"hyperdrop/core/accountrule"
@@ -555,9 +553,6 @@ func (f *Flow) isListed(host string, port int) bool {
 	if err != nil {
 		return false
 	}
-	if port == 0 {
-		port = 22
-	}
-	_, ok := servers.Find(rows, net.JoinHostPort(host, strconv.Itoa(port)))
+	_, ok := servers.Find(rows, servers.Key(host, port))
 	return ok
 }

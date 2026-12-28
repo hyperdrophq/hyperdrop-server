@@ -70,15 +70,12 @@ func (p grantProof) ok() bool { return p.session != "" }
 // validSessionID reports whether s has the shape of a token row's id
 // (lowercase hex), so it holds neither "." nor "|".
 func validSessionID(s string) bool {
-	if s == "" || len(s) > 64 {
-		return false
-	}
-	for _, c := range s {
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return s != "" && len(s) <= 64 && lowerHex(s)
+}
+
+// lowerHex reports whether every character of s is a lowercase hex digit.
+func lowerHex(s string) bool {
+	return !strings.ContainsFunc(s, func(c rune) bool { return !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') })
 }
 
 // grantMAC is the hex HMAC of scope+grantGen+"|"+parts joined by "|".
@@ -180,12 +177,7 @@ func (h *handler) grantHolderViews(sessionID string, v shareView) (string, bool)
 		}
 		return "", false
 	}
-	var sess metadb.Token
-	for _, tok := range u.Tokens {
-		if tok.ID == sessionID {
-			sess = tok
-		}
-	}
+	sess := tokenByID(u, sessionID)
 	if sess.ID == "" || h.twoFactorRestricted(u, sess) || !h.grantViews(v, name) {
 		return "", false
 	}

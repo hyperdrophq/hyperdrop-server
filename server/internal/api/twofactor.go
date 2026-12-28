@@ -137,9 +137,6 @@ func (h *handler) requireStepUp(w http.ResponseWriter, r *http.Request, password
 		return false
 	}
 	if password == "" {
-		if h.webElevated(r) {
-			return true
-		}
 		return h.stepUpCode(w, r, code)
 	}
 	return h.stepUp(w, r, password, code, !h.webElevated(r))

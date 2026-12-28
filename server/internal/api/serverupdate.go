@@ -54,11 +54,6 @@ func (e *stageError) Error() string { return e.msg }
 func (h *handler) stage(ctx context.Context, body io.Reader, sig []byte) (int64, error) {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
-	return h.stageLocked(ctx, body, sig)
-}
-
-// stageLocked is stage with stageMu held.
-func (h *handler) stageLocked(ctx context.Context, body io.Reader, sig []byte) (int64, error) {
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		return 0, stagingFailed("creating the update directory", err)
 	}

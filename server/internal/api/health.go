@@ -88,7 +88,6 @@ type healthVerdict struct {
 // pure function of numbers and can be table-tested without a server.
 type healthInputs struct {
 	FreeBytes    int64
-	TotalBytes   int64
 	ReserveBytes int64
 	MemTotal     int64
 	MemAvailable int64
@@ -230,7 +229,7 @@ func byteText(n int64) string { return bytefmt.Decimal(n) }
 // healthVerdict gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) healthVerdict {
 	in := healthInputs{
-		FreeBytes: sp.Free, TotalBytes: sp.Total, ReserveBytes: sp.Reserve,
+		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
 	}
 	if h.dep.MissingFiles != nil {

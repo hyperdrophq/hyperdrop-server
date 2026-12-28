@@ -623,3 +623,9 @@ func TestMintWebHandoffSession(t *testing.T) {
 		t.Fatalf("a signed-out device: %v, want ErrNoSuchToken", err)
 	}
 }
+
+// EndWebSession is EndWebSessionOf without its answer.
+func (db *DB) EndWebSession(raw string) error {
+	_, _, err := db.EndWebSessionOf(raw)
+	return err
+}

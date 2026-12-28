@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"strconv"
@@ -37,13 +35,7 @@ var scimPeopleStates = map[string]bool{metadb.SCIMListMember: true, metadb.SCIML
 
 // newSCIMAdminToken is a new SCIM token: scimTokenPrefix and scimTokenBytes
 // from crypto/rand in unpadded base64url.
-func newSCIMAdminToken() string {
-	b := make([]byte, scimTokenBytes)
-	if _, err := rand.Read(b); err != nil {
-		panic("api: crypto/rand failed: " + err.Error())
-	}
-	return scimTokenPrefix + base64.RawURLEncoding.EncodeToString(b)
-}
+func newSCIMAdminToken() string { return scimTokenPrefix + randomURLToken(scimTokenBytes) }
 
 // scimURL is the SCIM endpoint's address an administrator enters at the
 // provider: on the company login's origin (loginBase), "" while the server

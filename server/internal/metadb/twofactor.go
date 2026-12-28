@@ -37,9 +37,7 @@ const (
 // GenerateRecoveryCode returns a code like "AB2CD-EF3GH".
 func GenerateRecoveryCode() string {
 	b := make([]byte, recoveryCodeLen)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	_, _ = rand.Read(b)
 	out := make([]byte, 0, recoveryCodeLen+1)
 	for i, v := range b {
 		if i == recoveryCodeLen/2 {

@@ -211,13 +211,13 @@ func TestActiveValueShapes(t *testing.T) {
 	for raw, want := range map[string]bool{
 		`true`: true, `false`: false, `"True"`: true, `"False"`: false, `"TRUE"`: true, `"false"`: false, ` true `: true,
 	} {
-		got, err := ParseActive(json.RawMessage(raw))
+		got, err := parseActive(json.RawMessage(raw))
 		if err != nil || got != want {
-			t.Errorf("ParseActive(%s) = %v, %v; want %v", raw, got, err, want)
+			t.Errorf("parseActive(%s) = %v, %v; want %v", raw, got, err, want)
 		}
 	}
 	for _, raw := range []string{`1`, `0`, `"yes"`, `null`, `[]`, `{}`, ``, `"true `, `"true"x`} {
-		_, err := ParseActive(json.RawMessage(raw))
+		_, err := parseActive(json.RawMessage(raw))
 		wantError(t, err, 400, "invalidValue")
 	}
 }

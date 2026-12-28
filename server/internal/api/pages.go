@@ -118,9 +118,7 @@ type scriptedPage interface {
 // which an HTML attribute carries without escaping.
 func newScriptNonce() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("script nonce: " + err.Error())
-	}
+	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
 

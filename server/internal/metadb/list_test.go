@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -662,3 +663,6 @@ func TestAPagesCursorNamesItsLastRow(t *testing.T) {
 		t.Fatalf("the page after the cursor starts at %+v, after %+v", next.Shares, last)
 	}
 }
+
+// cursorOf is the cursor of the page that ends with d.
+func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) + ":" + d.ID }

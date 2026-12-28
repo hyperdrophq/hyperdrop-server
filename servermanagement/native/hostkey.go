@@ -41,14 +41,7 @@ func (a *Actions) knownHostsPath() string { return filepath.Join(a.ConfigDir, "k
 // or "" when the host is not listed, stores none, or the list cannot be
 // read (the reset's and removal's guard refuses that list on its own).
 func (a *Actions) rowHostKey(host string, port int) string {
-	rows, err := a.Servers.Load()
-	if err != nil {
-		return ""
-	}
-	row, ok := servers.Find(rows, targetKey(host, port))
-	if !ok {
-		return ""
-	}
+	row, _ := a.Servers.Listed(host, port)
 	return row.HostKey
 }
 
@@ -135,12 +128,12 @@ func (a *Actions) recordHostKey(host string, port int, fingerprint string, repla
 		if err != nil {
 			return nil
 		}
-		if row, ok := servers.Find(rows, targetKey(host, port)); !ok || row.HostKey != "" {
+		if row, ok := servers.Find(rows, servers.Key(host, port)); !ok || row.HostKey != "" {
 			return nil
 		}
 	}
 	return a.Servers.Update(func(rows []servers.Row) ([]servers.Row, error) {
-		row, ok := servers.Find(rows, targetKey(host, port))
+		row, ok := servers.Find(rows, servers.Key(host, port))
 		if !ok || (!replace && row.HostKey != "") {
 			return rows, nil
 		}

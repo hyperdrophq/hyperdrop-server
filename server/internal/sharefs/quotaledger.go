@@ -195,9 +195,6 @@ func (f *FS) stageExpired(id, pid string) bool {
 func (f *FS) noteStage(id, pid string, st *stageState) {
 	f.stagesMu.Lock()
 	defer f.stagesMu.Unlock()
-	if f.stages == nil {
-		f.stages = map[string]map[string]*stageState{}
-	}
 	if f.stages[id] == nil {
 		f.stages[id] = map[string]*stageState{}
 	}
@@ -213,9 +210,6 @@ func (f *FS) admitStage(id, pid string, st *stageState) error {
 	defer f.stagesMu.Unlock()
 	if err := f.busyFor(id, st.owner); err != nil {
 		return err
-	}
-	if f.stages == nil {
-		f.stages = map[string]map[string]*stageState{}
 	}
 	if f.stages[id] == nil {
 		f.stages[id] = map[string]*stageState{}

@@ -44,10 +44,7 @@ func ownEntry(st State, from string, since int64) forward.Entry {
 		return e
 	}
 	e.Recipe = b
-	e.LastProbe = st.LastProbe
-	if st.Pending {
-		e.LastProbe = st.CustomLastProbe
-	}
+	e.LastProbe = st.recipeProbe()
 	e.LastUpdate = st.Connectivity.LastSuccess
 	return e
 }
@@ -147,10 +144,7 @@ func (u *Updater) publishedAddress(ctx context.Context, observed func() (string,
 	}
 	if u.Domain != nil {
 		if c := slotRecipe(st, u.Domain()); c != nil {
-			ip := st.LastProbe
-			if st.Pending {
-				ip = st.CustomLastProbe
-			}
+			ip := st.recipeProbe()
 			return ip, ip != "" && st.Connectivity.LastSuccess != 0
 		}
 	}

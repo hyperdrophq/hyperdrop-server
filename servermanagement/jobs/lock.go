@@ -107,42 +107,38 @@ func (a TargetLocked) Provision(ctx context.Context, f flow.InstallForm, onEvent
 	return a.Actions.Provision(ctx, f, onEvent, ask)
 }
 
-func (a TargetLocked) ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error) {
-	unlock, err := LockTarget(a.ConfigDir, f, Doing(KindResetTwoFactor, f.Host))
+// guarded runs do while f's target lock is held as what, after the Guard.
+func guarded[T any](ctx context.Context, a TargetLocked, f flow.ConnectForm, what string, do func() (T, error)) (T, error) {
+	var zero T
+	unlock, err := LockTarget(a.ConfigDir, f, what)
 	if err != nil {
-		return flow.ResetResult{}, err
+		return zero, err
 	}
 	defer unlock()
 	if err := a.guard(ctx, f); err != nil {
-		return flow.ResetResult{}, err
+		return zero, err
 	}
-	return a.Actions.ResetSecondFactor(ctx, f, account, onEvent)
+	return do()
+}
+
+func (a TargetLocked) ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error) {
+	return guarded(ctx, a, f, Doing(KindResetTwoFactor, f.Host), func() (flow.ResetResult, error) {
+		return a.Actions.ResetSecondFactor(ctx, f, account, onEvent)
+	})
 }
 
 // ListAccounts holds the target's lock while it reads the box, as the
 // rescue that follows does: the guard runs first.
 func (a TargetLocked) ListAccounts(ctx context.Context, f flow.ConnectForm, onEvent func(flow.Event)) (flow.AccountList, error) {
-	unlock, err := LockTarget(a.ConfigDir, f, Doing(KindRescueAccount, f.Host))
-	if err != nil {
-		return flow.AccountList{}, err
-	}
-	defer unlock()
-	if err := a.guard(ctx, f); err != nil {
-		return flow.AccountList{}, err
-	}
-	return a.Actions.ListAccounts(ctx, f, onEvent)
+	return guarded(ctx, a, f, Doing(KindRescueAccount, f.Host), func() (flow.AccountList, error) {
+		return a.Actions.ListAccounts(ctx, f, onEvent)
+	})
 }
 
 func (a TargetLocked) RescueAccount(ctx context.Context, f flow.ConnectForm, r flow.RescueRequest, onEvent func(flow.Event)) (flow.RescueResult, error) {
-	unlock, err := LockTarget(a.ConfigDir, f, Doing(KindRescueAccount, f.Host))
-	if err != nil {
-		return flow.RescueResult{}, err
-	}
-	defer unlock()
-	if err := a.guard(ctx, f); err != nil {
-		return flow.RescueResult{}, err
-	}
-	return a.Actions.RescueAccount(ctx, f, r, onEvent)
+	return guarded(ctx, a, f, Doing(KindRescueAccount, f.Host), func() (flow.RescueResult, error) {
+		return a.Actions.RescueAccount(ctx, f, r, onEvent)
+	})
 }
 
 func (a TargetLocked) Uninstall(ctx context.Context, f flow.ConnectForm, purge bool, onEvent func(flow.Event)) error {
@@ -158,15 +154,9 @@ func (a TargetLocked) Uninstall(ctx context.Context, f flow.ConnectForm, purge b
 }
 
 func (a TargetLocked) AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set *bool, onEvent func(flow.Event)) (flow.AutoUpdateState, error) {
-	unlock, err := LockTarget(a.ConfigDir, f, SwitchingAutoUpdate(f.Host))
-	if err != nil {
-		return flow.AutoUpdateState{}, err
-	}
-	defer unlock()
-	if err := a.guard(ctx, f); err != nil {
-		return flow.AutoUpdateState{}, err
-	}
-	return a.Actions.AutoUpdateOverSSH(ctx, f, set, onEvent)
+	return guarded(ctx, a, f, SwitchingAutoUpdate(f.Host), func() (flow.AutoUpdateState, error) {
+		return a.Actions.AutoUpdateOverSSH(ctx, f, set, onEvent)
+	})
 }
 
 func (a TargetLocked) AddExisting(ctx context.Context, f flow.ConnectForm) (servers.Row, error) {

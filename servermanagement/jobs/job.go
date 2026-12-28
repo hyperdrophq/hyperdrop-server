@@ -233,7 +233,6 @@ type reply struct {
 	passphrase string
 	answer     flow.Answer
 	yes        bool
-	timedOut   bool
 	// cancelled ends a credentials wait, which the job's own context does
 	// not end.
 	cancelled bool
@@ -418,9 +417,6 @@ func (j *Job) ID() string { return j.id }
 
 // Kind is what the job does.
 func (j *Job) Kind() Kind { return j.kind }
-
-// Agent is the MCP client that started the job.
-func (j *Job) Agent() string { return j.agent }
 
 // Params is the job's inputs beyond the connection.
 func (j *Job) Params() Params { return j.params }
@@ -799,7 +795,7 @@ func (j *Job) await(w *pending, timeout <-chan time.Time, stop context.Context) 
 		if r, left := leave(); !left {
 			return r, nil
 		}
-		return reply{timedOut: true}, nil
+		return reply{}, nil
 	}
 }
 
@@ -1001,14 +997,6 @@ func (j *Job) WaitCredentials(c Credentials) (saved bool, err error) {
 	}
 	j.mu.Unlock()
 	return r.yes, err
-}
-
-// credentials is what the credentials screen reveals; empty outside that
-// wait.
-func (j *Job) credentials() Credentials {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.creds
 }
 
 // SetStep adds the step id, or updates it in place when it is already

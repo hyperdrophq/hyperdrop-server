@@ -1,10 +1,7 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -47,11 +44,7 @@ type whoAnswer struct {
 // errTooManyWhoAnswers when user already holds whoAnswersPerUser live
 // answers or the server whoAnswersTotal.
 func (b *whoAnswerBook) issue(user, tokenID string, now time.Time) (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("who sees whom answer: " + err.Error())
-	}
-	a := base64.RawURLEncoding.EncodeToString(raw)
+	a := randomURLToken(32)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {
@@ -132,10 +125,7 @@ func (h *handler) answerWhoSeesWhom(w http.ResponseWriter, r *http.Request) {
 		Answer   string `json:"answer"`
 		Everyone *bool  `json:"everyone"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &in)
-	}
+	err := readRequest(w, r, 4<<10, &in)
 	if err != nil || in.Everyone == nil || !*in.Everyone {
 		writeInvalidBody(w, err, `expected {"answer": "<the create's whoSeesWhomAnswer>", "everyone": true}`)
 		return

@@ -76,6 +76,26 @@ func (st State) tokenRefused() bool {
 	return st.LastError == ErrUnknownToken.Error() || st.LastError == ErrReleased.Error()
 }
 
+// recipeProbe is the address the custom recipe last published: while a free
+// name is pending beside the recipe it is kept in CustomLastProbe, else in
+// LastProbe.
+func (st State) recipeProbe() string {
+	if st.Pending {
+		return st.CustomLastProbe
+	}
+	return st.LastProbe
+}
+
+// setRecipeProbe records ip as the address the custom recipe last published,
+// in the field recipeProbe reads.
+func (st *State) setRecipeProbe(ip string) {
+	if st.Pending {
+		st.CustomLastProbe = ip
+	} else {
+		st.LastProbe = ip
+	}
+}
+
 type Store struct {
 	path string
 	mu   sync.Mutex
@@ -120,7 +140,7 @@ func (s *Store) Snapshot() State {
 func (s *Store) Configured() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.st.Name != "" && s.st.Token != "" && !s.st.Pending
+	return held(s.st)
 }
 
 // BeginClaim durably stages the locally generated token before the central

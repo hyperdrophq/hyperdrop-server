@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"time"
 
 	"hyperdrop/core/loginnotice"
@@ -75,18 +74,11 @@ func (p *pusher) loginNoticePass(ctx context.Context) (complete bool) {
 		p.logEvery("login-notices", "push: company logins: %v", err)
 		return false
 	}
-	raw, stored, err := p.db.PushState(pushStateServer, pushStateLogin)
+	mem, known, unreadable, err := p.sentMemory(pushStateLogin)
 	if err != nil {
 		p.logEvery("login-notice-state", "push: company-login memory: %v", err)
 		return false
 	}
-	var mem sentKeys
-	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
-	if !parsed {
-		mem = sentKeys{}
-	}
-	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
-	unreadable := stored && !parsed
 	now := p.now()
 	complete = true
 	var fresh []loginNotice

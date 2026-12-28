@@ -3,7 +3,6 @@ package metadb
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"hyperdrop/core/loginnotice"
@@ -19,9 +18,8 @@ const loginTrustChangesSetting = "loginTrustChanges"
 // and keeping the newest loginnotice.TrustChangesKept. An unreadable stored
 // value starts the list afresh.
 func recordLoginTrustChange(tx *sql.Tx, c loginnotice.TrustChange) error {
-	var raw string
-	err := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, settingPrefix+loginTrustChangesSetting).Scan(&raw)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	raw, _, err := settingTx(tx, loginTrustChangesSetting)
+	if err != nil {
 		return err
 	}
 	out, err := json.Marshal(loginnotice.RecordTrustChange(decodeLoginTrustChanges(raw), c, c.At))

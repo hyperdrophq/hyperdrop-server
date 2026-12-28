@@ -85,7 +85,7 @@ func gatewayClient(gw netip.Addr) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				if a, err := netip.ParseAddr(host); err != nil || a.Unmap() != gw {
+				if !checkLocation(host, gw) {
 					return nil, notGatewayError{addr}
 				}
 				return d.DialContext(ctx, network, addr)

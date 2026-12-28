@@ -81,10 +81,6 @@ func runCLI(args []string, exe string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sig := make(chan os.Signal, 2)
@@ -218,10 +214,6 @@ func runGUI(args []string, exe string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	if door != nil && door.Flow == "job" {
 		runJob(configDir, door.Launch["id"], browser, dialJobPort, openJobWindow)
 		return
@@ -234,12 +226,15 @@ func runGUI(args []string, exe string) {
 }
 
 // configPaths is the home directory and Server Management's own config
-// directory this process runs against.
+// directory this process runs against, which it creates when it is missing.
 func configPaths() (home, configDir string, err error) {
 	home, err = os.UserHomeDir()
 	if err != nil {
 		return "", "", fmt.Errorf("no home directory: %w", err)
 	}
 	configDir = servermanagement.ConfigDir(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME"), os.Getenv("APPDATA"))
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		return "", "", err
+	}
 	return home, configDir, nil
 }

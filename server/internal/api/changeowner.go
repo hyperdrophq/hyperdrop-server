@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"log"
 	"math"
 	"net/http"
@@ -67,10 +66,7 @@ func (h *handler) changeOwner(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 4<<10, &req)
 	if err != nil || req.Username == "" {
 		writeInvalidBody(w, err, `expected {"username": "<account>"}`)
 		return
@@ -248,14 +244,14 @@ func (h *handler) heldByNewOwner(id, owner string) int64 {
 	return held + own
 }
 
-// noRoomFor is the quota refusal of a change of owner, naming the new owner
-// and none of their figures.
 // errNewOwnerUnlimited refuses the hand-over of an owner with a storage
 // limit to an account with none.
 func errNewOwnerUnlimited(name string) error {
 	return refuse(http.StatusForbidden, "not-allowed", "Only an admin can give a share to "+name+".")
 }
 
+// noRoomFor is the quota refusal of a change of owner, naming the new owner
+// and none of their figures.
 func noRoomFor(name string) error {
 	return refuse(http.StatusInsufficientStorage, "quota", name+" doesn't have room for this share.")
 }

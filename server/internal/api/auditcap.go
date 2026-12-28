@@ -95,16 +95,12 @@ func (h *handler) capVisit(r *http.Request, action string, v shareView, who read
 		return true
 	}
 	ip := clientIP(r)
-	agent := r.Header.Get("X-HyperDrop-Client")
-	if agent == "" {
-		agent = r.UserAgent()
-	}
 	addr, net := addrKey(ip), netAddrKey(ip)
 	if net == addr {
 		net = ""
 	}
 	write, dropped := h.auditVisitCap.admit(addr, net, now, visitSeen{
-		address: ip, agent: auditlog.CleanAgent(agent), via: who.Via, action: act,
+		address: ip, agent: auditAgent(r), via: who.Via, action: act,
 		shareID: v.ID, shareName: v.Name,
 	}, h.auditLog.On)
 	for _, s := range dropped {
@@ -119,15 +115,9 @@ func (h *handler) capVisit(r *http.Request, action string, v shareView, who read
 // written as an audit-gap. A variable so a test can shorten it.
 var auditVisitDrainLimit = 5 * time.Second
 
-// writeVisitSummaries writes every count and clears it, waiting for each
-// batch however long the log takes.
-func (h *handler) writeVisitSummaries() {
-	h.appendSummaries(context.Background(), h.auditVisitCap.take(h.auditLog.Now(), false), time.Time{})
-}
-
-// summaryPass is one summary pass of the loop: writeVisitSummaries, which
-// stops waiting when ctx ends (the drain has begun) and hands the rest over
-// at once.
+// summaryPass is one summary pass of the loop: it writes every count and
+// clears it, waiting for each batch until ctx ends (the drain has begun),
+// when it hands the rest over at once.
 func (h *handler) summaryPass(ctx context.Context) {
 	h.appendSummaries(ctx, h.auditVisitCap.take(h.auditLog.Now(), false), time.Time{})
 }
@@ -605,18 +595,4 @@ func (c *visitCap) reset() {
 	c.addrs.order.Init()
 	c.nets.order.Init()
 	c.idle.Init()
-}
-
-// len is how many addresses the table holds.
-func (c *visitCap) len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.addrs.byKey)
-}
-
-// sizes is how many /48s and pairs the tables hold.
-func (c *visitCap) sizes() (nets, pairs int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.nets.byKey), len(c.pairs)
 }

@@ -5,6 +5,7 @@
 package servers
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -182,6 +184,21 @@ func Remove(rows []Row, host string, port int) []Row {
 	return out
 }
 
+// Key is the host:port key Find takes for host and port; a port of 0 is 22.
+func Key(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(cmp.Or(port, 22)))
+}
+
+// Listed is the row the list holds for host and port (a port of 0 is 22); a
+// list that cannot be read holds none.
+func (s Store) Listed(host string, port int) (Row, bool) {
+	rows, err := s.Load()
+	if err != nil {
+		return Row{}, false
+	}
+	return Find(rows, Key(host, port))
+}
+
 // Find looks a row up by ID, by a bare host (implying port 22), or by
 // host:port.
 func Find(rows []Row, key string) (Row, bool) {
@@ -217,21 +234,10 @@ func splitHostPort(key string) (host string, port int, ok bool) {
 func newID(rows []Row) string {
 	b := make([]byte, 3)
 	for {
-		if _, err := rand.Read(b); err != nil {
-			panic(err)
-		}
+		_, _ = rand.Read(b)
 		id := hex.EncodeToString(b)
-		if _, used := findByID(rows, id); !used {
+		if !slices.ContainsFunc(rows, func(r Row) bool { return r.ID == id }) {
 			return id
 		}
 	}
-}
-
-func findByID(rows []Row, id string) (Row, bool) {
-	for _, row := range rows {
-		if row.ID == id {
-			return row, true
-		}
-	}
-	return Row{}, false
 }

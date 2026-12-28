@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -51,18 +50,7 @@ const (
 // group's, or the 16 lowercase hexadecimal characters a made group's id is.
 // A path wildcard arrives percent-decoded, so it is checked before any query.
 func validGroupID(id string) bool {
-	if id == metadb.EveryoneID {
-		return true
-	}
-	if len(id) != 16 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return id == metadb.EveryoneID || len(id) == 16 && lowerHex(id)
 }
 
 // adminGroupOut is a group as the list and the writes answer it: memberCount
@@ -181,10 +169,7 @@ func (h *handler) patchGroup(w http.ResponseWriter, r *http.Request) {
 		Name    *string      `json:"name"`
 		Follows followsField `json:"follows"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
+	err := readRequest(w, r, 4<<10, &req)
 	if err != nil || (req.Name == nil && !req.Follows.set) {
 		writeInvalidBody(w, err, `expected {"name": "<name>"} or {"follows": {"provider", "userGroup"} or null}`)
 		return

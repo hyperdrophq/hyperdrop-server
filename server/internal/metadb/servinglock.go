@@ -1,8 +1,6 @@
 package metadb
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -45,7 +43,7 @@ func volumeOnNetworkFS(dataDir string) bool {
 	}
 	for _, part := range []string{FileName, "shares"} {
 		path := filepath.Join(dataDir, part)
-		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		if !existsAt(path) {
 			continue
 		}
 		if networkFS(path) {

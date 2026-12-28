@@ -27,10 +27,7 @@ func (h *handler) updateLatest(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusNotImplemented, "update-unsupported", why)
 		return
 	}
-	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
-	}
+	var req stepUpCreds
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}

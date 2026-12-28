@@ -80,14 +80,6 @@ func webLimits(keep, limited bool) (idle, absolute time.Duration, fixed bool) {
 	return idle, absolute, false
 }
 
-// earlier is the earlier of the ends a and b, nil standing for none.
-func earlier(a, b *time.Time) *time.Time {
-	if a == nil || (b != nil && b.Before(*a)) {
-		return b
-	}
-	return a
-}
-
 // approverEnd answers the end of the sign-in the token id holds, nil for
 // none: a device token's expires_at, a web session's when it is limited. A
 // sign-in it approves at now ends no later. ended reports that it has
@@ -205,5 +197,3 @@ func liveTokens(toks []Token, now time.Time) int {
 func (db *DB) PruneEndedTokens(now time.Time) (int, error) {
 	return db.execCount(`DELETE FROM tokens WHERE kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`, toNS(now))
 }
-
-//lint:file-ignore U1000 earlier stays beside the session limit rules it was written for.

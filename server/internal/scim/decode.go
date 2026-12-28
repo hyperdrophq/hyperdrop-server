@@ -114,18 +114,11 @@ func DecodeUser(body []byte) (User, error) {
 		return User{}, e
 	}
 	var u User
-	for _, f := range []struct {
-		dst   *string
-		a     Attrs
-		field string
-		raw   json.RawMessage
-	}{
-		{&u.UserName, AttrUserName, "userName", b.UserName},
-		{&u.DisplayName, AttrDisplayName, "displayName", b.DisplayName},
-	} {
-		if e := readSent(f.dst, &u.Sent, f.a, f.field, f.raw); e != nil {
-			return User{}, e
-		}
+	if e := readSent(&u.UserName, &u.Sent, AttrUserName, "userName", b.UserName); e != nil {
+		return User{}, e
+	}
+	if e := readSent(&u.DisplayName, &u.Sent, AttrDisplayName, "displayName", b.DisplayName); e != nil {
+		return User{}, e
 	}
 	u.BadExternalID = readSent(&u.ExternalID, &u.Sent, AttrExternalID, "externalId", b.ExternalID)
 	setName(&u, "replace", "", b.Name)
@@ -133,9 +126,9 @@ func DecodeUser(body []byte) (User, error) {
 		setEmails(&u, "replace", b.Emails)
 	}
 	if len(b.Active) > 0 && !isNull(b.Active) {
-		active, err := ParseActive(b.Active)
-		if err != nil {
-			return User{}, err
+		active, e := parseActive(b.Active)
+		if e != nil {
+			return User{}, e
 		}
 		u.Active = &active
 		u.Sent |= AttrActive
@@ -208,17 +201,9 @@ func pickEmail(raw json.RawMessage) (email, emailType string, dropped bool) {
 	return "", "", dropped
 }
 
-// ParseActive reads a boolean attribute in either shape a provider sends: the
+// parseActive reads a boolean attribute in either shape a provider sends: the
 // JSON boolean, or the string "true" or "false" in any case (Entra without
 // its aadOptscim062020 flag). Anything else is invalidValue.
-func ParseActive(raw json.RawMessage) (bool, error) {
-	b, e := parseActive(raw)
-	if e != nil {
-		return false, e
-	}
-	return b, nil
-}
-
 func parseActive(raw json.RawMessage) (bool, *Error) {
 	s := bytes.TrimSpace(raw)
 	switch string(s) {

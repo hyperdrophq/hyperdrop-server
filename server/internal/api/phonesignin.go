@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -170,13 +169,7 @@ func (b *webSignIns) sweep(now time.Time) {
 var errWebSignInsFull = errors.New("too many sign-in requests are waiting")
 
 // webSecret is 32 random bytes, base64url.
-func webSecret() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic("web sign-in: " + err.Error())
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
+func webSecret() string { return randomURLToken(32) }
 
 // webSignInNetKey is the IPv6 prefix of bits an address belongs to, "" for
 // an IPv4 address or one that does not parse.
@@ -457,12 +450,7 @@ func writeWebSignInExpired(w http.ResponseWriter) {
 // admitted attempt, which the caller settles.
 func (h *handler) webSignInRequestRefused(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
-	if h.refuseClientOutsideWindow(w, r, client.Version) {
-		return nil, true
-	}
-	if !h.webCookieAccepted(r) {
-		writeErrorCode(w, http.StatusForbidden, "web-session-refused", "sign in from the web client on this server's own address")
+	if !h.loginStepAccepted(w, r) {
 		return nil, true
 	}
 	att, ok := h.admitLogin(w, r, now)

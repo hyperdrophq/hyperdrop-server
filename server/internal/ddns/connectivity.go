@@ -271,10 +271,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 			return u.failure(ctx, "DDNS credentials have expired", now+3600, true)
 		}
 		// Reconcile every twelve hours, including records edited elsewhere.
-		lastProbe := s.LastProbe
-		if s.Pending {
-			lastProbe = s.CustomLastProbe
-		}
+		lastProbe := s.recipeProbe()
 		changed := s.Connectivity.LastSuccess != 0 && ip != lastProbe
 		if changed && s.VerifiedIP != "" && ip != s.VerifiedIP {
 			if refusal := u.refuseAddress(ctx, s, ip); refusal != "" {
@@ -309,11 +306,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 				return err
 			}
 			if err := u.store.change(func(s *State) {
-				if s.Pending {
-					s.CustomLastProbe = ip
-				} else {
-					s.LastProbe = ip
-				}
+				s.setRecipeProbe(ip)
 				s.Connectivity.LastSuccess = now
 				s.Connectivity.NextAttempt = 0
 				addEvent(&s.Connectivity, now, "update-accepted", "Provider accepted all requests; checking DNS and HTTPS")
@@ -328,11 +321,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 	}
 	if custom && foreign {
 		st := u.store.Snapshot()
-		published := st.LastProbe
-		if st.Pending {
-			published = st.CustomLastProbe
-		}
-		if st.VerifiedIP != "" && ip != st.VerifiedIP && published == ip {
+		if st.VerifiedIP != "" && ip != st.VerifiedIP && st.recipeProbe() == ip {
 			return u.rollBack(ctx, c, ip, st.VerifiedIP, now)
 		}
 	}
@@ -385,11 +374,7 @@ func (u *Updater) rollBack(ctx context.Context, c *HTTPConfig, reported, verifie
 	}
 	reason := "Another server answers at " + reported + " with its own certificate; DNS moved back to " + verified
 	if err := u.store.change(func(s *State) {
-		if s.Pending {
-			s.CustomLastProbe = verified
-		} else {
-			s.LastProbe = verified
-		}
+		s.setRecipeProbe(verified)
 		s.AddressRefusedAt = now
 		addEvent(&s.Connectivity, now, "address-rolled-back", reason)
 	}); err != nil {

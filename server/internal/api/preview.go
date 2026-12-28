@@ -168,11 +168,7 @@ func (h *handler) canonicalBase(r *http.Request) string {
 	if id := h.dom.Identity(); id != "" {
 		return "https://" + id
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
+	return requestScheme(r) + "://" + r.Host
 }
 
 func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {

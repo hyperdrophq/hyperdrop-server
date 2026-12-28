@@ -827,3 +827,10 @@ func TestADuplicatedGalleryServesItsTilesAndPoster(t *testing.T) {
 		t.Fatalf("the original's tile = %d", rec.Code)
 	}
 }
+
+// stopping reports whether stop has been called.
+func (c *copier) stopping() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopped
+}

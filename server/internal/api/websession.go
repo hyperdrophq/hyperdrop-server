@@ -62,6 +62,14 @@ func (h *handler) webCookieAccepted(r *http.Request) bool {
 	if metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")).Platform != "web" {
 		return false
 	}
+	return h.fromAppOrigin(r)
+}
+
+// fromAppOrigin reports whether a request arrived on the app host (any host
+// when there is no split) and nothing its browser says places it elsewhere:
+// its Sec-Fetch-Site, when present, is same-origin, and its Origin, when
+// present, is the app's own.
+func (h *handler) fromAppOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		return false
 	}
@@ -72,11 +80,7 @@ func (h *handler) webCookieAccepted(r *http.Request) bool {
 		}
 		return origin == "" || origin == "https://"+o.App || origin == "https://"+strings.ToLower(r.Host)
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return origin == "" || origin == scheme+"://"+strings.ToLower(r.Host)
+	return origin == "" || origin == requestScheme(r)+"://"+strings.ToLower(r.Host)
 }
 
 // webAuth is h.auth for a route only a web session calls: a bearer caller
@@ -110,12 +114,7 @@ func (h *handler) webSessionOnly(w http.ResponseWriter, r *http.Request) bool {
 // (webServed, around it in routes).
 func (h *handler) webSignIn(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
-	if h.refuseClientOutsideWindow(w, r, client.Version) {
-		return
-	}
-	if !h.webCookieAccepted(r) {
-		writeErrorCode(w, http.StatusForbidden, "web-session-refused", "sign in from the web client on this server's own address")
+	if !h.loginStepAccepted(w, r) {
 		return
 	}
 	now := time.Now()
@@ -303,10 +302,7 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 // checked too. It lets the session make admin changes for webElevateFor,
 // each asking nothing more.
 func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
-	}
+	var req stepUpCreds
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}

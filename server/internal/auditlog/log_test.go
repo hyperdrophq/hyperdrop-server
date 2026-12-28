@@ -571,7 +571,7 @@ func TestQueueBounds(t *testing.T) {
 		defer h.l.mu.Unlock()
 		e := acc(0)
 		e.FilePath = big
-		size := entryBytes(&e)
+		size := EntryCost(&e)
 		kept := len(h.l.acc)
 		if kept >= AccessQueue || h.l.accBytes > AccessQueueBytes || h.l.accBytes+size <= AccessQueueBytes {
 			t.Fatalf("kept %d entries of %d bytes", kept, h.l.accBytes)

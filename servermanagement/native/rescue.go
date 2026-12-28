@@ -6,21 +6,14 @@ import (
 
 	"hyperdrop/core/provision"
 	"hyperdrop/servermanagement/flow"
-	"hyperdrop/servermanagement/servers"
 )
 
 // rowServerID is the identity the listed row for host and port records, or
 // "" when the host is not listed or the list cannot be read. A port of 0 is
 // 22.
 func (a *Actions) rowServerID(host string, port int) string {
-	rows, err := a.Servers.Load()
-	if err != nil {
-		return ""
-	}
-	if row, ok := servers.Find(rows, targetKey(host, port)); ok {
-		return row.ServerID
-	}
-	return ""
+	row, _ := a.Servers.Listed(host, port)
+	return row.ServerID
 }
 
 // ListAccounts runs provision.ListAccounts on f's box. A box the server list

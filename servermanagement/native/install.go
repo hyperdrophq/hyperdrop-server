@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -74,7 +73,7 @@ func (a *Actions) Provision(ctx context.Context, f flow.InstallForm, onEvent fun
 	for _, r := range records {
 		onEvent(flow.Event{Kind: "record", Record: &flow.Record{Type: r.Type, Host: r.Host, Value: r.Value, TTL: r.TTL}})
 	}
-	target := targetKey(f.Host, f.Port)
+	target := servers.Key(f.Host, f.Port)
 	password, err := a.seedPassword(target)
 	if err != nil {
 		return flow.Installed{}, err
@@ -251,14 +250,6 @@ func (a *Actions) probe(ctx context.Context, baseURL string) (apibase.HealthInfo
 	case <-pctx.Done():
 		return apibase.HealthInfo{}, false
 	}
-}
-
-// targetKey names a box by its SSH address.
-func targetKey(host string, port int) string {
-	if port == 0 {
-		port = 22
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // seedPassword is the admin password an install on target seeds: the one

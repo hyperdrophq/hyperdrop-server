@@ -45,9 +45,7 @@ var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 // GenerateSecret returns a fresh base32 shared secret.
 func GenerateSecret() (string, error) {
 	b := make([]byte, SecretBytes)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(b)
 	return b32.EncodeToString(b), nil
 }
 

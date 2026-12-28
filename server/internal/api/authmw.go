@@ -122,6 +122,16 @@ func tokenNamed(u metadb.User, hash string) metadb.Token {
 	return metadb.Token{}
 }
 
+// tokenByID is u's token row whose id is id, zero when none is.
+func tokenByID(u metadb.User, id string) metadb.Token {
+	for _, tok := range u.Tokens {
+		if tok.ID == id {
+			return tok
+		}
+	}
+	return metadb.Token{}
+}
+
 // admin guards an /api route for the admin role. A write (any method but
 // GET and HEAD) from a web session also needs the session elevated
 // (POST /api/web/session/elevate): 403 web-elevation-required otherwise,

@@ -1285,6 +1285,14 @@ func (f *Flow) questionFields() ([]Field, []Action) {
 		return []Field{{ID: "code", Kind: KindText, Label: "Authenticator code", Help: help}},
 			[]Action{{ID: "answer-cancel", Label: "Cancel"}, {ID: "answer-code", Label: "Continue", Primary: true, Enter: true}}
 	}
+	return AdminExistsQuestion(*q)
+}
+
+// AdminExistsQuestion is what a screen asks when the box already holds an
+// admin account: the note naming its admins, the note about a domain that
+// would change, and the answers. Their ids are the answer actions every
+// screen that asks it takes.
+func AdminExistsQuestion(q Question) ([]Field, []Action) {
 	text := "This server already holds HyperDrop data with an admin account"
 	if len(q.Admins) > 0 {
 		text += " (" + strings.Join(q.Admins, ", ") + ")"
@@ -1751,8 +1759,8 @@ func (f *Flow) readPublicIP(v map[string]string) {
 	}
 }
 
-// isIPv4 says whether s is a dotted IPv4 address.
-func isIPv4(s string) bool {
+// IsIPv4 says whether s is a dotted IPv4 address.
+func IsIPv4(s string) bool {
 	ip := net.ParseIP(s)
 	return ip != nil && ip.To4() != nil && !strings.Contains(s, ":")
 }
@@ -1777,7 +1785,7 @@ func (f *Flow) synologyAct(ctx context.Context, step string, in Input) {
 		f.readDomain(v)
 		f.readPublicIP(v)
 		form, ok := f.installForm()
-		if !isIPv4(f.publicIP) {
+		if !IsIPv4(f.publicIP) {
 			f.errs["publicIP"] = "Enter a public IPv4 address."
 			ok = false
 		}

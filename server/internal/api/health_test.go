@@ -37,27 +37,27 @@ func TestHealthVerdict(t *testing.T) {
 	}{
 		{
 			name:  "a healthy server",
-			in:    healthInputs{FreeBytes: 50 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
 			name:  "disk under 100 MB above the reserve",
-			in:    healthInputs{FreeBytes: gb + 99_999_999, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: gb + 99_999_999, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthWarn, code: reasonDiskLow,
 		},
 		{
 			name:  "disk exactly 100 MB above the reserve",
-			in:    healthInputs{FreeBytes: gb + 100_000_000, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: gb + 100_000_000, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
 			name:  "a big disk with a few gigabytes of room for shares",
-			in:    healthInputs{FreeBytes: 5 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: 5 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
 			name:  "a small disk nearly full but over 100 MB of room",
-			in:    healthInputs{FreeBytes: gb + 200_000_000, TotalBytes: 8 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: gb + 200_000_000, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
@@ -103,7 +103,7 @@ func TestHealthVerdict(t *testing.T) {
 // roomy gives in a disk with plenty of room, so a test of another signal
 // sees that signal's reason alone.
 func roomy(in healthInputs) healthInputs {
-	in.FreeBytes, in.TotalBytes, in.ReserveBytes = 50<<30, 100<<30, 1<<30
+	in.FreeBytes, in.ReserveBytes = 50<<30, 1<<30
 	return in
 }
 
@@ -113,7 +113,7 @@ func roomy(in healthInputs) healthInputs {
 func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
 	const gb = int64(1) << 30
 	got := evaluateHealth(healthInputs{
-		FreeBytes: gb + 50_000_000, TotalBytes: 100 * gb, ReserveBytes: gb, // warn
+		FreeBytes: gb + 50_000_000, ReserveBytes: gb, // warn
 		MemTotal: 1000, MemAvailable: 50, // critical
 	})
 	if got.Level != healthCritical {
@@ -437,11 +437,11 @@ func TestUsageReportsAPendingAddress(t *testing.T) {
 // the number the apps show as available.
 func TestTheDiskReasonsNameTheRoomForNewShares(t *testing.T) {
 	const gb = int64(1) << 30
-	warn := evaluateHealth(healthInputs{FreeBytes: gb + 50_000_000, TotalBytes: 4000 * gb, ReserveBytes: gb})
+	warn := evaluateHealth(healthInputs{FreeBytes: gb + 50_000_000, ReserveBytes: gb})
 	if len(warn.Reasons) != 1 || warn.Reasons[0].Text != "Only "+byteText(50_000_000)+" left for new shares" {
 		t.Fatalf("warn reasons %+v", warn.Reasons)
 	}
-	crit := evaluateHealth(healthInputs{FreeBytes: gb / 2, TotalBytes: 4000 * gb, ReserveBytes: gb})
+	crit := evaluateHealth(healthInputs{FreeBytes: gb / 2, ReserveBytes: gb})
 	want := "No room left for new shares: " + byteText(gb/2) + " of disk free, below the " + byteText(gb) +
 		" this server keeps free. New shares are being refused"
 	if len(crit.Reasons) != 1 || crit.Reasons[0].Text != want {

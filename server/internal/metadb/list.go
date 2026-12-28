@@ -66,8 +66,6 @@ func parseCursor(c string) (created int64, id string, err error) {
 	return created, id, nil
 }
 
-func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) + ":" + d.ID }
-
 // List answers one page. Ids come out of an index alone (owner+created, or
 // the covering search index when searching), so the rows OFFSET skips are
 // never read; the page's rows are then fetched by id, in pieces on several

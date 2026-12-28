@@ -89,15 +89,7 @@ func (h *handler) postLoginDirectory(w http.ResponseWriter, r *http.Request) {
 // writeLoginDirectory answers the login id as {"provider": <login>}, read
 // again after the change.
 func (h *handler) writeLoginDirectory(w http.ResponseWriter, id string) {
-	p, err := h.db.LoginProvider(id)
-	if err != nil {
-		writeRefusal(w, err)
-		return
+	if out, ok := h.loginAnswer(w, id); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"provider": out})
 	}
-	out, err := h.providerOut(p)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"provider": out})
 }

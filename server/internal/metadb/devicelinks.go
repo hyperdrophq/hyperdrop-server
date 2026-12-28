@@ -117,9 +117,7 @@ func setLinkState(tx *sql.Tx, id, state string) error {
 // randomSecret is 32 random bytes as unpadded base64url.
 func randomSecret() string {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -388,13 +386,9 @@ func (db *DB) SpendDeviceLink(claimID, pollSecret string, now time.Time) (u User
 		if !clientPlatformShape.MatchString(platform) {
 			platform = ""
 		}
-		var endAt any
-		if end != nil {
-			endAt = toNS(*end)
-		}
 		if _, err := tx.Exec(`UPDATE tokens SET via_token = ?1, sign_in_method = ?2, client_platform = ?3,
 			approved_by_label = (SELECT label FROM tokens WHERE id = ?1), expires_at = ?5 WHERE sha256 = ?4`,
-			r.MintedByToken, SignInMethodApproved, platform, TokenHash(token), endAt); err != nil {
+			r.MintedByToken, SignInMethodApproved, platform, TokenHash(token), toNSPtr(end)); err != nil {
 			return err
 		}
 		if err := setLinkState(tx, r.ID, linkSpent); err != nil {

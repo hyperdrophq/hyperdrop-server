@@ -839,9 +839,9 @@ func releaseSCIMGroupsTx(tx *sql.Tx, providerID string) error {
 
 // scimRowsTx answers the user rows of the login the condition selects (the
 // row as s, its bound identity as i), by folded userName. Runs inside tx.
-func scimRowsTx(tx *sql.Tx, providerID, where string, args ...any) (out []SCIMUser, err error) {
+func scimRowsTx(tx *sql.Tx, providerID, where string) (out []SCIMUser, err error) {
 	rows, err := tx.Query(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND `+where+
-		` ORDER BY s.user_name_fold`, append([]any{providerID}, args...)...)
+		` ORDER BY s.user_name_fold`, providerID)
 	if err != nil {
 		return nil, err
 	}
@@ -889,7 +889,7 @@ func (db *DB) ResolveSCIMConflict(providerID, id string, samePerson bool, now ti
 		if err != nil {
 			return err
 		}
-		prev, err := scimUserWhere(tx, providerID, `s.id = ?`, id)
+		prev, err := scimUserByID(tx, providerID, id)
 		if err != nil {
 			return err
 		}

@@ -136,7 +136,7 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, posterMaxBytes+1))
 	var tooBig *http.MaxBytesError
 	switch {
-	case errors.As(err, &tooBig), err == nil && len(data) > posterMaxBytes:
+	case errors.As(err, &tooBig), err == nil && (len(data) == 0 || len(data) > posterMaxBytes):
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 		return
 	case err != nil:
@@ -144,10 +144,6 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 		// is the request failing, not the poster being refused, and saying
 		// "too large" would send the caller looking for a smaller picture.
 		writeError(w, http.StatusBadRequest, "reading the request body: "+err.Error())
-		return
-	}
-	if len(data) == 0 {
-		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 		return
 	}
 	// The file layer stores the image and the note naming the entry it is

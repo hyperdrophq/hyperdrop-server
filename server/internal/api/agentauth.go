@@ -142,9 +142,7 @@ func agentSecretHash(s string) string {
 
 func randomURLToken(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic("random token: " + err.Error())
-	}
+	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -681,21 +679,7 @@ func (h *handler) ownPageRequest(r *http.Request) bool {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return false
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	if o := h.origins(); o.Split() {
-		if hostOnly(r.Host) != o.App {
-			return false
-		}
-		return origin == "" || origin == "https://"+o.App || origin == "https://"+strings.ToLower(r.Host)
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return origin == "" || origin == scheme+"://"+strings.ToLower(r.Host)
+	return h.fromAppOrigin(r)
 }
 
 // agentApprove answers POST /oauth/approve, the sign-in page's one call:
@@ -743,7 +727,7 @@ func (h *handler) agentApprove(w http.ResponseWriter, r *http.Request) {
 	collectBy := now.Add(agentCodeFor)
 	label := agentLabelPrefix + client.display(req.RedirectURI)
 	var raw, owner string
-	announce := func() {}
+	var announce func()
 	if req.Allow {
 		expired := func() {
 			writeErrorCode(w, http.StatusGone, "agent-link-expired", "the connect address ran out: sign in with your password, or copy a new address in HyperDrop")
@@ -912,5 +896,3 @@ func isAgentPath(path string) bool {
 	return path == "/mcp" || strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(path, "/.well-known/oauth-") ||
 		path == "/oauth/register" || path == "/oauth/token" || path == "/oauth/approve"
 }
-
-//lint:file-ignore SA4006 agentSignInAllow starts announce as a no-op that both of its branches replace before the call.

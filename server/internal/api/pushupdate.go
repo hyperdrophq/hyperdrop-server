@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 
 	"hyperdrop/core/pushseal"
 	"hyperdrop/core/updatenotice"
@@ -23,22 +22,15 @@ func (p *pusher) updatePass(ctx context.Context) (complete bool) {
 	if p.updates == nil {
 		return true
 	}
-	raw, stored, err := p.db.PushState(pushStateServer, pushStateUpdate)
+	// An absence (amnesia) only stops this pass from sending: the reminders
+	// already pushed stay remembered, so they are not pushed again when they
+	// are next due (a rebooted server reads its manifest minutes after its
+	// first pass).
+	mem, known, _, err := p.sentMemory(pushStateUpdate)
 	if err != nil {
 		p.logEvery("update-state", "push: server-update memory: %v", err)
 		return false
 	}
-	var mem sentKeys
-	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
-	if !parsed {
-		mem = sentKeys{}
-	}
-	// known is loadState's answer for the same row. What was sent is kept
-	// whatever it is: an absence (amnesia) only stops this pass from
-	// sending, and the reminders already pushed stay remembered, so they are
-	// not pushed again when they are next due (a rebooted server reads its
-	// manifest minutes after its first pass).
-	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
 	var fresh []updatenotice.Notice
 	for _, n := range p.updates() {
 		if !mem.note(n.Key) {

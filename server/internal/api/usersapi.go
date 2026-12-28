@@ -448,16 +448,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			"code":  "revokes-shares", "shares": losses})
 		return
 	}
+	// A new password for any account takes the caller's step-up.
 	if ownPassword {
 		if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 			return
 		}
-	} else if stepUp && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
-		return
-	}
-	// A new password for any account takes the caller's step-up.
-	if !stepUp && !ownPassword && setsPassword &&
-		!h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
+	} else if (stepUp || setsPassword) && !h.requireStepUp(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// The password is set in the transaction that applies the settings, so

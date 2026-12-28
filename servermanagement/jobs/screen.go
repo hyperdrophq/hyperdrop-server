@@ -382,21 +382,9 @@ func (j *Job) renderQuestion(s *flow.Screen, q flow.Question) {
 		return
 	}
 	s.Title = "HyperDrop is already on this server"
-	text := "This server already holds HyperDrop data with an admin account"
-	if len(q.Admins) > 0 {
-		text += " (" + strings.Join(q.Admins, ", ") + ")"
-	}
-	text += ", and re-installing cannot change its password. Your shares are kept."
-	s.Fields = append(s.Fields, flow.Field{ID: "existing", Kind: flow.KindNote, Value: text})
-	s.Actions = []flow.Action{{ID: ActAnswerCancel, Label: "Keep it as it is"},
-		{ID: ActAnswerReset, Label: "Set a new admin password", Primary: true}}
-	if q.DomainChanging {
-		s.Fields = append(s.Fields, flow.Field{ID: "keep", Kind: flow.KindNote,
-			Value: fmt.Sprintf("It currently serves %s. Installing a different domain would break every link already shared from it.", q.CurrentDomain)})
-		s.Actions = []flow.Action{{ID: ActAnswerCancel, Label: "Keep it as it is"},
-			{ID: ActAnswerResetKeepDomain, Label: "New password, keep " + q.CurrentDomain, Primary: true},
-			{ID: ActAnswerReset, Label: "New password and new domain"}}
-	}
+	fields, actions := flow.AdminExistsQuestion(q)
+	s.Fields = append(s.Fields, fields...)
+	s.Actions = actions
 }
 
 func (j *Job) renderApproval(s *flow.Screen, w *pending) {
