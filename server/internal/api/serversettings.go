@@ -255,56 +255,29 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	named := settingFields{in.AutoUpdate != nil, in.WebApp != nil, in.DesktopSignIn != nil, in.RequireTwoFactor != nil,
 		in.DefaultGroups != nil, in.CodeSignIn != nil, in.WhoSeesWhom != nil, in.AIApps != nil, in.WebUpdatePolicy != nil}
 	before := h.auditSettingValues(named)
-	if in.AutoUpdate != nil {
-		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
-			writeRefusal(w, err)
-			return
-		}
+	// The settings move in this order, and the first one refused stops the
+	// rest.
+	steps := []struct {
+		named bool
+		set   func() error
+	}{
+		{in.AutoUpdate != nil, func() error { return h.updates.SetAuto(*in.AutoUpdate) }},
+		{in.WebApp != nil, func() error { return h.setWebSwitch(*in.WebApp) }},
+		{in.DesktopSignIn != nil, func() error { return h.setDesktopSwitch(*in.DesktopSignIn) }},
+		{in.RequireTwoFactor != nil, func() error { return h.setRequireTwoFactor(*in.RequireTwoFactor, time.Now()) }},
+		{in.DefaultGroups != nil, func() error { return h.db.SetDefaultGroups(defaults) }},
+		{in.CodeSignIn != nil, func() error { return h.db.SetCodeSignIn(*in.CodeSignIn) }},
+		{in.AIApps != nil, func() error { return h.setAgentSwitch(*in.AIApps) }},
+		{in.WhoSeesWhom != nil, func() error {
+			return h.db.SetWhoSeesWhom(metadb.WhoSeesWhom(*in.WhoSeesWhom), time.Now())
+		}},
+		{in.WebUpdatePolicy != nil, func() error { return h.setWebPolicy(*in.WebUpdatePolicy) }},
 	}
-	if in.WebApp != nil {
-		if err := h.setWebSwitch(*in.WebApp); err != nil {
-			writeRefusal(w, err)
-			return
+	for _, s := range steps {
+		if !s.named {
+			continue
 		}
-	}
-	if in.DesktopSignIn != nil {
-		if err := h.setDesktopSwitch(*in.DesktopSignIn); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.RequireTwoFactor != nil {
-		if err := h.setRequireTwoFactor(*in.RequireTwoFactor, time.Now()); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.DefaultGroups != nil {
-		if err := h.db.SetDefaultGroups(defaults); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.CodeSignIn != nil {
-		if err := h.db.SetCodeSignIn(*in.CodeSignIn); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.AIApps != nil {
-		if err := h.setAgentSwitch(*in.AIApps); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.WhoSeesWhom != nil {
-		if err := h.db.SetWhoSeesWhom(metadb.WhoSeesWhom(*in.WhoSeesWhom), time.Now()); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if in.WebUpdatePolicy != nil {
-		if err := h.setWebPolicy(*in.WebUpdatePolicy); err != nil {
+		if err := s.set(); err != nil {
 			writeRefusal(w, err)
 			return
 		}
