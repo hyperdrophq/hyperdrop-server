@@ -1155,6 +1155,19 @@ func aliceMade(t *testing.T, db *metadb.DB) time.Time {
 
 // A backlog of deleted shares does not keep the places past their age
 // waiting: after two steps one of each has gone.
+// putPlaces writes every place. A batch ends at its time budget, so a slow
+// disk takes several.
+func putPlaces(t *testing.T, db *metadb.DB, places []metadb.PlayPlace) {
+	t.Helper()
+	for left := places; len(left) > 0; {
+		n, _, err := db.PutPlayPlaces(left)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = left[n:]
+	}
+}
+
 func TestThePlacesSweepsTakeTurns(t *testing.T) {
 	x := setup(t)
 	keep, gone := x.share(t, metadb.CreateOptions{}), x.share(t, metadb.CreateOptions{})
@@ -1170,9 +1183,7 @@ func TestThePlacesSweepsTakeTurns(t *testing.T) {
 		}
 		places = append(places, p)
 	}
-	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
-		t.Fatalf("put %d, %v", n, err)
-	}
+	putPlaces(t, x.db, places)
 	if err := x.db.DeleteShare(gone.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1202,13 +1213,7 @@ func TestThePassRemovesADeletedSharesPlaces(t *testing.T) {
 	}
 	stays := metadb.PlaceKey{Username: "alice", ShareID: keep.ID, Slug: shareid.NewSlug()}
 	places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: stays, AtMS: 1, SavedAt: x.now})
-	for left := places; len(left) > 0; {
-		n, _, err := x.db.PutPlayPlaces(left)
-		if err != nil {
-			t.Fatal(err)
-		}
-		left = left[n:]
-	}
+	putPlaces(t, x.db, places)
 	if err := x.db.DeleteShare(d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1263,9 +1268,7 @@ func TestThePlacesSweepRestsAndEnds(t *testing.T) {
 	for range metadb.PlacePruneMax + 1 {
 		places = append(places, metadb.PlayPlace{Account: aliceMade(t, x.db), PlaceKey: metadb.PlaceKey{Username: "alice", ShareID: d.ID, Slug: shareid.NewSlug()}, AtMS: 1, SavedAt: x.now})
 	}
-	if n, _, err := x.db.PutPlayPlaces(places); err != nil || n != len(places) {
-		t.Fatalf("put %d, %v", n, err)
-	}
+	putPlaces(t, x.db, places)
 	if err := x.db.DeleteShare(d.ID); err != nil {
 		t.Fatal(err)
 	}
