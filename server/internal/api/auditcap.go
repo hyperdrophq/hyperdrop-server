@@ -95,16 +95,12 @@ func (h *handler) capVisit(r *http.Request, action string, v shareView, who read
 		return true
 	}
 	ip := clientIP(r)
-	agent := r.Header.Get("X-HyperDrop-Client")
-	if agent == "" {
-		agent = r.UserAgent()
-	}
 	addr, net := addrKey(ip), netAddrKey(ip)
 	if net == addr {
 		net = ""
 	}
 	write, dropped := h.auditVisitCap.admit(addr, net, now, visitSeen{
-		address: ip, agent: auditlog.CleanAgent(agent), via: who.Via, action: act,
+		address: ip, agent: auditAgent(r), via: who.Via, action: act,
 		shareID: v.ID, shareName: v.Name,
 	}, h.auditLog.On)
 	for _, s := range dropped {

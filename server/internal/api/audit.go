@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"container/list"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -65,6 +66,12 @@ func (h *handler) auditBy(kind, action string, w auditWhat) {
 	h.appendAudit(h.auditEntryBy(kind, action, w))
 }
 
+// auditAgent is the agent an entry records for r: an app's
+// X-HyperDrop-Client, or the User-Agent, cleaned and cut.
+func auditAgent(r *http.Request) string {
+	return auditlog.CleanAgent(cmp.Or(r.Header.Get("X-HyperDrop-Client"), r.UserAgent()))
+}
+
 // auditEntry is the entry r's action makes: the actor (w.Actor, or the
 // request's signed-in account, or a visitor when there is neither), the
 // address as clientIP reads it, the agent (an app's X-HyperDrop-Client, or
@@ -77,11 +84,7 @@ func (h *handler) auditEntry(r *http.Request, action string, w auditWhat) auditl
 	e := h.auditEntryBy(auditlog.KindUser, action, w)
 	e.Via = ""
 	e.Address = clientIP(r)
-	agent := r.Header.Get("X-HyperDrop-Client")
-	if agent == "" {
-		agent = r.UserAgent()
-	}
-	e.Agent = auditlog.CleanAgent(agent)
+	e.Agent = auditAgent(r)
 	account := reqUser(r).Username
 	if account != "" {
 		e.Via = h.signedInVia(r)
