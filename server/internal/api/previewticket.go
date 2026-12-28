@@ -147,11 +147,7 @@ func previewPath(key string) string { return "/preview/" + key + "/" }
 func (h *handler) previewBase(r *http.Request, key string) string {
 	base := h.payloadBase()
 	if base == "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		base = scheme + "://" + r.Host
+		base = requestScheme(r) + "://" + r.Host
 	}
 	return base + previewPath(key)
 }

@@ -267,9 +267,5 @@ func scimBase(r *http.Request, h *handler) string {
 	if base := h.loginBase(); base != "" {
 		return base + "/scim/v2"
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host + "/scim/v2"
+	return requestScheme(r) + "://" + r.Host + "/scim/v2"
 }

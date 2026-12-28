@@ -198,6 +198,15 @@ func hostOnly(host string) string {
 	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
+// requestScheme is the scheme the request reached this server by: "https"
+// over TLS, else "http".
+func requestScheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
 // ForwardedHost reports whether host is the server's old address (app) or
 // the old address's file origin, while current is the domain. A host that is
 // one of the two current origins is never an old address, whatever is

@@ -80,11 +80,7 @@ func (h *handler) fromAppOrigin(r *http.Request) bool {
 		}
 		return origin == "" || origin == "https://"+o.App || origin == "https://"+strings.ToLower(r.Host)
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return origin == "" || origin == scheme+"://"+strings.ToLower(r.Host)
+	return origin == "" || origin == requestScheme(r)+"://"+strings.ToLower(r.Host)
 }
 
 // webAuth is h.auth for a route only a web session calls: a bearer caller
