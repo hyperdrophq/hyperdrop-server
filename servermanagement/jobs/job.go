@@ -233,7 +233,6 @@ type reply struct {
 	passphrase string
 	answer     flow.Answer
 	yes        bool
-	timedOut   bool
 	// cancelled ends a credentials wait, which the job's own context does
 	// not end.
 	cancelled bool
@@ -796,7 +795,7 @@ func (j *Job) await(w *pending, timeout <-chan time.Time, stop context.Context) 
 		if r, left := leave(); !left {
 			return r, nil
 		}
-		return reply{timedOut: true}, nil
+		return reply{}, nil
 	}
 }
 
