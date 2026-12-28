@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"cmp"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -197,7 +198,7 @@ func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked loc
 	owed := filepath.Join(dataDir, CheckOwedFile)
 	if rec.Open == nil {
 		file := judgeFile(dataDir, rec)
-		stats.Distrust = cmpOr(generation, tables, file)
+		stats.Distrust = cmp.Or(generation, tables, file)
 		switch {
 		case file != "":
 			return fullPlan()
@@ -227,7 +228,7 @@ func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked loc
 		}
 		return fullPlan()
 	}
-	if d := cmpOr(generation, tables); d != "" {
+	if d := cmp.Or(generation, tables); d != "" {
 		stats.Distrust = d
 		return fullPlan()
 	}
@@ -262,16 +263,6 @@ func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked loc
 		return openPlan{owed: noRepairs, wantRun: rec.Open.Run, strikes: rec.Open.Strikes + 1}
 	}
 	return checked
-}
-
-// cmpOr answers the first of reasons that is not empty.
-func cmpOr(reasons ...string) string {
-	for _, r := range reasons {
-		if r != "" {
-			return r
-		}
-	}
-	return ""
 }
 
 // existsAt reports whether anything is at path; a path that cannot be
