@@ -248,14 +248,14 @@ func (h *handler) heldByNewOwner(id, owner string) int64 {
 	return held + own
 }
 
-// noRoomFor is the quota refusal of a change of owner, naming the new owner
-// and none of their figures.
 // errNewOwnerUnlimited refuses the hand-over of an owner with a storage
 // limit to an account with none.
 func errNewOwnerUnlimited(name string) error {
 	return refuse(http.StatusForbidden, "not-allowed", "Only an admin can give a share to "+name+".")
 }
 
+// noRoomFor is the quota refusal of a change of owner, naming the new owner
+// and none of their figures.
 func noRoomFor(name string) error {
 	return refuse(http.StatusInsufficientStorage, "quota", name+" doesn't have room for this share.")
 }
