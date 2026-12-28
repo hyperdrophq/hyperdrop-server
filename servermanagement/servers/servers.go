@@ -5,6 +5,7 @@
 package servers
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -180,6 +181,21 @@ func Remove(rows []Row, host string, port int) []Row {
 		out = append(out, row)
 	}
 	return out
+}
+
+// Key is the host:port key Find takes for host and port; a port of 0 is 22.
+func Key(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(cmp.Or(port, 22)))
+}
+
+// Listed is the row the list holds for host and port (a port of 0 is 22); a
+// list that cannot be read holds none.
+func (s Store) Listed(host string, port int) (Row, bool) {
+	rows, err := s.Load()
+	if err != nil {
+		return Row{}, false
+	}
+	return Find(rows, Key(host, port))
 }
 
 // Find looks a row up by ID, by a bare host (implying port 22), or by

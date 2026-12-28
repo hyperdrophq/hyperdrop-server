@@ -29,7 +29,7 @@ func GuardChanged(ctx context.Context, p Prober, list servers.Store, host string
 			Message: "the server list cannot be read, so whether this address still answers as the server it lists is unknown (" +
 				err.Error() + "); repair or move that file aside, then try again"}
 	}
-	row, ok := servers.Find(rows, targetKey(host, port))
+	row, ok := servers.Find(rows, servers.Key(host, port))
 	if !ok {
 		return nil
 	}
@@ -52,7 +52,7 @@ func Repin(ctx context.Context, p Prober, list servers.Store, host string, port 
 	if err != nil {
 		return servers.Row{}, false, err
 	}
-	row, ok := servers.Find(rows, targetKey(host, port))
+	row, ok := servers.Find(rows, servers.Key(host, port))
 	if !ok {
 		return servers.Row{}, false, nil
 	}

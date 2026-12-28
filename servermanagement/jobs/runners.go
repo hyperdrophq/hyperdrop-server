@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -100,18 +99,7 @@ func (d Deps) connection(j *Job) (flow.ConnectForm, error) {
 // rowHostKey is the host key the listed row for f's host and port stores,
 // or "" when there is none or the list cannot be read.
 func (d Deps) rowHostKey(f flow.ConnectForm) string {
-	rows, err := d.Servers.Load()
-	if err != nil {
-		return ""
-	}
-	port := f.Port
-	if port == 0 {
-		port = 22
-	}
-	row, ok := servers.Find(rows, net.JoinHostPort(f.Host, strconv.Itoa(port)))
-	if !ok {
-		return ""
-	}
+	row, _ := d.Servers.Listed(f.Host, f.Port)
 	return row.HostKey
 }
 

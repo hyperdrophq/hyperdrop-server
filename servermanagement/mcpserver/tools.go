@@ -256,7 +256,7 @@ func (t *tools) checkServer(ctx context.Context, _ *mcp.CallToolRequest, in sshI
 		return nil, checkOut{}, err
 	}
 	out := checkOut{Uname: res.Uname, Sudo: res.Sudo, Update: t.update(), Log: res.Log}
-	row, ok := listedRow(t.list, f)
+	row, ok := t.list.Listed(f.Host, f.Port)
 	if !ok {
 		// An unlisted box is probed at its host: its address, or a name
 		// that may be the server's domain.
@@ -297,7 +297,7 @@ func (t *tools) confirmIdentity(ctx context.Context, req *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, confirmOut{}, t.fail(err)
 	}
-	if _, ok := listedRow(t.list, f); !ok {
+	if _, ok := t.list.Listed(f.Host, f.Port); !ok {
 		return nil, confirmOut{}, t.refuse("no-such-server", "no listed server is "+net.JoinHostPort(f.Host, strconv.Itoa(f.Port))+"; only a listed server has an identity to confirm")
 	}
 	res, err := t.check(ctx, f)
@@ -331,15 +331,6 @@ func (t *tools) trustInWindow(req *mcp.CallToolRequest, f flow.ConnectForm) (*mc
 	return nil, confirmOut{JobID: j.ID(), Window: j.State().Window,
 		Next:   "The box presents a new SSH host key: ask the person to compare it in the Server Management window with the one their provider shows, and trust it there only if the box was rebuilt on purpose; poll get_job.",
 		Update: t.update()}, nil
-}
-
-// listedRow is the row of list f names, if any.
-func listedRow(list servers.Store, f flow.ConnectForm) (servers.Row, bool) {
-	rows, err := list.Load()
-	if err != nil {
-		return servers.Row{}, false
-	}
-	return servers.Find(rows, net.JoinHostPort(f.Host, strconv.Itoa(f.Port)))
 }
 
 // ---- jobs ----
