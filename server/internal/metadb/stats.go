@@ -66,52 +66,14 @@ func (db *DB) EmptyShares(olderThan time.Time) (ids []string, err error) {
 // RemovePending removes a pending row the stalled sweep gave up on. A row that
 // committed meanwhile is untouched, and the call reports nothing to do.
 func (db *DB) RemovePending(shareID, path string) error {
-	if !shareid.ValidID(shareID) {
-		return ErrNotFound
-	}
-	return db.commit(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ? AND pending = 1`, shareID, path)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		if err := clearDanglingEntry(tx, shareID); err != nil {
-			return err
-		}
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
-		return recordChange(tx, h.owner, shareID, false, time.Now())
-	})
+	return db.removeFileRow(shareID, false, `DELETE FROM files WHERE share_id = ? AND path = ? AND pending = 1`, shareID, path)
 }
 
 // RemovePendingSlug removes the pending row whose slug is slug, the row an
 // upload declared and is withdrawing: a row that committed meanwhile, or
 // one declared again since under another slug, is untouched.
 func (db *DB) RemovePendingSlug(shareID, slug string) error {
-	if !shareid.ValidID(shareID) {
-		return ErrNotFound
-	}
-	return db.commit(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND slug = ? AND pending = 1`, shareID, slug)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		if err := clearDanglingEntry(tx, shareID); err != nil {
-			return err
-		}
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
-		return recordChange(tx, h.owner, shareID, false, time.Now())
-	})
+	return db.removeFileRow(shareID, false, `DELETE FROM files WHERE share_id = ? AND slug = ? AND pending = 1`, shareID, slug)
 }
 
 // RemoveCommittedFile removes the committed row at path whose slug and
@@ -119,12 +81,22 @@ func (db *DB) RemovePendingSlug(shareID, slug string) error {
 // is gone: a row committed at path since (the same slug, a later time) is
 // untouched, and the call reports nothing to do.
 func (db *DB) RemoveCommittedFile(shareID, path, slug string, at time.Time) error {
+	return db.removeFileRow(shareID, true, `DELETE FROM files WHERE share_id = ? AND path = ? AND slug = ? AND committed_at = ? AND pending = 0`,
+		shareID, path, slug, toNS(at))
+}
+
+// removeFileRow runs del, a DELETE of one row of the share's files, in one
+// commit. When it removed a row it clears an entry left dangling and records
+// the change for the share's owner: of a committed row as finishCommits
+// does, of a pending one as a change of the share alone. A share id that is
+// not valid answers ErrNotFound, and a DELETE that matched nothing changes
+// nothing.
+func (db *DB) removeFileRow(shareID string, committed bool, del string, args ...any) error {
 	if !shareid.ValidID(shareID) {
 		return ErrNotFound
 	}
 	return db.commit(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ? AND slug = ? AND committed_at = ? AND pending = 0`,
-			shareID, path, slug, toNS(at))
+		res, err := tx.Exec(del, args...)
 		if err != nil {
 			return err
 		}
@@ -138,7 +110,10 @@ func (db *DB) RemoveCommittedFile(shareID, path, slug string, at time.Time) erro
 		if err != nil {
 			return err
 		}
-		return finishCommits(tx, h.owner, shareID, time.Now())
+		if committed {
+			return finishCommits(tx, h.owner, shareID, time.Now())
+		}
+		return recordChange(tx, h.owner, shareID, false, time.Now())
 	})
 }
 
