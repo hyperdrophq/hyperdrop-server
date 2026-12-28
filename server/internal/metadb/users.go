@@ -155,7 +155,7 @@ const isAdmin = `role = '` + RoleAdmin + `'`
 // tokensOf is the rest of scanUser's token query, after the columns.
 const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #nosec G101 -- a SQL fragment naming the tokens table
 
-// tokenCols are the token columns scanUser reads, in scanToken's order.
+// tokenCols are the token columns scanUser reads, in scanTokenAfter's order.
 var tokenCols = []string{"id", "sha256", "label", "created_at", "last_used_at", "client_version", "client_platform",
 	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep", "sign_in_method", "approved_by_label", "limited"}
 
@@ -196,11 +196,8 @@ func asIsUserCols(tx *sql.Tx) (string, error) {
 	return b.String(), nil
 }
 
-// scanToken reads one row of scanUser's token query.
-func scanToken(rows *sql.Rows) (Token, error) { return scanTokenAfter(rows) }
-
-// scanTokenAfter is scanToken for a row that holds the columns before read
-// ahead of tokenCols.
+// scanTokenAfter reads one row of tokenCols, with the columns before read
+// ahead of them.
 func scanTokenAfter(rows *sql.Rows, before ...any) (Token, error) {
 	var tok Token
 	var c int64
@@ -276,7 +273,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 		return User{}, err
 	}
 	err = eachRow(rows, func() error {
-		tok, err := scanToken(rows)
+		tok, err := scanTokenAfter(rows)
 		if err != nil {
 			return err
 		}
