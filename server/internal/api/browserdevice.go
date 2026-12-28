@@ -69,22 +69,7 @@ func (h *handler) passDeviceCode(w http.ResponseWriter, r *http.Request, att *pw
 	name, code string, lockedOut func(http.ResponseWriter, time.Time, time.Time), now time.Time) {
 	_, err := h.db.PassDeviceCode(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject, Username: name,
 		StartID: st.ID, Code: code}, now)
-	switch {
-	case errors.Is(err, metadb.ErrTOTPInvalid):
-		if !lockedOutBy(w, att, name, lockedOut) {
-			writeRefusal(w, err)
-			h.auditSignInRefused(r, name, "totp-invalid", "")
-		}
-		return
-	case errors.Is(err, metadb.ErrLoginExpired):
-		h.endLogin(w, "", err)
-		return
-	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
-		h.auditLoginRefused(r, name, mintRefusal(err))
-		h.endLogin(w, st.ID, mintRefusal(err))
-		return
-	case err != nil:
-		writeRefusal(w, err)
+	if h.codeStepRefused(w, r, att, st, name, lockedOut, err) {
 		return
 	}
 	att.succeeded(name)

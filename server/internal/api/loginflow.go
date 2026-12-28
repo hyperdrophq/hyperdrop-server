@@ -1372,22 +1372,7 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	label := webSignInLabelPrefix + uaSummary(r.UserAgent())
 	u, session, err := h.db.MintWebSessionForIdentity(metadb.IdentitySignIn{ProviderID: p.ID, Subject: st.VerifiedSubject,
 		Username: name, StartID: st.ID, Code: req.TOTP, Label: label, Keep: st.Keep, Limited: h.limited}, now)
-	switch {
-	case errors.Is(err, metadb.ErrTOTPInvalid):
-		if !lockedOutBy(w, att, name, lockedOut) {
-			writeRefusal(w, err)
-			h.auditSignInRefused(r, name, "totp-invalid", "")
-		}
-		return
-	case errors.Is(err, metadb.ErrLoginExpired):
-		h.endLogin(w, "", err)
-		return
-	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
-		h.auditLoginRefused(r, name, mintRefusal(err))
-		h.endLogin(w, st.ID, mintRefusal(err))
-		return
-	case err != nil:
-		writeRefusal(w, err)
+	if h.codeStepRefused(w, r, att, st, name, lockedOut, err) {
 		return
 	}
 	att.succeeded(name)
@@ -1396,4 +1381,31 @@ func (h *handler) loginCode(w http.ResponseWriter, r *http.Request) {
 	h.auditSignIn(r, name, metadb.SignInMethodProvider, label)
 	clearLoginCookie(w)
 	h.writeWebSession(w, u, session, now)
+}
+
+// codeStepRefused answers the code step of the start st for the account
+// name when err, the store's answer to its code, is a refusal, and reports
+// whether it did: a wrong code counts against att and is refused or locked
+// out, an expired start ends the sign-in, an account that may not sign in
+// ends it with the refusal recorded, and any other error is answered as it
+// is.
+func (h *handler) codeStepRefused(w http.ResponseWriter, r *http.Request, att *pwAttempt, st metadb.LoginStart, name string,
+	lockedOut func(http.ResponseWriter, time.Time, time.Time), err error) bool {
+	switch {
+	case errors.Is(err, metadb.ErrTOTPInvalid):
+		if !lockedOutBy(w, att, name, lockedOut) {
+			writeRefusal(w, err)
+			h.auditSignInRefused(r, name, "totp-invalid", "")
+		}
+	case errors.Is(err, metadb.ErrLoginExpired):
+		h.endLogin(w, "", err)
+	case errors.Is(err, metadb.ErrNoAccess), errors.Is(err, metadb.ErrInactive), errors.Is(err, metadb.ErrSignInOff):
+		h.auditLoginRefused(r, name, mintRefusal(err))
+		h.endLogin(w, st.ID, mintRefusal(err))
+	case err != nil:
+		writeRefusal(w, err)
+	default:
+		return false
+	}
+	return true
 }
