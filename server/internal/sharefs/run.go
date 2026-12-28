@@ -392,28 +392,21 @@ func runStep(step, name string) {
 	}
 }
 
-// syncWrittenAt syncs the file at rel inside r with syncWritten. It opens
-// the file for writing, which a sync needs on Windows.
-func syncWrittenAt(r *os.Root, rel string) error {
-	fh, err := r.OpenFile(rel, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	err = syncWritten(fh)
-	if cerr := fh.Close(); err == nil {
-		err = cerr
-	}
-	return err
-}
+// syncWrittenAt syncs the file at rel inside r with syncWritten.
+func syncWrittenAt(r *os.Root, rel string) error { return syncAt(r, rel, syncWritten) }
 
 // flushAt is the run's one full sync, of the file at rel inside r: the
 // drive's cache flushed (flushesDrive).
-func flushAt(r *os.Root, rel string) error {
+func flushAt(r *os.Root, rel string) error { return syncAt(r, rel, (*os.File).Sync) }
+
+// syncAt runs do, a sync, on the file at rel inside r. It opens the file for
+// writing, which a sync needs on Windows.
+func syncAt(r *os.Root, rel string, do func(*os.File) error) error {
 	fh, err := r.OpenFile(rel, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	err = fh.Sync()
+	err = do(fh)
 	if cerr := fh.Close(); err == nil {
 		err = cerr
 	}
