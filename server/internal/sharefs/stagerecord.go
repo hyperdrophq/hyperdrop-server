@@ -2,7 +2,6 @@ package sharefs
 
 import (
 	"encoding/json"
-	"slices"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -110,14 +109,7 @@ func (f *FS) CloseRecord() json.RawMessage {
 	f.stagesMu.Unlock()
 	closeRecordSeam()
 	f.endStageList()
-	f.stagesMu.Lock()
-	ids := make([]string, 0, len(f.stageShares))
-	for id := range f.stageShares {
-		ids = append(ids, id)
-	}
-	f.stagesMu.Unlock()
-	slices.Sort(ids)
-	data, err := json.Marshal(stageRecord{V: stageRecordVersion, StageShares: ids})
+	data, err := json.Marshal(stageRecord{V: stageRecordVersion, StageShares: f.notedShares()})
 	if err != nil {
 		return nil
 	}
