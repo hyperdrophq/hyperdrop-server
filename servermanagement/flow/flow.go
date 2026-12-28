@@ -1759,8 +1759,8 @@ func (f *Flow) readPublicIP(v map[string]string) {
 	}
 }
 
-// isIPv4 says whether s is a dotted IPv4 address.
-func isIPv4(s string) bool {
+// IsIPv4 says whether s is a dotted IPv4 address.
+func IsIPv4(s string) bool {
 	ip := net.ParseIP(s)
 	return ip != nil && ip.To4() != nil && !strings.Contains(s, ":")
 }
@@ -1785,7 +1785,7 @@ func (f *Flow) synologyAct(ctx context.Context, step string, in Input) {
 		f.readDomain(v)
 		f.readPublicIP(v)
 		form, ok := f.installForm()
-		if !isIPv4(f.publicIP) {
+		if !IsIPv4(f.publicIP) {
 			f.errs["publicIP"] = "Enter a public IPv4 address."
 			ok = false
 		}

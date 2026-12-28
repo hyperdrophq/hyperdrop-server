@@ -539,11 +539,11 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 	}
 	out.Wizard = flow.SynologyWizardSummary(adminUser, domain, "")
 	ip := strings.TrimSpace(in.PublicIP)
-	if ip != "" && !isIPv4(ip) {
+	if ip != "" && !flow.IsIPv4(ip) {
 		return nil, synologyOut{}, t.refuse("bad-params", "public_ip takes the router's public IPv4 address")
 	}
 	if ip == "" {
-		if detected, err := t.a.PublicIP(ctx); err == nil && isIPv4(detected) {
+		if detected, err := t.a.PublicIP(ctx); err == nil && flow.IsIPv4(detected) {
 			ip = detected
 		}
 	}
@@ -554,10 +554,4 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 	out.PublicIP = ip
 	out.Records = flow.SynologyRecords(domain, ip)
 	return nil, out, nil
-}
-
-// isIPv4 says whether s is a dotted IPv4 address.
-func isIPv4(s string) bool {
-	ip := net.ParseIP(s)
-	return ip != nil && ip.To4() != nil && !strings.Contains(s, ":")
 }
