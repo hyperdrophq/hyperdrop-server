@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+{{template "favicon"}}
+<title>{{.Name}}</title>
+{{.OG}}
+<style>
+  /* Dark in both appearances: the model is the page. */
+  :root {
+    {{template "brandTokens"}}
+    {{template "brandTokensDark"}}
+    --ink: #F2F2F7; --paper: #131315; --muted: #A1A1A8; --hairline: #2C2C2F;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: flex; flex-direction: column; height: 100dvh;
+    font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+    color: var(--ink); background: var(--paper);
+  }
+  header {
+    display: flex; align-items: center; gap: .6rem;
+    padding: .6rem max(1rem, env(safe-area-inset-right)) .6rem max(1rem, env(safe-area-inset-left));
+  }
+  h1 { margin: 0; font-size: .95rem; font-weight: 600; min-width: 0;
+       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header small { color: var(--muted); font-size: .8rem; white-space: nowrap; margin-right: auto; }
+  .btn { display: inline-block; padding: .45rem .95rem; border-radius: 999px; white-space: nowrap;
+         font-size: .85rem; font-weight: 500; text-decoration: none;
+         color: var(--ink); background: var(--hairline); }
+  .btn:hover { background: #3A3A3C; }
+  .btn.main { color: var(--on-accent); background: var(--accent); }
+  .btn.main:hover { background: var(--accent-hover); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  main { flex: 1; min-height: 0; position: relative; display: flex;
+         align-items: center; justify-content: center; }
+  iframe { width: 100%; height: 100%; border: 0; }
+  .loading { position: absolute; inset: 0; margin: 0; display: grid; place-items: center;
+             background: var(--paper); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .failed { padding: 1rem; text-align: center; }
+  .failed p { margin: 0 0 1.1rem; font-weight: 600; }
+  .failed .btn { margin: .25rem; }
+  footer { display: flex; align-items: center; justify-content: center; gap: .45rem;
+           padding: .6rem 1rem max(.6rem, env(safe-area-inset-bottom));
+           color: var(--muted); font-size: .8rem; }
+  footer a { color: var(--ink); font-weight: 600; text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header><h1 title="{{.Name}}">{{.Name}}</h1><small>{{.Size}}</small>{{if .List}}<a class="btn" href="{{.List}}">All files</a>{{end}}<a class="btn" id="down" href="{{.Down}}">Download</a></header>
+<main id="main">
+  {{if .TooLarge}}<div class="failed">
+    <p>This model is too large to show here.</p>
+  </div>
+  {{- else}}<noscript><div class="failed"><p>Showing a 3D model needs JavaScript.</p></div></noscript>
+  <p class="loading" id="loading" role="status" hidden>Loading model…</p>
+  <div class="failed" id="cant" role="alert" hidden>
+    <p>This browser can't show 3D models.</p>
+  </div>
+  <div class="failed" id="stopped" role="alert" hidden>
+    <p>The model stopped loading.</p>
+    <a class="btn main" href="{{.Again}}" id="again">Try again</a>
+  </div>{{end}}
+</main>
+<footer>{{template "mark" 14}}<span>Shared with <a href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></span></footer>
+{{if not .TooLarge}}<script nonce="{{.Nonce}}">
+(function(){
+"use strict";
+var size = {{.Bytes}}, max = {{.Max}};
+var loading = document.getElementById("loading"), again = document.getElementById("again");
+var frame = document.createElement("iframe");
+var stop = new AbortController();
+var done = false, viewerUp = false, waiting, giveModel;
+// Set in this tab while the file's access is being renewed. It outlives the
+// reload the renewal ends in, so a file that still does not load is not
+// renewed a second time.
+var mark = "hd.renewed." + {{.Src}};
+
+function marked(){ try { return sessionStorage.getItem(mark) !== null; } catch (e) { return true; } }
+function setMark(){ try { sessionStorage.setItem(mark, "1"); return true; } catch (e) { return false; } }
+function clearMark(){ try { sessionStorage.removeItem(mark); } catch (e) {} }
+
+function show(id){
+  if (done) return;
+  done = true;
+  stop.abort();
+  clearTimeout(waiting);
+  frame.remove();
+  loading.hidden = true;
+  document.getElementById(id).hidden = false;
+}
+
+// The file's bytes, counted as they arrive. An answer this page may not read
+// (the password form in the file's place) fails like a lost connection does.
+async function read(){
+  var res = await fetch({{.Src}}, {credentials: "include", signal: stop.signal});
+  if (!res.ok || !res.body || /^text\/html/.test(res.headers.get("Content-Type") || "")) throw new Error("no file");
+  var reader = res.body.getReader(), parts = [], got = 0;
+  for (;;) {
+    var step = await reader.read();
+    if (step.done) break;
+    got += step.value.length;
+    if (got > max) throw new Error("too large");
+    parts.push(step.value);
+    if (size > 0) loading.textContent = "Loading model… " + Math.min(99, Math.floor(100 * got / size)) + "%";
+  }
+  var all = new Uint8Array(got), to = 0;
+  parts.forEach(function(p){ all.set(p, to); to += p.length; });
+  return all.buffer;
+}
+
+// The viewer says "ready" once it can take the model, and takes it once. It
+// says so before its frame counts as loaded; one that loads and says nothing
+// is a browser it does not run in.
+var ready = new Promise(function(resolve){ giveModel = resolve; });
+window.addEventListener("message", function(e){
+  if (e.source !== frame.contentWindow || e.data !== "ready") return;
+  viewerUp = true;
+  clearTimeout(waiting);
+  giveModel();
+});
+frame.addEventListener("load", function(){ if (!viewerUp) waiting = setTimeout(function(){ show("cant"); }, 5000); });
+frame.title = "3D model";
+frame.setAttribute("sandbox", "allow-scripts");
+frame.referrerPolicy = "no-referrer";
+frame.src = {{.Viewer}};
+loading.hidden = false;
+document.getElementById("main").prepend(frame);
+
+read().then(function(bytes){
+  clearMark();
+  return ready.then(function(){
+    if (done) return;
+    done = true;
+    // The frame's origin is opaque, so only "*" names it.
+    frame.contentWindow.postMessage({format: {{.Format}}, bytes: bytes}, "*", [bytes]);
+    loading.hidden = true;
+  });
+}).catch(function(){
+  if (done) return;
+  if ({{.Protected}} && !marked() && setMark()) { location.replace(again.href); return; }
+  clearMark();
+  show("stopped");
+});
+})();
+</script>{{end}}
+</body>
+</html>

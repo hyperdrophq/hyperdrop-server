@@ -49,6 +49,7 @@ var byteRoutes = map[string]string{
 	"GET /f/{fileKey}/status":   "none",
 	"GET /thumb/{id}/{slug}":    "none",
 	"GET /card/{id}/poster.jpg": "none",
+	"GET /model-viewer":         "none",
 	"GET /card.png":             "none",
 	"GET /card-video.png":       "none",
 	"GET /favicon.ico":          "none",

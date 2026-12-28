@@ -190,6 +190,18 @@ func PagePlayable(mimeType string) bool {
 	return galleryPlayable[mt] && (strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "audio/"))
 }
 
+// models are the 3D formats the model viewer opens
+// (platforms/model-viewer).
+var models = map[string]bool{
+	".stl": true, ".3mf": true, ".obj": true, ".ply": true,
+	".glb": true, ".gltf": true, ".usdz": true,
+}
+
+// IsModel reports whether the model viewer opens a file of this name. The name
+// decides, never the MIME type: mime tables disagree about these formats (one
+// calls .obj a drawing program's), and an ASCII STL sniffs as plain text.
+func IsModel(name string) bool { return models[strings.ToLower(path.Ext(name))] }
+
 // textish are the non-text/* types whose bytes are still markup, source or
 // data. An allowlist, deliberately: a denylist would compress every new
 // binary type someone invents, and being wrong that way costs CPU on both

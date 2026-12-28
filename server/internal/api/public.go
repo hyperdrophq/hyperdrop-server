@@ -446,6 +446,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	who := h.publicReader(r, v)
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
+	if rt.inline && mimetype.IsModel(f.Path) {
+		h.allowModelPage(w, r)
+	}
 	if v.LiveShare {
 		h.serveLiveShareFile(w, r, v, f, inline, who)
 		return

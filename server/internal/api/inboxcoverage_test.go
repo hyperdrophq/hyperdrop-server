@@ -87,6 +87,7 @@ var routeExposure = map[string]inboxExposure{
 	"GET /app":                                            notShareScoped,
 	"GET /app/{path...}":                                  notShareScoped,
 	"GET /card-video.png":                                 notShareScoped,
+	"GET /model-viewer":                                   notShareScoped,
 	"GET /card.png":                                       notShareScoped,
 	"GET /favicon.ico":                                    notShareScoped,
 	"GET /icon.svg":                                       notShareScoped,

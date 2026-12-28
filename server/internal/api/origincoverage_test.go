@@ -73,6 +73,7 @@ var routeOrigins = map[string]originClass{
 	"/favicon.ico":                   anyHost,
 	"/icon.svg":                      anyHost,
 	"/apple-touch-icon.png":          anyHost,
+	"/model-viewer":                  anyHost,
 	"/card.png":                      anyHost,
 	"/card-video.png":                anyHost,
 	"/card/{id}/poster.jpg":          anyHost,

@@ -188,12 +188,20 @@ func (h *handler) reaccessBounce(w http.ResponseWriter, r *http.Request, v share
 
 // reaccessNext is where the re-access route sends the visitor: next, marked
 // with reaccessMark, when it names one of the share's own routes on the file
-// origin (unlockNext, then isPayloadPath); the share's page otherwise.
+// origin (unlockNext, then isPayloadPath). A model page of the share, whose
+// Try again renews the file origin's cookie this way, is answered unmarked: it
+// is on the app origin. Anything else is the share's page.
 func reaccessNext(raw, id string) string {
 	fallback := "/share/" + id
 	next := unlockNext(raw, id, fallback)
 	u, err := url.Parse(next)
-	if next == fallback || err != nil || !isPayloadPath(u.Path) {
+	if next == fallback || err != nil {
+		return fallback
+	}
+	if slug := u.Query().Get("model"); u.Path == fallback && slug != "" {
+		return modelAddress(id, slug)
+	}
+	if !isPayloadPath(u.Path) {
 		return fallback
 	}
 	q := u.Query()

@@ -133,6 +133,13 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			h.auditTransfer(r, auditlog.ActShareOpened, v, nil, h.publicReader(r, v), nil)
 		}
 	}
+	// ?model=<slug> is one model of the share in its viewer, the address a
+	// file list gives a model's row. Ahead of the kinds below: it names its
+	// file whatever the share's own link opens.
+	if slug := query.Get("model"); slug != "" {
+		h.modelFilePage(w, r, p, slug, opened)
+		return
+	}
 	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.
@@ -174,7 +181,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// and already won. A later page of a listing is never this answer.
 	//
 	// A browser opening a video or audio file in a tab gets the player page
-	// at this address instead (playsInPage). Whatever embeds, fetches or
+	// at this address instead (playsInPage), and a 3D model the model page. Whatever embeds, fetches or
 	// downloads the link keeps the redirect, so the answer varies with the
 	// headers that tell the two apart.
 	if after == "" && !v.Listing {
@@ -187,6 +194,10 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			opened()
 			addVary(w, "Sec-Fetch-Mode")
 			addVary(w, "Sec-Fetch-Dest")
+			if documentNavigation(r) && h.modelShows(v, f) {
+				h.modelPage(w, r, v, f, false)
+				return
+			}
 			if h.playsInPage(r, v, f) {
 				h.playerPage(w, r, v, f)
 				return
@@ -257,8 +268,12 @@ func (h *handler) folderPageOf(p *publicShare, dir, after string, filesFlag bool
 	for _, c := range children {
 		if !c.dir {
 			f := c.file
+			view := h.payloadURL(viewURL(p.v, f))
+			if h.modelShows(p.v, f) {
+				view = modelHref(id, f)
+			}
 			page.Files = append(page.Files, listingFile{Name: c.name,
-				View: h.payloadURL(viewURL(p.v, f)), Down: h.payloadURL(downloadURL(p.v, f)),
+				View: view, Down: h.payloadURL(downloadURL(p.v, f)),
 				Size: humanSize(f.Size)})
 			continue
 		}

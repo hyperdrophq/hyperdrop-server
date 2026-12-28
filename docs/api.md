@@ -2682,6 +2682,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /login/{id}/start`, `GET /login/{id}/callback` | A company login's sign-in, on `<domain>` only: [§ Signing a browser in with a company login](#signing-a-browser-in-with-a-company-login). |
 | `POST /login/{id}/acs`, `GET /login/{id}/metadata` | A SAML company login's ACS and service provider metadata, on `<domain>` only: [§ SAML](#saml). |
 | `/scim/v2/...` | A company login's SCIM endpoint, on `<domain>` only and behind its SCIM token: [§ SCIM provisioning](#scim-provisioning). |
+| `GET /model-viewer` | The 3D model viewer the page of a model frames (`GET /share/{id}?model=<slug>`, or `GET /share/{id}` of a share holding one model, in a browser tab): static, under `Content-Security-Policy: sandbox allow-scripts`. |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
 | `GET /favicon.ico`, `GET /icon.svg`, `GET /apple-touch-icon.png` | The tab icon and the 512 px app icon every page links (`<link rel="apple-touch-icon" sizes="512x512">`, which iOS takes for a home-screen icon and for the lock screen's artwork while a page plays sound): static, `Cache-Control: public, max-age=604800`, with an ETag. |
@@ -3280,6 +3281,7 @@ administrator.
 | `GET /favicon.ico` | none | [Public routes](#the-routes) |
 | `GET /icon.svg` | none | [Public routes](#the-routes) |
 | `GET /apple-touch-icon.png` | none | [Public routes](#the-routes) |
+| `GET /model-viewer` | none | [Public routes](#the-routes) |
 | `GET /card.png` | none | [Public routes](#the-routes) |
 | `GET /card-video.png` | none | [Public routes](#the-routes) |
 | `GET /card/{id}/poster.jpg` | none | [Public routes](#the-routes) |

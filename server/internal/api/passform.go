@@ -315,7 +315,14 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		if r.Header.Get("Sec-Fetch-Mode") == "navigate" {
 			return true
 		}
-		// The scripted fetches the FILE origin honours: its own waiting
+		// The model page, on the app origin, reads a file's bytes to show
+		// them. The browser writes the Origin, no upload is ever served on
+		// the app origin, and only a model's answer is readable there
+		// (allowModelPage).
+		if strings.HasPrefix(r.URL.Path, "/view/") && h.askedByAppPage(r) {
+			return true
+		}
+		// The other scripted fetches the FILE origin honours: its own waiting
 		// page polling /share/{id}/status, or /f/{fileKey}/status for a file
 		// link. That page is OURS (a pending payload link renders it right
 		// there), the response is progress metadata, never payload bytes,

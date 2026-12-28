@@ -154,7 +154,10 @@ func newScriptNonce() string {
 //     named whichever one the form rendered on.
 //
 // Without the split there is one origin, 'self'.
-func pageCSP(o Origins, f pageFraming, nonce string) string {
+//
+// A model page alone also frames the model viewer and reads the model from the
+// file origin (modelpage.go).
+func pageCSP(o Origins, f pageFraming, nonce string, model bool) string {
 	served := "'self'"
 	if o.Split() {
 		served += " https://" + o.App + " https://" + o.File
@@ -164,7 +167,14 @@ func pageCSP(o Origins, f pageFraming, nonce string) string {
 		csp += "; script-src 'nonce-" + nonce + "'"
 	}
 	csp += "; style-src 'unsafe-inline'; img-src " + served + "; media-src " + served +
-		"; connect-src 'self'; base-uri 'none'; form-action " + served
+		"; connect-src 'self'"
+	if model {
+		if o.Split() {
+			csp += " https://" + o.File
+		}
+		csp += "; frame-src 'self'"
+	}
+	csp += "; base-uri 'none'; form-action " + served
 	if f == unframed {
 		csp += "; frame-ancestors 'none'"
 	}
@@ -185,12 +195,13 @@ func pageCSP(o Origins, f pageFraming, nonce string) string {
 func (h *handler) renderPage(w http.ResponseWriter, f pageFraming, status int, noStore bool, tmpl *template.Template, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
+	_, model := data.(*modelData)
 	nonce := ""
 	if p, ok := data.(scriptedPage); ok {
 		nonce = newScriptNonce()
 		p.setScriptNonce(nonce)
 	}
-	w.Header().Set("Content-Security-Policy", pageCSP(h.origins(), f, nonce))
+	w.Header().Set("Content-Security-Policy", pageCSP(h.origins(), f, nonce, model))
 	if f == unframed {
 		w.Header().Set("X-Frame-Options", "DENY")
 	}

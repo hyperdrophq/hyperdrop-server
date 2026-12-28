@@ -574,6 +574,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /favicon.ico", serveIcon(iconICO, "image/x-icon"))
 	mux.HandleFunc("GET /icon.svg", serveIcon(iconSVG, "image/svg+xml"))
 	mux.HandleFunc("GET /apple-touch-icon.png", serveIcon(iconTouch, "image/png"))
+	mux.HandleFunc("GET /model-viewer", compressText(serveModelViewer))
 	mux.HandleFunc("GET /card.png", h.ogImage)
 	mux.HandleFunc("GET /card-video.png", h.ogVideoImage)
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
