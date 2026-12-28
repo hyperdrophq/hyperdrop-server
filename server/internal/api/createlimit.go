@@ -83,34 +83,43 @@ func (l *createLimiter) exhausted(key string, now time.Time) (retryAfter time.Du
 func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	b, perSecond := l.bucketLocked(user, now)
+	if b == nil {
+		return 0, true
+	}
+	if b.tokens < 1 {
+		wait := time.Duration((1 - b.tokens) / perSecond * float64(time.Second))
+		return max(wait, time.Second), false
+	}
+	b.tokens--
+	return 0, true
+}
+
+// bucketLocked is key's bucket refilled to now, made full when the key has
+// none, and the refill rate in tokens a second. It answers nil for a new key
+// when the limiter already tracks maxKeys even after a prune: that key is
+// not limited. The caller holds l.mu.
+func (l *createLimiter) bucketLocked(key string, now time.Time) (b *createBucket, perSecond float64) {
 	l.pruneLocked(now)
 
-	b := l.byUser[user]
+	b = l.byUser[key]
 	if b == nil {
 		if len(l.byUser) >= l.maxKeys {
 			l.lastPrune = time.Time{}
 			l.pruneLocked(now)
 			if len(l.byUser) >= l.maxKeys {
-				return 0, true
+				return nil, 0
 			}
 		}
 		b = &createBucket{tokens: l.burst, last: now}
-		l.byUser[user] = b
+		l.byUser[key] = b
 	}
-	perSecond := l.perHour / 3600
+	perSecond = l.perHour / 3600
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.tokens = min(b.tokens+elapsed*perSecond, l.burst)
 		b.last = now
 	}
-	if b.tokens < 1 {
-		wait := time.Duration((1 - b.tokens) / perSecond * float64(time.Second))
-		if wait < time.Second {
-			wait = time.Second
-		}
-		return wait, false
-	}
-	b.tokens--
-	return 0, true
+	return b, perSecond
 }
 
 // reserve spends one token for key, taking it ahead of the refill when the
@@ -125,24 +134,9 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 func (l *createLimiter) reserve(key string, now time.Time, maxWait time.Duration, maxWaiting int) (wait time.Duration, release func(served bool), retryAfter time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pruneLocked(now)
-
-	b := l.byUser[key]
+	b, perSecond := l.bucketLocked(key, now)
 	if b == nil {
-		if len(l.byUser) >= l.maxKeys {
-			l.lastPrune = time.Time{}
-			l.pruneLocked(now)
-			if len(l.byUser) >= l.maxKeys {
-				return 0, nil, 0, true
-			}
-		}
-		b = &createBucket{tokens: l.burst, last: now}
-		l.byUser[key] = b
-	}
-	perSecond := l.perHour / 3600
-	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens = min(b.tokens+elapsed*perSecond, l.burst)
-		b.last = now
+		return 0, nil, 0, true
 	}
 	if b.tokens >= 1 {
 		b.tokens--
