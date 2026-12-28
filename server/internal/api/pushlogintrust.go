@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"hyperdrop/core/loginnotice"
@@ -56,18 +55,11 @@ func (p *pusher) loginTrustPass(ctx context.Context) (complete bool) {
 		p.logEvery("login-trust", "push: company-login trust changes: %v", err)
 		return false
 	}
-	raw, stored, err := p.db.PushState(pushStateServer, pushStateLoginTrust)
+	mem, known, unreadable, err := p.sentMemory(pushStateLoginTrust)
 	if err != nil {
 		p.logEvery("login-trust-state", "push: company-login trust memory: %v", err)
 		return false
 	}
-	var mem sentKeys
-	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
-	if !parsed {
-		mem = sentKeys{}
-	}
-	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
-	unreadable := stored && !parsed
 	var fresh []loginnotice.TrustNotice
 	for _, n := range notices {
 		if !mem.note(n.Key) && (known || !unreadable && now.Sub(n.At) <= pushAbsence) {

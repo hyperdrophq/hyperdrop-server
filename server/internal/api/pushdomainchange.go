@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -46,22 +45,15 @@ func (p *pusher) domainChangePass(ctx context.Context) (complete bool) {
 	if p.domainChanges == nil {
 		return true
 	}
-	raw, stored, err := p.db.PushState(pushStateServer, pushStateDomainChange)
-	if err != nil {
-		p.logEvery("domain-change-state", "push: domain-change memory: %v", err)
-		return false
-	}
-	var mem sentKeys
-	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
-	if !parsed {
-		mem = sentKeys{}
-	}
-	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
 	// Without trusted memory a change older than pushAbsence is backlog and
 	// is only recorded; a newer one is news (a domain changed at boot, or
 	// between boot and the first pass) and is sent. Memory stored but
 	// unreadable sends nothing.
-	unreadable := stored && !parsed
+	mem, known, unreadable, err := p.sentMemory(pushStateDomainChange)
+	if err != nil {
+		p.logEvery("domain-change-state", "push: domain-change memory: %v", err)
+		return false
+	}
 	now := p.now()
 	var fresh []domainconn.ChangeNotice
 	for _, n := range p.domainChanges() {

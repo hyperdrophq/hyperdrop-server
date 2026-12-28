@@ -460,6 +460,25 @@ type sentKeys struct {
 	Sent []string `json:"sent"`
 }
 
+// sentMemory reads the server-wide memory of kind. mem is the keys already
+// pushed, empty when none is stored or what is stored does not parse. known
+// reports that mem holds everything sent: it parsed, and the pusher has not
+// come back from an absence without recording since (loadState's answer for
+// the same row). What was sent is kept either way, so a key pushed before
+// an absence is not pushed again when it is next due. unreadable reports a
+// stored memory that did not parse.
+func (p *pusher) sentMemory(kind string) (mem sentKeys, known, unreadable bool, err error) {
+	raw, stored, err := p.db.PushState(pushStateServer, kind)
+	if err != nil {
+		return sentKeys{}, false, false, err
+	}
+	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
+	if !parsed {
+		mem = sentKeys{}
+	}
+	return mem, parsed && !(p.amnesia && !p.recorded[pushStateServer]), stored && !parsed, nil
+}
+
 // note remembers key as the newest and reports whether it was already there.
 // A key still due moves to the end, so recordSent's bound evicts only keys no
 // longer due.

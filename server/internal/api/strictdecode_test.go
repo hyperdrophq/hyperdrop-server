@@ -16,18 +16,14 @@ var lenientDecodes = map[string]struct {
 	count int
 	why   string
 }{
-	"connectivity.go":     {1, "the names registry's availability answer, passed through to the client"},
-	"responselog.go":      {1, "this server's own response, read back for the log"},
-	"pusher.go":           {1, "the pusher's own memory, read back from the database"},
-	"pushupdate.go":       {1, "the server-update reminders already sent, read back from the database"},
-	"pushsignin.go":       {1, "the phone sign-ins already announced, read back from the database"},
-	"pushdomainchange.go": {1, "the address changes already pushed, read back from the database"},
-	"pushlogin.go":        {1, "the company-login outages already pushed, read back from the database"},
-	"pushlogintrust.go":   {1, "the company-login trust changes already pushed, read back from the database"},
-	"pushaudit.go":        {2, "the audit notice and the lowered retention already pushed, read back from the database"},
-	"auditswitch.go":      {1, "the pending audit-log retention, read back from the server's settings"},
-	"agentauth.go":        {2, "a client id this server signed, read back; and an OAuth client registration, whose standard fields this server need not know"},
-	"mcp.go":              {6, "JSON-RPC from an AI app, whose protocol lets a client send fields a server ignores; and this server's own answers, read back by a tool"},
+	"connectivity.go": {1, "the names registry's availability answer, passed through to the client"},
+	"responselog.go":  {1, "this server's own response, read back for the log"},
+	"pusher.go":       {2, "the pusher's own memory, and the keys a server-wide pass already pushed (server-update reminders, address changes, company-login outages and trust changes), read back from the database"},
+	"pushsignin.go":   {1, "the phone sign-ins already announced, read back from the database"},
+	"pushaudit.go":    {2, "the audit notice and the lowered retention already pushed, read back from the database"},
+	"auditswitch.go":  {1, "the pending audit-log retention, read back from the server's settings"},
+	"agentauth.go":    {2, "a client id this server signed, read back; and an OAuth client registration, whose standard fields this server need not know"},
+	"mcp.go":          {6, "JSON-RPC from an AI app, whose protocol lets a client send fields a server ignores; and this server's own answers, read back by a tool"},
 }
 
 // A JSON request body decoded leniently drops a field this server does not
