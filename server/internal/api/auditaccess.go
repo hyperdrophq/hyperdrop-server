@@ -26,12 +26,7 @@ type access struct {
 // like any other reader, by its credential if it carries one, since its
 // User-Agent is the client's to choose; its cards are answered before this
 // is asked. With the log off it is the zero reader at once.
-func (h *handler) publicReader(r *http.Request, v shareView) reader {
-	if !h.auditLog.On() {
-		return reader{}
-	}
-	return h.readerOf(r, v)
-}
+func (h *handler) publicReader(r *http.Request, v shareView) reader { return h.readerOf(r, v) }
 
 // fileAction is the action a read of one file through route is: a Live
 // Share's file is relayed, any other file is viewed on an inline route (/view,
