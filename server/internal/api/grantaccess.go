@@ -180,12 +180,7 @@ func (h *handler) grantHolderViews(sessionID string, v shareView) (string, bool)
 		}
 		return "", false
 	}
-	var sess metadb.Token
-	for _, tok := range u.Tokens {
-		if tok.ID == sessionID {
-			sess = tok
-		}
-	}
+	sess := tokenByID(u, sessionID)
 	if sess.ID == "" || h.twoFactorRestricted(u, sess) || !h.grantViews(v, name) {
 		return "", false
 	}

@@ -188,12 +188,7 @@ func (h *handler) auditRevoked(r *http.Request, u metadb.User, callerID string, 
 		return
 	}
 	for _, id := range ids {
-		label := ""
-		for _, tok := range u.Tokens {
-			if tok.ID == id {
-				label = tok.Label
-			}
-		}
+		label := tokenByID(u, id).Label
 		action := auditlog.ActDeviceRevoked
 		if id == callerID {
 			action = auditlog.ActSignOut

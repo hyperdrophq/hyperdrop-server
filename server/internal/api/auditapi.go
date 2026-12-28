@@ -390,12 +390,7 @@ func (h *handler) auditTicketHolder(raw string) (metadb.User, metadb.Token, audi
 		}
 		return refuse()
 	}
-	var tok metadb.Token
-	for _, t := range u.Tokens {
-		if t.ID == k.tokenID {
-			tok = t
-		}
-	}
+	tok := tokenByID(u, k.tokenID)
 	if !u.IsAdmin() || tok.ID == "" || h.twoFactorRestricted(u, tok) {
 		return refuse()
 	}
