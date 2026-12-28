@@ -96,14 +96,9 @@ func (p *page) missingDataText() string {
 	return lockedText
 }
 
-// rescueDir resolves the data folder the rescue runs against.
-func (p *page) rescueDir() (string, bool) {
-	return p.dataDir()
-}
-
 // serveAdmins answers {"admins": [...]}, the volume's administrators.
 func (p *page) serveAdmins(w http.ResponseWriter, r *http.Request, user string) {
-	dir, ok := p.rescueDir()
+	dir, ok := p.dataDir()
 	if !ok {
 		writeError(w, http.StatusConflict, p.missingDataText())
 		return
@@ -126,7 +121,7 @@ func (p *page) serveRescue(w http.ResponseWriter, r *http.Request, user string) 
 		writeError(w, http.StatusBadRequest, badRequestText)
 		return
 	}
-	dir, ok := p.rescueDir()
+	dir, ok := p.dataDir()
 	if !ok {
 		writeError(w, http.StatusConflict, p.missingDataText())
 		return
@@ -181,7 +176,7 @@ func (p *page) Rescue(req RescueRequest, svc Service, clk Clock) LastChange {
 	failed := func(reason string) LastChange {
 		return p.record(LastChange{State: "failed", Reason: reason, At: clk.Now().Unix(), Job: rescueJobKind})
 	}
-	dir, ok := p.rescueDir()
+	dir, ok := p.dataDir()
 	if !ok {
 		return failed(p.missingDataText())
 	}

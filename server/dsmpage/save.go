@@ -157,8 +157,8 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 	if p.moveHeld(w) {
 		return
 	}
-	req, err := decodeSettings(w, r)
-	if err != nil {
+	var req SettingsRequest
+	if decodeBody(w, r, &req) != nil {
 		writeError(w, http.StatusBadRequest, badRequestText)
 		return
 	}
@@ -218,12 +218,6 @@ func (p *page) takeChangeLock(w http.ResponseWriter) (*os.File, bool) {
 		return nil, false
 	}
 	return lock, true
-}
-
-// decodeSettings reads the settings request.
-func decodeSettings(w http.ResponseWriter, r *http.Request) (SettingsRequest, error) {
-	var req SettingsRequest
-	return req, decodeBody(w, r, &req)
 }
 
 // decodeBody reads exactly one JSON object of v's known fields from a body
