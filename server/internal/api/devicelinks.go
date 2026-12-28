@@ -223,10 +223,7 @@ func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
-	}
+	var req stepUpCreds
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}

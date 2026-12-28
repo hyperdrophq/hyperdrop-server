@@ -311,10 +311,7 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 // checked too. It lets the session make admin changes for webElevateFor,
 // each asking nothing more.
 func (h *handler) webElevate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		TOTP            string `json:"totp"`
-	}
+	var req stepUpCreds
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
