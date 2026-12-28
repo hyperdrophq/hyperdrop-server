@@ -350,10 +350,15 @@ func (u upkeep) background(fn func()) {
 
 // wait answers once every goroutine background started has returned, true,
 // or once limit has passed with one still running, false.
-func (u upkeep) wait(limit time.Duration) bool {
+func (u upkeep) wait(limit time.Duration) bool { return finishesWithin(u.bg.Wait, limit) }
+
+// finishesWithin runs fn on its own goroutine and answers once it has
+// returned, true, or once limit has passed with it still running, false; fn
+// then goes on alone.
+func finishesWithin(fn func(), limit time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		u.bg.Wait()
+		fn()
 		close(done)
 	}()
 	t := time.NewTimer(limit)
@@ -376,16 +381,7 @@ var auditCloseLimit = 5 * time.Second
 // most auditCloseLimit; a close still running then goes on alone, and the
 // entries it holds are lost with the process, which the log says.
 func closeAuditLog(closeLog func()) {
-	done := make(chan struct{})
-	go func() {
-		closeLog()
-		close(done)
-	}()
-	t := time.NewTimer(auditCloseLimit)
-	defer t.Stop()
-	select {
-	case <-done:
-	case <-t.C:
+	if !finishesWithin(closeLog, auditCloseLimit) {
 		log.Printf("shutdown: the audit log did not close within %s; its queued entries are lost", bootDuration(auditCloseLimit))
 	}
 }
