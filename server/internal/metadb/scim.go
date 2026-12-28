@@ -488,11 +488,10 @@ func scanSCIMUser(row interface{ Scan(...any) error }, extra ...any) (SCIMUser, 
 	return u, nil
 }
 
-// scimUserWhere reads the one user of the login the condition selects, or
-// answers ErrNoSuchSCIM. where names the row as s.
-func scimUserWhere(tx *sql.Tx, providerID, where string, args ...any) (SCIMUser, error) {
-	u, err := scanSCIMUser(tx.QueryRow(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND `+where,
-		append([]any{providerID}, args...)...))
+// scimUserByID reads the user id of the login, or answers ErrNoSuchSCIM.
+func scimUserByID(tx *sql.Tx, providerID, id string) (SCIMUser, error) {
+	u, err := scanSCIMUser(tx.QueryRow(`SELECT `+scimUserCols+scimUserFrom+` WHERE s.provider_id = ? AND s.id = ?`,
+		providerID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SCIMUser{}, ErrNoSuchSCIM
 	}
@@ -514,9 +513,15 @@ func scimSubjectTaken(tx *sql.Tx, providerID, except, value string) error {
 	if value == "" {
 		return nil
 	}
+	return scimHeldTx(tx, `SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND subject = ? AND id <> ?)`,
+		providerID, value, except)
+}
+
+// scimHeldTx refuses ErrSCIMUniqueness when query, an EXISTS over the
+// login's rows, answers true. Runs inside tx.
+func scimHeldTx(tx *sql.Tx, query string, args ...any) error {
 	var taken bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND subject = ? AND id <> ?)`,
-		providerID, value, except).Scan(&taken); err != nil {
+	if err := tx.QueryRow(query, args...).Scan(&taken); err != nil {
 		return err
 	}
 	if taken {
@@ -530,19 +535,15 @@ func scimSubjectTaken(tx *sql.Tx, providerID, except, value string) error {
 // its subject in's value of the login's match (scimSubjectTaken). Runs
 // inside tx.
 func scimUserTaken(tx *sql.Tx, l scimLogin, providerID, except string, in SCIMUserInput) error {
-	var taken bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND user_name_fold = ? AND id <> ?)`,
-		providerID, scimFold(in.UserName), except).Scan(&taken); err != nil {
+	if err := scimHeldTx(tx, `SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND user_name_fold = ? AND id <> ?)`,
+		providerID, scimFold(in.UserName), except); err != nil {
 		return err
 	}
-	if !taken && in.ExternalID != "" {
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND external_id = ? AND id <> ?)`,
-			providerID, in.ExternalID, except).Scan(&taken); err != nil {
+	if in.ExternalID != "" {
+		if err := scimHeldTx(tx, `SELECT EXISTS (SELECT 1 FROM scim_users WHERE provider_id = ? AND external_id = ? AND id <> ?)`,
+			providerID, in.ExternalID, except); err != nil {
 			return err
 		}
-	}
-	if taken {
-		return ErrSCIMUniqueness
 	}
 	value := in.ExternalID
 	if l.match == SCIMMatchUserName {
@@ -664,7 +665,7 @@ func (db *DB) SCIMCreateUser(providerID string, in SCIMUserInput, now time.Time,
 				return err
 			}
 		}
-		u, err = scimUserWhere(tx, providerID, `s.id = ?`, next.ID)
+		u, err = scimUserByID(tx, providerID, next.ID)
 		return err
 	})
 	if err != nil {
@@ -682,8 +683,8 @@ func (db *DB) notifyEffect(eff SCIMEffect) {
 	}
 }
 
-// writeSCIMUser inserts u as a row of the login, or with update rewrites the
-// row it names. Runs inside tx.
+// writeSCIMUser stores u as a row of the login: with insert a new row,
+// otherwise a rewrite of the row u.ID names. Runs inside tx.
 func writeSCIMUser(tx *sql.Tx, providerID string, u SCIMUser, insert bool) error {
 	args := []any{nullIfEmpty(u.ExternalID), u.UserName, scimFold(u.UserName), nullIfEmpty(u.DisplayName),
 		nullIfEmpty(u.GivenName), nullIfEmpty(u.FamilyName), nullIfEmpty(u.Formatted), nullIfEmpty(u.Email), u.Active,
@@ -721,7 +722,7 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 		if err != nil {
 			return err
 		}
-		prev, err := scimUserWhere(tx, providerID, `s.id = ?`, id)
+		prev, err := scimUserByID(tx, providerID, id)
 		if err != nil {
 			return err
 		}
@@ -754,7 +755,7 @@ func (db *DB) SCIMUpdateUser(providerID, id string, change func(*SCIMUserInput) 
 				return err
 			}
 		}
-		u, err = scimUserWhere(tx, providerID, `s.id = ?`, id)
+		u, err = scimUserByID(tx, providerID, id)
 		return err
 	})
 	if err != nil {
@@ -780,7 +781,7 @@ func (db *DB) SCIMDeleteUser(providerID, id string, now time.Time, held SCIMHeld
 		if err != nil {
 			return err
 		}
-		prev, err := scimUserWhere(tx, providerID, `s.id = ?`, id)
+		prev, err := scimUserByID(tx, providerID, id)
 		if err != nil {
 			return err
 		}
@@ -825,7 +826,7 @@ func (db *DB) SCIMUser(providerID, id string) (u SCIMUser, err error) {
 		return SCIMUser{}, ErrNoSuchSCIM
 	}
 	err = db.read(func(tx *sql.Tx) error {
-		u, err = scimUserWhere(tx, providerID, `s.id = ?`, id)
+		u, err = scimUserByID(tx, providerID, id)
 		return err
 	})
 	return u, err
@@ -1104,15 +1105,8 @@ func checkSCIMGroupInput(in SCIMGroupInput) error {
 // scimGroupTaken refuses ErrSCIMUniqueness when a group of the login other
 // than except holds displayName, folded. Runs inside tx.
 func scimGroupTaken(tx *sql.Tx, providerID, except, displayName string) error {
-	var taken bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM scim_groups WHERE provider_id = ? AND display_fold = ? AND id <> ?)`,
-		providerID, scimFold(displayName), except).Scan(&taken); err != nil {
-		return err
-	}
-	if taken {
-		return ErrSCIMUniqueness
-	}
-	return nil
+	return scimHeldTx(tx, `SELECT EXISTS (SELECT 1 FROM scim_groups WHERE provider_id = ? AND display_fold = ? AND id <> ?)`,
+		providerID, scimFold(displayName), except)
 }
 
 // setSCIMMembers makes the members of the group id of the login exactly the
