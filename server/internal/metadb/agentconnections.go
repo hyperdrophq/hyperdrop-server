@@ -74,14 +74,10 @@ func mintAgentConnectionTx(tx *sql.Tx, name, label, method string, end *time.Tim
 	if err := refuseSignInOff(tx, name); err != nil {
 		return "", "", err
 	}
-	var expires any
-	if end != nil {
-		expires = toNS(*end)
-	}
 	raw, id = AgentTokenPrefix+randomHex(32), randomHex(8)
 	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, kind, idle_until, expires_at, sign_in_method)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, name, AgentTokenHash(raw), clampLabel(label), toNS(secs(now)), TokenKindAgent, toNS(collectBy), expires, method); err != nil {
+		id, name, AgentTokenHash(raw), clampLabel(label), toNS(secs(now)), TokenKindAgent, toNS(collectBy), toNSPtr(end), method); err != nil {
 		return "", "", err
 	}
 	return raw, id, trimTokens(tx, name, now, []string{id})
