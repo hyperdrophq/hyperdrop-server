@@ -45,8 +45,7 @@ func runCheck(cmd, dataDir string, reportOK bool) int {
 	}
 	defer db.Close()
 	if err := db.Check(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", cmd, err)
-		return 1
+		return failed(cmd, err)
 	}
 	if reportOK {
 		fmt.Println("ok")
@@ -59,8 +58,7 @@ func runCheck(cmd, dataDir string, reportOK bool) int {
 func openVolume(verb, dataDir string) (*metadb.DB, int) {
 	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
-		return nil, 1
+		return nil, failed(verb, err)
 	}
 	return db, 0
 }
@@ -73,8 +71,7 @@ func openExistingVolume(verb, dataDir string) (*metadb.DB, int) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, 0
 		}
-		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
-		return nil, 1
+		return nil, failed(verb, err)
 	}
 	return openVolume(verb, dataDir)
 }
@@ -124,8 +121,7 @@ func runLogs(dataDir string, args []string) int {
 	}
 	out, err := logfile.Tail(filepath.Join(dataDir, "logs"), tail)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "logs: %v\n", err)
-		return 1
+		return failed("logs", err)
 	}
 	os.Stdout.Write(out)
 	return 0
@@ -156,8 +152,7 @@ func runResetAdmin(dataDir, name, seed string) int {
 	defer db.Close()
 	got, err := db.ResetAdmin(name, password)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "resetadmin:", err)
-		return 1
+		return failed("resetadmin", err)
 	}
 	operatorAudit(dataDir, db, auditlog.ActPasswordReset, got, nil)
 	fmt.Printf("admin password reset for %s\n", got)
@@ -191,14 +186,12 @@ func runAdmins(dataDir string, args []string) int {
 	defer db.Close()
 	names, err := db.AdminNames()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
-		return 1
+		return failed("admins", err)
 	}
 	var identities map[string][]metadb.AccountIdentity
 	if long {
 		if identities, err = db.AccountIdentities(names...); err != nil {
-			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
-			return 1
+			return failed("admins", err)
 		}
 	}
 	now := time.Now()
@@ -209,8 +202,7 @@ func runAdmins(dataDir string, args []string) int {
 		}
 		u, err := db.User(n)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
-			return 1
+			return failed("admins", err)
 		}
 		if long {
 			fmt.Printf("%s\t%s\t%s\n", n, standing(u, now), longFields(u, identities[n]))
@@ -254,6 +246,13 @@ func oneField(s string) string {
 	}, s)
 }
 
+// failed prints err as verb's failure, "<verb>: <err>" on standard error,
+// and answers exit status 1.
+func failed(verb string, err error) int {
+	fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
+	return 1
+}
+
 // onOff is a switch as the operator subcommands print it: "on" or "off".
 func onOff(on bool) string {
 	if on {
@@ -294,14 +293,12 @@ func runAccounts(dataDir string, args []string) int {
 	defer db.Close()
 	users, err := db.Users()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
-		return 1
+		return failed("accounts", err)
 	}
 	var identities map[string][]metadb.AccountIdentity
 	if long {
 		if identities, err = db.AccountIdentities(); err != nil {
-			fmt.Fprintf(os.Stderr, "accounts: %v\n", err)
-			return 1
+			return failed("accounts", err)
 		}
 	}
 	now := time.Now()
@@ -379,8 +376,7 @@ func runSetPassword(dataDir string, args []string, seed string) int {
 		fmt.Fprintln(os.Stderr, "setpassword: sign-in-off: Sign-in is off for this account. Turn it back on first.")
 		return 1
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "setpassword: %v\n", err)
-		return 1
+		return failed("setpassword", err)
 	}
 	operatorAudit(dataDir, db, auditlog.ActPasswordReset, account, nil)
 	fmt.Println("SETPASSWORD-DONE")
@@ -422,12 +418,10 @@ func runAutoUpdate(dataDir string, args []string) int {
 	if set {
 		was, err := selfupdate.AutoIn(db)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
-			return 1
+			return failed("auto-update", err)
 		}
 		if err := selfupdate.Switch(db, on); err != nil {
-			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
-			return 1
+			return failed("auto-update", err)
 		}
 		if was != on {
 			operatorAudit(dataDir, db, auditlog.ActSettingChanged, "",
@@ -436,8 +430,7 @@ func runAutoUpdate(dataDir string, args []string) int {
 	}
 	on, err := selfupdate.AutoIn(db)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
-		return 1
+		return failed("auto-update", err)
 	}
 	fmt.Println(onOff(on))
 	if official != "true" {
@@ -472,14 +465,12 @@ func runAuditLog(dataDir string, args []string) int {
 	defer db.Close()
 	if args[0] != "status" {
 		if err := api.SetAuditLogSwitch(db, args[0] == "on", time.Now()); err != nil {
-			fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
-			return 1
+			return failed("audit-log", err)
 		}
 	}
 	on, err := api.AuditLogOn(db)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "audit-log: %v\n", err)
-		return 1
+		return failed("audit-log", err)
 	}
 	fmt.Println(onOff(on))
 	return 0
@@ -531,8 +522,7 @@ func runSignOutAll(dataDir string) int {
 		defer db.Close()
 		var err error
 		if n, err = db.SignOutCompanyAccounts(); err != nil {
-			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-			return 1
+			return failed("company-login", err)
 		}
 		operatorAudit(dataDir, db, auditlog.ActCompanySignOutAll, "", auditlog.SignedOut{N: n})
 	}
@@ -546,8 +536,7 @@ func runSignOutAll(dataDir string) int {
 func openLoginUnlock(code string) (loginunlock.Statement, int) {
 	keys, err := operatorUnlockKeys()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-		return loginunlock.Statement{}, 1
+		return loginunlock.Statement{}, failed("company-login", err)
 	}
 	st, err := loginunlock.Open(strings.TrimSpace(code), keys)
 	switch {
@@ -581,8 +570,7 @@ func runLoginUnlock(dataDir, code string) int {
 	}
 	defer db.Close()
 	if err := db.SetLoginUnlockCode(strings.TrimSpace(code)); err != nil {
-		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-		return 1
+		return failed("company-login", err)
 	}
 	operatorAudit(dataDir, db, auditlog.ActLoginUnlocked, "", nil)
 	fmt.Println("holds a code for", st.Domain)
@@ -600,8 +588,7 @@ func runLoginLock(dataDir string) int {
 	if db != nil {
 		defer db.Close()
 		if err := db.ClearLoginUnlockCode(); err != nil {
-			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-			return 1
+			return failed("company-login", err)
 		}
 		operatorAudit(dataDir, db, auditlog.ActLoginLocked, "", nil)
 	}
@@ -623,14 +610,12 @@ func runLoginUnlockStatus(dataDir string) int {
 		defer db.Close()
 		var err error
 		if code, err = db.LoginUnlockCode(); err != nil {
-			fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-			return 1
+			return failed("company-login", err)
 		}
 	}
 	keys, err := operatorUnlockKeys()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "company-login: %v\n", err)
-		return 1
+		return failed("company-login", err)
 	}
 	if st, err := loginunlock.Open(code, keys); err == nil {
 		fmt.Println("holds a code for", st.Domain)
@@ -661,16 +646,14 @@ func runReset2FA(dataDir, account string) int {
 		return 4
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
-		return 1
+		return failed("reset2fa", err)
 	}
 	if !u.TwoFactorEnabled() && u.TOTPStored == "" {
 		fmt.Println("RESET2FA-ALREADY-OFF")
 		return 0
 	}
 	if err := db.DisableTOTP(account); err != nil {
-		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
-		return 1
+		return failed("reset2fa", err)
 	}
 	operatorAudit(dataDir, db, auditlog.ActTwoFactorReset, account, nil)
 	fmt.Println("RESET2FA-DONE")
@@ -818,19 +801,16 @@ func runVerifyUpdate(args []string) int {
 	}
 	sig, err := readSignature(args[1])
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintln(os.Stderr, "verify-update:", err)
-		return 1
+		return failed("verify-update", err)
 	}
 	bin, err := os.Open(args[0])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "verify-update:", err)
-		return 1
+		return failed("verify-update", err)
 	}
 	defer bin.Close()
 	st, err := updatesig.Verify(updatesig.TrustedKeys, sig, bin, runtime.GOARCH, version)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "verify-update:", err)
-		return 1
+		return failed("verify-update", err)
 	}
 	fmt.Println("verified", st.Version, st.Arch)
 	return 0
