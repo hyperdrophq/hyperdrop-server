@@ -21,16 +21,6 @@ type Identity struct {
 
 const identityCols = `provider_id, subject, username, email, display_name, bound_at, last_check_at, last_check`
 
-// qualified prefixes each column of the comma-separated list cols with the
-// table alias.
-func qualified(alias, cols string) string {
-	parts := strings.Split(cols, ", ")
-	for i, c := range parts {
-		parts[i] = alias + "." + c
-	}
-	return strings.Join(parts, ", ")
-}
-
 // scanIdentity reads one row of identityCols, then any columns after them
 // into extra.
 func scanIdentity(row interface{ Scan(...any) error }, extra ...any) (Identity, error) {
@@ -156,7 +146,7 @@ type AccountIdentity struct {
 // one query, so a list of accounts costs one read for all of them. A volume
 // opened as is that predates the identities table answers none.
 func (db *DB) AccountIdentities(names ...string) (out map[string][]AccountIdentity, err error) {
-	query := `SELECT ` + qualified("i", identityCols) + `, p.kind, p.label
+	query := `SELECT ` + qualify("i", identityCols) + `, p.kind, p.label
 		FROM user_identities i JOIN login_providers p ON p.id = i.provider_id`
 	args := make([]any, len(names))
 	if len(names) > 0 {
