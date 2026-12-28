@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"log"
 	"net/http"
@@ -50,11 +48,7 @@ type ticket struct {
 // read slug of shareID, answering errTooManyTickets when user already holds
 // ticketsPerUser live tickets or the server ticketsTotal.
 func (b *ticketBook) issue(user, tokenID, shareID, slug string, now time.Time) (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("download ticket: " + err.Error())
-	}
-	t := base64.RawURLEncoding.EncodeToString(raw)
+	t := randomURLToken(32)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {

@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -65,11 +63,7 @@ func (t *previewTicket) ended(now time.Time) bool {
 
 // issue mints a ticket at now.
 func (b *previewBook) issue(t previewTicket, now time.Time) (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("preview ticket: " + err.Error())
-	}
-	key := base64.RawURLEncoding.EncodeToString(raw)
+	key := randomURLToken(32)
 	t.read, t.until = now, now.Add(previewMax)
 	if t.page {
 		t.until = now.Add(previewPageFor)

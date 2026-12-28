@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"io"
 	"log"
@@ -47,11 +45,7 @@ type whoAnswer struct {
 // errTooManyWhoAnswers when user already holds whoAnswersPerUser live
 // answers or the server whoAnswersTotal.
 func (b *whoAnswerBook) issue(user, tokenID string, now time.Time) (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("who sees whom answer: " + err.Error())
-	}
-	a := base64.RawURLEncoding.EncodeToString(raw)
+	a := randomURLToken(32)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {

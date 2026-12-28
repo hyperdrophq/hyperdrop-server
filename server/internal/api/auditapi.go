@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -524,11 +522,7 @@ type auditTicket struct {
 // export req, answering errTooManyTickets when user already holds
 // auditTicketsPerUser live tickets or the server auditTicketsTotal.
 func (b *auditTicketBook) issue(user, tokenID string, req auditExportRequest, now time.Time) (string, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("audit export ticket: " + err.Error())
-	}
-	t := base64.RawURLEncoding.EncodeToString(raw)
+	t := randomURLToken(32)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {

@@ -1,9 +1,7 @@
 package api
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -59,11 +57,7 @@ type handoff struct {
 // mint stores a fresh code at now for user, asked for by the device token
 // tokenID, opening p, answering errTooManyHandoffs past either cap.
 func (b *handoffBook) mint(user, tokenID, p string, now time.Time) (string, time.Time, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		panic("web hand-off: " + err.Error())
-	}
-	code := base64.RawURLEncoding.EncodeToString(raw)
+	code := randomURLToken(32)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {

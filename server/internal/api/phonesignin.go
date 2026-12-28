@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -170,13 +169,7 @@ func (b *webSignIns) sweep(now time.Time) {
 var errWebSignInsFull = errors.New("too many sign-in requests are waiting")
 
 // webSecret is 32 random bytes, base64url.
-func webSecret() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic("web sign-in: " + err.Error())
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
+func webSecret() string { return randomURLToken(32) }
 
 // webSignInNetKey is the IPv6 prefix of bits an address belongs to, "" for
 // an IPv4 address or one that does not parse.
