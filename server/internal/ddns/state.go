@@ -140,7 +140,7 @@ func (s *Store) Snapshot() State {
 func (s *Store) Configured() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.st.Name != "" && s.st.Token != "" && !s.st.Pending
+	return held(s.st)
 }
 
 // BeginClaim durably stages the locally generated token before the central
