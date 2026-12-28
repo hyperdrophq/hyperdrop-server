@@ -62,6 +62,14 @@ func (h *handler) webCookieAccepted(r *http.Request) bool {
 	if metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")).Platform != "web" {
 		return false
 	}
+	return h.fromAppOrigin(r)
+}
+
+// fromAppOrigin reports whether a request arrived on the app host (any host
+// when there is no split) and nothing its browser says places it elsewhere:
+// its Sec-Fetch-Site, when present, is same-origin, and its Origin, when
+// present, is the app's own.
+func (h *handler) fromAppOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		return false
 	}

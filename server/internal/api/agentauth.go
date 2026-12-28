@@ -681,21 +681,7 @@ func (h *handler) ownPageRequest(r *http.Request) bool {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return false
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	if o := h.origins(); o.Split() {
-		if hostOnly(r.Host) != o.App {
-			return false
-		}
-		return origin == "" || origin == "https://"+o.App || origin == "https://"+strings.ToLower(r.Host)
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return origin == "" || origin == scheme+"://"+strings.ToLower(r.Host)
+	return h.fromAppOrigin(r)
 }
 
 // agentApprove answers POST /oauth/approve, the sign-in page's one call:
