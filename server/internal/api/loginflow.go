@@ -625,6 +625,16 @@ func writeLoginStartHeld(w http.ResponseWriter, held *loginStartHeld, now time.T
 	writeLoginStartHeldWith(w, held, now, nil)
 }
 
+// writeStartRefusal answers a start that failed with err: one the caps
+// refused as writeLoginStartHeld answers it, any other as writeRefusal does.
+func writeStartRefusal(w http.ResponseWriter, err error, now time.Time) {
+	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
+		writeLoginStartHeld(w, held, now)
+		return
+	}
+	writeRefusal(w, err)
+}
+
 // writeLoginStartHeldWith is writeLoginStartHeld with extra's fields beside
 // the answer's own (writeRefusalWith).
 func writeLoginStartHeldWith(w http.ResponseWriter, held *loginStartHeld, now time.Time, extra map[string]any) {

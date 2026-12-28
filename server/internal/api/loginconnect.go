@@ -179,12 +179,8 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, err := h.holdLoginStart(r, p, now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, now)
-		return
-	}
 	if err != nil {
-		writeRefusal(w, err)
+		writeStartRefusal(w, err, now)
 		return
 	}
 	begun := false
@@ -202,12 +198,8 @@ func (h *handler) connectIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authURL, err := h.beginLogin(r, prov, p, metadb.LoginStart{Purpose: purposeConnect, Username: u.Username}, state, now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, now)
-		return
-	}
 	if err != nil {
-		writeRefusal(w, err)
+		writeStartRefusal(w, err, now)
 		return
 	}
 	begun = true

@@ -110,12 +110,8 @@ type testHold struct {
 func (h *handler) holdTest(w http.ResponseWriter, r *http.Request, p metadb.LoginProvider) *testHold {
 	now := time.Now()
 	state, err := h.holdLoginStart(r, p, now)
-	if held := (*loginStartHeld)(nil); errors.As(err, &held) {
-		writeLoginStartHeld(w, held, now)
-		return nil
-	}
 	if err != nil {
-		writeRefusal(w, err)
+		writeStartRefusal(w, err, now)
 		return nil
 	}
 	return &testHold{state: state, now: now}
