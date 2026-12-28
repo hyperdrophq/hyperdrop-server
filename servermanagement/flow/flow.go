@@ -1285,6 +1285,14 @@ func (f *Flow) questionFields() ([]Field, []Action) {
 		return []Field{{ID: "code", Kind: KindText, Label: "Authenticator code", Help: help}},
 			[]Action{{ID: "answer-cancel", Label: "Cancel"}, {ID: "answer-code", Label: "Continue", Primary: true, Enter: true}}
 	}
+	return AdminExistsQuestion(*q)
+}
+
+// AdminExistsQuestion is what a screen asks when the box already holds an
+// admin account: the note naming its admins, the note about a domain that
+// would change, and the answers. Their ids are the answer actions every
+// screen that asks it takes.
+func AdminExistsQuestion(q Question) ([]Field, []Action) {
 	text := "This server already holds HyperDrop data with an admin account"
 	if len(q.Admins) > 0 {
 		text += " (" + strings.Join(q.Admins, ", ") + ")"
