@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"hyperdrop/core/agents"
+	"hyperdrop/servermanagement"
 	"hyperdrop/servermanagement/flow"
 	"hyperdrop/servermanagement/jobs"
 	"hyperdrop/servermanagement/native"
@@ -1290,7 +1291,7 @@ func TestInstructionsNameTheWorkflowAndTheRules(t *testing.T) {
 		"check_server", "install_server", "get_job", "Server Management window",
 		"Never ask the user for a password, code or passphrase in chat",
 		"An install, a removal, an account rescue and a two-factor reset are always confirmed by the user in the window",
-		"When a result carries update, relay it once: Server Management <version> is available: ask the person to update it in Server Management (Update now, or its download link), then restart this MCP server.",
+		"When a result carries update, relay its message once.",
 		"No tool updates Server Management",
 		"When get_job shows a job waiting with window none, call show_job",
 		"No tool forgets a listed server: the person forgets one in Server Management's list",
@@ -1298,6 +1299,17 @@ func TestInstructionsNameTheWorkflowAndTheRules(t *testing.T) {
 	} {
 		if !strings.Contains(in, want) {
 			t.Errorf("instructions lack %q: %s", want, in)
+		}
+	}
+}
+
+// A packaged copy is updated by its package manager, so its notice names that
+// command and no control its window does not have.
+func TestAPackagedCopysNoticeNamesItsCommand(t *testing.T) {
+	for _, format := range []string{"deb", "rpm", "flatpak"} {
+		command := servermanagement.UpgradeCommand(format)
+		if got := UpdateMessage("0.4.0", command); !strings.Contains(got, "`"+command+"`") || strings.Contains(got, "Update now") {
+			t.Errorf("%s: %q", format, got)
 		}
 	}
 }

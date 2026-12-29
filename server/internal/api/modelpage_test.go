@@ -103,6 +103,25 @@ func TestAListedModelOpensItsPage(t *testing.T) {
 	}
 }
 
+// A model's page is a visit; the address of a model the share no longer
+// holds is a refusal, which counts nobody.
+func TestAMissingModelIsNoVisit(t *testing.T) {
+	mux, h := newTestAPIParts(t)
+	id, slugs := shareWithFiles(t, mux, "Print", map[string]string{"a.stl": "solid", "b.stl": "solid"})
+	if rec := doReq(t, mux, "GET", "/share/"+id+"?model=nope", "", ""); rec.Code != 404 {
+		t.Fatalf("a missing model = %d", rec.Code)
+	}
+	if n := visitorsOf(t, h, mux, id); n != 0 {
+		t.Errorf("a missing model = %d visitors, want 0", n)
+	}
+	if rec := doReq(t, mux, "GET", "/share/"+id+"?model="+slugs["a.stl"], "", ""); !isModelPage(rec) {
+		t.Fatalf("the model's page = %d", rec.Code)
+	}
+	if n := visitorsOf(t, h, mux, id); n != 1 {
+		t.Errorf("a model's page = %d visitors, want 1", n)
+	}
+}
+
 func TestAModelTooLargeIsOfferedAsADownload(t *testing.T) {
 	hd := newTestHandlerLiveShare(t, liveshare.Config{OfflineAfter: 10 * time.Second, Now: time.Now})
 	h := hd.routes()
@@ -152,7 +171,7 @@ func TestOnlyTheAppOriginReadsAModel(t *testing.T) {
 			t.Errorf("%s is allowed %q", origin, got)
 		}
 	}
-	for _, path := range []string{view + slugs["a.html"], view + slugs["a.pdf"], view + "nope", "/download/" + id + "/" + slugs["a.stl"]} {
+	for _, path := range []string{view + slugs["a.html"], view + slugs["a.pdf"], view + "nope", "/download/" + id + "/" + slugs["a.stl"], "/site/" + id + "/a.stl"} {
 		if got := allowed(hopFile, path, app); got != "" {
 			t.Errorf("%s allows %q", path, got)
 		}

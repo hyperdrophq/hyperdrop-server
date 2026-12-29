@@ -51,7 +51,8 @@ var _ Actions = (*native.Actions)(nil)
 // rides on every tool result as "update", with Message the sentence the
 // agent relays (UpdateMessage). No tool installs it: the person updates
 // in Server Management (Update now, or the download link where no signed build
-// is published for the computer), and this MCP server keeps running its
+// is published for the computer) or, for a packaged copy, with its package
+// manager, and this MCP server keeps running its
 // own version until it is restarted.
 type UpdateNotice struct {
 	Version string   `json:"version"`
@@ -60,8 +61,12 @@ type UpdateNotice struct {
 	Message string   `json:"message"`
 }
 
-// UpdateMessage is the sentence an update notice carries for version.
-func UpdateMessage(version string) string {
+// UpdateMessage is the sentence an update notice carries for version; command
+// is the package manager's for a packaged copy, "" for any other.
+func UpdateMessage(version, command string) string {
+	if command != "" {
+		return "Server Management " + version + " is available: ask the person to update it with `" + command + "`, then restart this MCP server."
+	}
 	return "Server Management " + version + " is available: ask the person to update it in Server Management (Update now, or its download link), then restart this MCP server."
 }
 
@@ -73,7 +78,7 @@ func withMessage(update func() *UpdateNotice) func() *UpdateNotice {
 			return nil
 		}
 		c := *n
-		c.Message = UpdateMessage(c.Version)
+		c.Message = UpdateMessage(c.Version, servermanagement.UpgradeCommand(servermanagement.Package))
 		return &c
 	}
 }
@@ -88,7 +93,7 @@ const instructions = "Use these tools to set up a HyperDrop share server: instal
 	"A refusal with host-key-changed means the box presents another SSH host key than the one Server Management recorded: never pass a fingerprint as host_key to get past it; ask the user whether the box was rebuilt on purpose, and only then call confirm_server_identity without host_key, which asks the user to trust the new key in the Server Management window. " +
 	"Never ask the user for a password, code or passphrase in chat; point them to the Server Management window, which asks for each one itself. No tool takes a password. " +
 	"An install, a removal, an account rescue and a two-factor reset are always confirmed by the user in the window: install_server, remove_server, rescue_account or reset_two_factor starts one, and no answer confirms it; in a rescue the user also picks the account and types any new password there. No tool forgets a listed server: the person forgets one in Server Management's list. answer_job answers only a free name's approval (approved) or cancels; on a box that already has an admin, the user chooses in the window whether to set a new admin password. " +
-	"When a result carries update, relay it once: Server Management <version> is available: ask the person to update it in Server Management (Update now, or its download link), then restart this MCP server. No tool updates Server Management."
+	"When a result carries update, relay its message once. No tool updates Server Management."
 
 // Runners are the jobs' runners over d (jobs.Runners) for this MCP
 // server's Manager: a job refused for a changed server names

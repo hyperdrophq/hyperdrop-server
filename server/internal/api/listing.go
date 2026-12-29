@@ -123,7 +123,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// mints the cookie and counts under it, so the payload request a redirect
 	// leads to is the same visitor. After the unfurler card and the waiting
 	// page, which are not reads of the share.
-	h.recordVisit(v, h.mintVisitor(w, r))
+	visited := func() { h.recordVisit(v, h.mintVisitor(w, r)) }
 	// Each answer that opens the share is the share opened, recorded once per
 	// reader and minute where that answer is decided: the gallery and the
 	// redirects as they are chosen, the listing once its folder is found. A
@@ -135,11 +135,13 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	// ?model=<slug> is one model of the share in its viewer, the address a
 	// file list gives a model's row. Ahead of the kinds below: it names its
-	// file whatever the share's own link opens.
+	// file whatever the share's own link opens. A model the share does not
+	// hold is refused, which is no visit.
 	if slug := query.Get("model"); slug != "" {
-		h.modelFilePage(w, r, p, slug, opened)
+		h.modelFilePage(w, r, p, slug, func() { visited(); opened() })
 		return
 	}
+	visited()
 	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.

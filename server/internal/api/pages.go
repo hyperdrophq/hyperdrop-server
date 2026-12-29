@@ -172,6 +172,9 @@ func pageCSP(o Origins, f pageFraming, nonce string, model bool) string {
 		if o.Split() {
 			csp += " https://" + o.File
 		}
+		// Holds the viewer's frame to this origin: another site that frames
+		// this page cannot lead that frame to a page of its own and be handed
+		// the model's bytes.
 		csp += "; frame-src 'self'"
 	}
 	csp += "; base-uri 'none'; form-action " + served

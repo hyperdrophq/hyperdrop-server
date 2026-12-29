@@ -112,6 +112,9 @@ type resolution struct {
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
+	// modelPage lets the model page read a model's bytes from its own origin
+	// (allowModelPage). The VIEW route only, the one address that page asks.
+	modelPage bool
 	// allowBearer lets the share's owner past the password gate with a
 	// token. The DOWNLOAD route only.
 	allowBearer bool
@@ -446,7 +449,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	who := h.publicReader(r, v)
 	w, clearDeadline := withStallDeadlines(w)
 	defer clearDeadline()
-	if rt.inline && mimetype.IsModel(f.Path) {
+	if rt.modelPage && mimetype.IsModel(f.Path) {
 		h.allowModelPage(w, r)
 	}
 	if v.LiveShare {
@@ -636,7 +639,7 @@ func (h *handler) clientFetchOnce(r *http.Request, v shareView, allowBearer bool
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{inline: true, noEmbed: true, resolve: slugResolve,
+	h.serveFile(w, r, fileRoute{inline: true, modelPage: true, noEmbed: true, resolve: slugResolve,
 		iconAddr: func(v shareView, icon fileView) string { return "/view/" + v.ID + "/" + icon.Slug }})
 }
 
