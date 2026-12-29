@@ -1,0 +1,41 @@
+{
+  "name": "authentik-reactivate",
+  "source": "Recorded in the authentik SCIM rehearsal (platforms/web/e2e/authentik-scim.spec.ts, the e2e run's server answering ghcr.io/goauthentik/server:2026.11.0 on 2026-12-08, every request captured off the wire): a SCIM provider with Authentication mode Static token, the default user and group mappings (\"authentik default SCIM Mapping: User\" and \": Group\"), compatibility mode Default and one group filter, attached to the application as its backchannel provider. Every request carries Authorization: Bearer <token>, Accept and Content-Type application/scim+json and User-Agent authentik@2026.11.0. The Active switch turned on again: the same PUT with active true. The default user mapping sends userName (the authentik username), name.formatted (the user's name), name.givenName and name.familyName (the name split at its first space: recorded values here, the same for every person), displayName, active (is_active), emails (one, type \"other\", primary), and authentik adds externalId: the user's uid, the hashed user id an OAuth2/OpenID provider's default Subject mode signs in with as sub. The lookup that opens the scene is not authentik's: authentik keeps the id its create answered (its SCIM user and group connections) and sends no filter; the scene sends the lookup because it replays on its own and keeps no id from an earlier replay. ",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PUT",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "userName": "{{person:each.userName}}",
+        "id": "{{id:each}}",
+        "name": {
+          "formatted": "{{person:each.displayName}}",
+          "familyName": "Ortiz",
+          "givenName": "Dana"
+        },
+        "displayName": "{{person:each.displayName}}",
+        "active": true,
+        "emails": [
+          {
+            "value": "{{person:each.email}}",
+            "type": "other",
+            "primary": true
+          }
+        ],
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "externalId": "{{person:each.externalId}}"
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}

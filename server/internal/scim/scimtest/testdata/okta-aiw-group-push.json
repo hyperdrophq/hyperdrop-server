@@ -1,0 +1,66 @@
+{
+  "name": "okta-aiw-group-push",
+  "source": "A group pushed, filled, renamed and unlinked, from an AIW integration. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18): \"Retrieve groups\" (\"Okta checks that the group object exists on the SCIM server through a GET method request with the filter=displayName eq\" filter, sample with startIndex=1&count=100; no match is 200 with an empty list), \"Create groups\" (the POST with members [], 201), \"Update specific group membership\" (\"For custom app integrations created using the AIW, a PUT method request is used\", the whole member list, each member's value the id this server returned at the create and display the username; 200), \"Update a specific group name\" (\"For custom app integrations created using the AIW ... sent through a PUT request\", the sample carrying id, displayName and members; 200), \"Delete a specific group\" (DELETE when an administrator unlinks the pushed group and chooses to delete it; 204). The new name is the group's name followed by \" (renamed)\". Not documented: that the filtered GET precedes the first POST (the page says Okta sends it \"when you want to update a group, but the external group ID isn't known\"). The existence check that opens the scene is the one Okta sends when a person is assigned (\"Determine if the user already exists\"); it stands in for the id Okta stores after its create, because the scene replays on its own and keeps no id from an earlier replay. Whether Okta checks again before these requests is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?filter=displayName eq \"{{group:each}}\"&startIndex=1&count=100",
+      "want": 200,
+      "each": "group"
+    },
+    {
+      "method": "POST",
+      "path": "/Groups",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group"
+        ],
+        "displayName": "{{group:each}}",
+        "members": []
+      },
+      "want": 201,
+      "capture": "gid:each",
+      "each": "group"
+    },
+    {
+      "method": "PUT",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group"
+        ],
+        "displayName": "{{group:each}}",
+        "members": "{{members}}"
+      },
+      "want": 200,
+      "each": "group"
+    },
+    {
+      "method": "PUT",
+      "path": "/Groups/{{gid:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:Group"
+        ],
+        "id": "{{gid:each}}",
+        "displayName": "{{group:each}} (renamed)",
+        "members": "{{members}}"
+      },
+      "want": 200,
+      "each": "group"
+    },
+    {
+      "method": "DELETE",
+      "path": "/Groups/{{gid:each}}",
+      "want": 204,
+      "each": "group"
+    }
+  ]
+}
