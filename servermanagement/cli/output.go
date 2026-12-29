@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"hyperdrop/core/provision"
+	"hyperdrop/core/signinannounce"
 	"io"
+	"strings"
 	"sync"
 
 	"hyperdrop/servermanagement/flow"
@@ -76,7 +78,37 @@ func warn(env Env, format string, a ...any) {
 	fmt.Fprintf(env.Stderr, "warning: "+format+"\n", a...)
 }
 
+// terminalWriter writes what a person reads. A box's words (its log, an
+// error, its domain) pass through it, so what a terminal acts on rather than
+// shows is dropped (signinannounce.Printable), all but the newline and the
+// tab. Every command writes whole lines or cells, so no character is split
+// between two writes.
+type terminalWriter struct{ io.Writer }
+
+func (w terminalWriter) Write(p []byte) (int, error) {
+	var b strings.Builder
+	for i, line := range strings.Split(string(p), "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		for j, cell := range strings.Split(line, "\t") {
+			if j > 0 {
+				b.WriteByte('\t')
+			}
+			b.WriteString(signinannounce.Printable(cell))
+		}
+	}
+	if _, err := io.WriteString(w.Writer, b.String()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// writeJSON writes v whole: JSON's encoding escapes control characters.
 func writeJSON(w io.Writer, v any) {
+	if t, ok := w.(terminalWriter); ok {
+		w = t.Writer
+	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		data, _ = json.Marshal(failure{Code: "internal", Message: err.Error()})

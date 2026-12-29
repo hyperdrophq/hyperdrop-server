@@ -100,6 +100,7 @@ var commands = map[string]command{
 
 // Run executes args[0] with the rest as flags and answers the exit code.
 func Run(ctx context.Context, jobs Jobs, list servers.Store, env Env, args []string) int {
+	env.Stdout, env.Stderr = terminalWriter{env.Stdout}, terminalWriter{env.Stderr}
 	if len(args) == 0 {
 		return fail(env, false, "usage", usagef("name a command: %s", strings.Join(Commands, ", ")))
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"hyperdrop/core/accountrule"
 	"hyperdrop/servermanagement/native"
 	"hyperdrop/servermanagement/servers"
 )
@@ -77,13 +78,13 @@ func runServersList(ctx context.Context, jobs Jobs, list servers.Store, env Env,
 	fmt.Fprintln(w, "ID\tHOST\tDOMAIN\tSTATE\tVERSION")
 	for i, r := range rows {
 		st := statuses[i]
-		domain := r.Domain
+		domain := accountrule.OneLine(r.Domain)
 		if domain == "" {
 			domain = "-"
 		}
 		version := st.Version
 		if version == "" {
-			version = r.Version
+			version = accountrule.OneLine(r.Version)
 		}
 		var notes []string
 		switch r.State {
