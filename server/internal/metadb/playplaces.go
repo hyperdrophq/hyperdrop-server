@@ -38,7 +38,7 @@ type PlayPlace struct {
 // which have no budget of their own and touch pages far apart, five for each
 // row. Variables so a test can change them.
 var (
-	PlacesPerAccount = 500
+	PlacesPerAccount = 2000
 	PlaceBatchMax    = 500
 	PlaceBatchBudget = 50 * time.Millisecond
 	PlacePruneMax    = 100
