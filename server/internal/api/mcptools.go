@@ -48,6 +48,12 @@ var agentRoutes = map[string]bool{
 	"PATCH /api/shares/{id}":                       true,
 	"DELETE /api/shares/{id}":                      true,
 	"GET /api/shares/{id}/text":                    true,
+	"GET /api/shares/{id}/content":                 true,
+	"GET /api/shares/{id}/content/{path...}":       true,
+	"POST /api/shares/{id}/publishes":              true,
+	"POST /api/shares/{id}/publishes/{pid}/commit": true,
+	"DELETE /api/shares/{id}/publishes/{pid}":      true,
+	"POST /api/shares/{id}/search":                 true,
 	"PUT /api/shares/{id}/files/{path...}":         true,
 	"DELETE /api/shares/{id}/files/{path...}":      true,
 	"POST /api/shares/{id}/move":                   true,
@@ -472,8 +478,14 @@ func (c *mcpCall) getShare(id string) (apiShare, error) {
 // Each edit needs its own session. A repeated session with the same size
 // is a retry of the previous commit, even if the words have changed.
 func (c *mcpCall) putContent(id, file string, data []byte) error {
+	return c.putContentIn(id, file, data, nil)
+}
+
+// putContentIn is putContent with a query, which names the publish the
+// upload is staged into.
+func (c *mcpCall) putContentIn(id, file string, data []byte, query url.Values) error {
 	size := strconv.Itoa(len(data))
-	status, answer, err := c.agentCall("PUT /api/shares/{id}/files/{path...}", sharePath(id, "files", escapeRel(file)), nil,
+	status, answer, err := c.agentCall("PUT /api/shares/{id}/files/{path...}", sharePath(id, "files", escapeRel(file)), query,
 		http.Header{"Upload-Session": {"mcp-" + randomURLToken(16)}, "Upload-Range": {"0-" + size}, "Upload-Total": {size},
 			"Content-Type": {"application/octet-stream"}}, data)
 	if err == nil && status != http.StatusCreated {
@@ -515,7 +527,9 @@ func (c *mcpCall) sharedList(filter string, offset, limit int) (any, error) {
 	return map[string]any{"shared_with_me": rows, "offset": offset, "truncated": true}, nil
 }
 
-var mcpTools = []mcpTool{
+var mcpTools = slices.Concat(shareTools, fileTools())
+
+var shareTools = []mcpTool{
 	replaceContentTool(),
 	findPeopleTool(), showPeopleTool(), grantTool(), changePersonTool(), removePeopleTool(), changeOwnerTool(),
 	editPageTool(), folderTool(false), folderTool(true), batchTool(false), batchTool(true), addSourcesTool(), editSourceTool(),
@@ -624,7 +638,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		name: "read_text", title: "Read a note", readOnly: true,
-		description: "Read the text of a text share (a note), up to 256 KB. Other files cannot be read here.",
+		description: "Read the text of a text share (a note), up to 256 KB. For any other file use read_file.",
 		schema:      obj(map[string]any{"id": str("The share's id")}, "id"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {

@@ -66,8 +66,10 @@ func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) err
 // sharefs.QuotaHeld), less what rel already declared in
 // this publish, plus bytes, must fit the quota. A staged file is charged
 // whole, the file it replaces included, since both are on the disk until
-// the commit; the commit's transaction charges the net change.
-func (h *handler) stagedRoom(u metadb.User, shareID, pid, rel string, bytes int64) error {
+// the commit; the commit's transaction charges the net change. replaced is
+// credited: what an AI app's edit, one small file at a time (mcpread.go),
+// writes over, which costs the difference as a plain overwrite does.
+func (h *handler) stagedRoom(u metadb.User, shareID, pid, rel string, bytes, replaced int64) error {
 	if u.QuotaBytes <= 0 {
 		return nil
 	}
@@ -77,7 +79,7 @@ func (h *handler) stagedRoom(u metadb.User, shareID, pid, rel string, bytes int6
 	}
 	declared := h.fs.StagedDeclared(shareID, pid, rel)
 	staged := h.fs.QuotaHeld(u.Username, shareID)
-	if overQuota(u.QuotaBytes, declared, usage.Bytes, staged, bytes) {
+	if overQuota(u.QuotaBytes, declared+replaced, usage.Bytes, staged, bytes) {
 		return fmt.Errorf("%w: this account holds %d of %d bytes and its uploads and previews %d more",
 			metadb.ErrQuota, usage.Bytes, u.QuotaBytes, staged-declared)
 	}
@@ -87,7 +89,7 @@ func (h *handler) stagedRoom(u metadb.User, shareID, pid, rel string, bytes int6
 // admitStaged is admitBytes for a batch entry staged into publish pid: the
 // quota is stagedRoom's.
 func (h *handler) admitStaged(u metadb.User, shareID, pid, rel string, bytes int64) (*sharefs.WriteHold, error) {
-	if err := h.stagedRoom(u, shareID, pid, rel, bytes); err != nil {
+	if err := h.stagedRoom(u, shareID, pid, rel, bytes, 0); err != nil {
 		return nil, err
 	}
 	return h.fs.AdmitWrite(shareID, u.Username, bytes)

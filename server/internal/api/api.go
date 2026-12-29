@@ -290,6 +290,8 @@ type handler struct {
 	agentLinks        agentLinkBook
 	agentCodes        agentCodeBook
 	agentUploads      mcpUploadBook
+	searches          searchBook // the file searches running (filecontent.go)
+	edits             editSlots  // the accounts an edit_file runs for (mcpread.go)
 	agentSwitchUnread atomic.Bool
 	agentMux          *http.ServeMux
 }
@@ -495,6 +497,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
 	mux.Handle("GET /api/shares/{id}/text", h.read(h.shareText))
+	mux.Handle("GET /api/shares/{id}/content", h.read(h.fileStarts))
+	mux.Handle("GET /api/shares/{id}/content/{path...}", h.read(h.fileContent))
+	mux.Handle("POST /api/shares/{id}/search", h.auth(h.searchShare))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	// An atomic publish (publish.go): open one, commit it, or abort it.
 	mux.Handle("POST /api/shares/{id}/publishes", h.auth(h.publishOpen))

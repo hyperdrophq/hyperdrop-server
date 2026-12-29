@@ -550,7 +550,13 @@ func (h *handler) uploadStaged(w http.ResponseWriter, r *http.Request, p uploadP
 		writeJSON(w, http.StatusCreated, toStagedOut(s))
 		return
 	}
-	if err := h.stagedRoom(p.u, p.id, pid, p.rel, total); err != nil {
+	var replaced int64
+	if r.Context().Value(agentEditKey{}) != nil {
+		if f, err := h.db.File(p.id, p.rel); err == nil && !f.Pending {
+			replaced = f.Size
+		}
+	}
+	if err := h.stagedRoom(p.u, p.id, pid, p.rel, total, replaced); err != nil {
 		p.refuse(w, err)
 		return
 	}

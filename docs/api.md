@@ -1398,6 +1398,44 @@ text share `409 not-text-share`; a text share with no file yet `404 not-found`; 
 uploading `409 file-pending`; a file over 256 KiB, the apps' in-place edit limit,
 `413 text-too-large`; bytes that are not UTF-8 `409 text-not-utf8`.
 
+### Reading and searching files
+
+**`GET /api/shares/{id}/content/{path...}`** (*since 1.18*) answers one part of a share's text
+file as JSON, for a caller that cannot take whole files: `?offset=` in bytes (0; a negative one
+counts from the end) and `?limit=` in bytes (32768, at most 524288, at least 16) → **200**
+`{"path","size","mime","sha256"?,"offset","next"?,"encoding"?,"text","binary"?,"lossy"?}`, `no-store`. A part
+never cuts a character, never includes a byte order mark and ends at a line's end when one falls in
+its second half, so `offset` may be up to three bytes past the one asked and `next`, where the following part starts, is the only
+address to go on from; it is absent at the end of the file. `sha256` is the stored file's, absent
+for a linked entry. `encoding` is what the file's own bytes are in, `utf-8`, `utf-16le`, `utf-16be` (by its byte order
+mark) or `windows-1251` (judged by how the bytes read, since nothing in such a file names it);
+`text` is always UTF-8, and `offset`, `next` and `size` count the file's own bytes. A file in none
+of them answers `binary:true` and an empty `text`; a few bytes that do not decode are replaced with
+U+FFFD and answer `lossy:true`. View is enough,
+an inbox is its owner's alone, and a linked entry reads like a stored one. No such file → **404**
+`not-found`; still uploading → **409** `file-pending`; a number that is none → **400**.
+
+**`GET /api/shares/{id}/content`** (*since 1.18*) answers how the share's files start:
+`?files=` of them (10, at most 20) in path order, `?bytes=` of each (600, at most 4096), of one
+folder with `?prefix=` → **200** `{"files":[<the part above>],"after"?,"remaining"?,"unread"?}`.
+`after` is set while files remain, `remaining` of them, and goes on as `?after=`, sent back exactly
+as answered (`%` and bytes that are not UTF-8 are `%XX` in it); `unread` names files of the page that could not be opened.
+
+**`POST /api/shares/{id}/search`** `{"query","path"?,"prefix"?,"matchCase"?,"limit"?,"cursor"?}`
+(*since 1.18*) answers where the share's text files hold `query`, 1 to 200 characters of literal
+text, capital letters ignored unless `matchCase` → **200** `{"matches":[{"path","offset","line",
+"text"}],"searched","skipped","partial"?,"moreIn"?,"cursor"?}`. `offset` is the match's first byte, which
+`content` reads on from, `line` counts from 1 and `text` is the match with up to 160 bytes on each
+side; matches wholly inside one excerpt are one place. `path` searches one file and `prefix` one folder.
+Over several files at most 5 places of each are answered, and `moreIn` names the files that may
+hold more. `limit` is 30, at most 100. `skipped` counts files that are not
+text in one of the encodings above, still upload or cannot be opened; `partial`, absent when 0, counts
+searched files with stretches that are not text, which are passed over, or that go back from
+Windows-1251 to UTF-8, near which a match may be missed. One call reads at most about 64 MiB, for about 8 seconds; past either, or at `limit`,
+`cursor` is set, and sending it back with the same body goes on from there. One search runs per
+account and two per server: another → **503** `busy` with `Retry-After`. The words travel in the
+body, so no address or log line holds them. A bad `query` or `cursor` → **400**.
+
 ## Uploads
 
 A file reaches a share through one of two routes: the **ranged PUT**, which is resumable and
@@ -2203,6 +2241,9 @@ retention and exports), `directory` (a company login's directory moving its memb
   download from their app's sync. A person the share is shared with is named by account; anyone
   who reaches it by a public link, a share password or a file link is a visitor, even someone
   signed in to the web client in another tab, since the files address takes no session.
+- **Reading and searching files** ([the routes](#reading-and-searching-files)) writes `file-viewed` for each
+  file whose text is answered to anyone but the owner. A search that finds nothing writes nothing,
+  and the words searched for are never kept.
 - **One transfer is one entry**: every answer that sends the file's bytes (a `200`, or a `206` of
   any range) writes it, and a repeat by the same reader of the same file and action within 60
   seconds is a retry or a player's next range. Thumbnails, posters, gallery tiles, link-preview
@@ -2472,6 +2513,10 @@ original file identifier and hash again before writing.
 | `server_status` | The account, its role, what it stores and its quota. |
 | `share_text` | Publishes text as a note (1 MB at most), or with `html` an HTML document as a page (4 MB at most). |
 | `replace_file_content` | Replace one existing stored file at `id` and `path` with `text` or a negotiated `file` upload. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
+| `peek_files` | The first lines (600 bytes, at most 4096) of up to 20 files, named by `paths` or taken in path order from a folder, to learn what each is. |
+| `search_files` | Finds literal text inside a share's text files: each place with its path, line, byte offset and surrounding words, with a `cursor` while files remain. |
+| `read_file` | Part of a text file from a byte offset (a negative one from the end), 32 KiB, at most 128 KiB, with `next_offset`. Binary files are refused. |
+| `edit_file` | Replaces an exact piece of a stored text file up to 4 MiB, kept in its encoding, once or with `replace_all` everywhere. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
 | `edit_page` | Replaces the complete HTML of the stored entry or sole HTML file, up to 4 MiB. Keeps assets and links. |
 | `read_text` | A plain note's text and file name, up to 256 KiB. |
 | `edit_text` | Replaces the whole plain note in place, up to 256 KiB, preserving its file name, links and access settings. Requires Edit on a note shared with the caller. Marked destructive. |
@@ -2935,7 +2980,7 @@ same store condition answers with the same status and code on every route that m
 | `body-too-large` | 413 | The request body passes the route's cap. |
 | `browser-sign-in-expired` | 410 | An app's [company sign-in](#signing-an-app-in-with-a-company-login) request that is unknown, lapsed, denied, cancelled, spent or ended by a wrong proof or code, polled with a wrong poll secret, or whose login can no longer sign anyone in, or a typed-code request while the administrator's switch is off: the app says the sign-in ended and starts again. The confirm page answers it for a request that is gone, after a restart too, and says the app's sign-in ran out. |
 | `builtin-group` | 409 | `PATCH /api/groups/{id}` renaming the Everyone group, `DELETE /api/groups/{id}` of it or `DELETE /api/groups/{id}/members/{name}` from it; or the Everyone group asked to follow a company login's user group ("The Everyone group can't follow a user group."). |
-| `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots (`Retry-After: 2`, resend it), or [the load guard](#the-load-guard) refused the request (`Retry-After: 30`). |
+| `busy` | 503 | A `zstd` upload that waited 20 seconds for one of the server's eight decoder slots (`Retry-After: 2`, resend it), a file search while the account runs one or the server runs two (`Retry-After: 5`), or [the load guard](#the-load-guard) refused the request (`Retry-After: 30`). |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
 | `client-required` | 400 | A request of the computer sign-in by phone (any of its routes) or of an app's company sign-in without an `X-HyperDrop-Client` header naming a version and a system; `403` for an app's company sign-in asked by a browser or the web client. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
@@ -3245,6 +3290,9 @@ administrator.
 | `GET /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/text` | token | [Text shares](#text-shares) |
+| `GET /api/shares/{id}/content` | token | [Reading and searching files](#reading-and-searching-files) |
+| `GET /api/shares/{id}/content/{path...}` | token | [Reading and searching files](#reading-and-searching-files) |
+| `POST /api/shares/{id}/search` | token | [Reading and searching files](#reading-and-searching-files) |
 | `GET /api/shares/{id}/uploads/{path...}` | token | [Uploads](#uploads) |
 | `POST /api/shares/{id}/publishes` | token | [Atomic publishes](#atomic-publishes) |
 | `POST /api/shares/{id}/publishes/{pid}/commit` | token | [Atomic publishes](#atomic-publishes) |

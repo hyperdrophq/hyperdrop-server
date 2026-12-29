@@ -115,12 +115,16 @@ var byteRoutes = map[string]string{
 	"GET /.well-known/hyperdrop-names":   "none",
 }
 
-// apiByteRoutes classes the /api routes that answer file content: the two
-// that send a file to an account (bytes), and every route cookieRoutes
+// apiByteRoutes classes the /api routes that answer file content: those
+// that send a file, or words of one, to an account (bytes), and every route cookieRoutes
 // classes cookieBytes, each bytes or none.
 var apiByteRoutes = map[string]string{
 	"GET /api/shares/{id}/text": "bytes",
-	"GET /api/sources/file":     "bytes",
+	// One part of a file, and the words around a search's matches.
+	"GET /api/shares/{id}/content":           "bytes",
+	"GET /api/shares/{id}/content/{path...}": "bytes",
+	"POST /api/shares/{id}/search":           "bytes",
+	"GET /api/sources/file":                  "bytes",
 	// The owner's own sidecars and the server's log: no share's file
 	// leaves to anyone but its owner or an administrator reading the
 	// server's own lines.
@@ -190,6 +194,9 @@ var byteRouteReaders = map[string][]string{
 	routeShare:    {asOwner, asBearer, asGrant, asVisitor},
 	routeReceive:  {asVisitor},
 	routeText:     {asOwner, asBearer, asSession, asAIApp},
+	routeContent:  {asOwner, asBearer, asSession, asAIApp},
+	routeSearch:   {asOwner, asBearer, asSession, asAIApp},
+	routeStarts:   {asOwner, asBearer, asSession, asAIApp},
 	routeSource:   {asBearer, asSession},
 }
 
@@ -207,6 +214,9 @@ const (
 	routeShare    = "GET /share/{id}"
 	routeReceive  = "PUT /receive/{id}/files/{name}"
 	routeText     = "GET /api/shares/{id}/text"
+	routeContent  = "GET /api/shares/{id}/content/{path...}"
+	routeStarts   = "GET /api/shares/{id}/content"
+	routeSearch   = "POST /api/shares/{id}/search"
 	routeSource   = "GET /api/sources/file"
 )
 
@@ -473,11 +483,18 @@ func (x *accessFix) agentConnection(t *testing.T, name string) string {
 // with the AI app's connection raw and fails unless the note comes back.
 func (x *accessFix) readTextByAIApp(t *testing.T, raw, id string) {
 	t.Helper()
+	x.toolByAIApp(t, raw, "read_text", `{"id":"`+id+`"}`, "the note")
+}
+
+// toolByAIApp calls a tool of the MCP endpoint with the AI app's connection
+// raw and fails unless its answer holds want.
+func (x *accessFix) toolByAIApp(t *testing.T, raw, tool, args, want string) {
+	t.Helper()
 	rec := x.do(t, accessReq{method: "POST", host: hopApp, target: "/mcp", token: raw, agent: "Claude-User",
-		body:   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_text","arguments":{"id":"` + id + `"}}}`,
+		body:   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + args + `}}`,
 		header: map[string]string{"Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18"}})
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "the note") || strings.Contains(rec.Body.String(), `"isError":true`) {
-		t.Fatalf("read_text = %d %s", rec.Code, rec.Body)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) || strings.Contains(rec.Body.String(), `"isError":true`) {
+		t.Fatalf("%s = %d %s", tool, rec.Code, rec.Body)
 	}
 }
 
@@ -911,6 +928,94 @@ var accessRows = []accessRow{
 			x.readTextByAIApp(t, x.agentConnection(t, metadb.DefaultAdminName), x.ids["text"])
 		},
 		nil},
+	{"alice reads part of a file by bearer", routeContent, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "content", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["linksOff"] + "/content/a.txt?limit=16", token: x.aliceDevice}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["linksOff"], "a.txt")}
+		}},
+	{"alice reads part of a file in the web app", routeContent, asSession,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "content", x.req(t, "GET", "/api/shares/"+x.ids["stored"]+"/content/a.txt", x.session, ""), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaWebSession, auditlog.ActFileViewed, x.ids["stored"], "a.txt")}
+		}},
+	{"the owner reads part of a file", routeContent, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "content", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["stored"] + "/content/a.txt", token: testToken}), 200)
+		},
+		nil},
+	{"alice's AI app reads a linked file", routeContent, asAIApp,
+		func(t *testing.T, x *accessFix) {
+			x.toolByAIApp(t, x.agentConnection(t, "alice"), "read_file", `{"id":"`+x.ids["linked"]+`","path":"index.html"}`, "html")
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, x.ids["linked"], "index.html")}
+		}},
+	{"alice asks for part of a video, which answers none of it", routeContent, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "content", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["clip"] + "/content/clip.mp4", token: x.aliceDevice}), 200)
+		},
+		nil},
+	{"alice reads how a share's files start by bearer", routeStarts, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "starts", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["stored"] + "/content", token: x.aliceDevice}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["stored"], "a.txt"),
+				aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["stored"], "b.txt")}
+		}},
+	{"alice reads how a share's files start in the web app", routeStarts, asSession,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "starts", x.req(t, "GET", "/api/shares/"+x.ids["stored"]+"/content", x.session, ""), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaWebSession, auditlog.ActFileViewed, x.ids["stored"], "a.txt"),
+				aliceDid(auditlog.ViaWebSession, auditlog.ActFileViewed, x.ids["stored"], "b.txt")}
+		}},
+	{"alice's AI app peeks at a share's files", routeStarts, asAIApp,
+		func(t *testing.T, x *accessFix) {
+			x.toolByAIApp(t, x.agentConnection(t, "alice"), "peek_files", `{"id":"`+x.ids["stored"]+`"}`, "bravo bytes")
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, x.ids["stored"], "a.txt"),
+				aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, x.ids["stored"], "b.txt")}
+		}},
+	{"the owner reads how a share's files start", routeStarts, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "starts", x.do(t, accessReq{host: hopApp, target: "/api/shares/" + x.ids["stored"] + "/content", token: testToken}), 200)
+		},
+		nil},
+	{"alice searches a share by bearer: the file that matched", routeSearch, asBearer,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "search", x.do(t, accessReq{method: "POST", host: hopApp, target: "/api/shares/" + x.ids["stored"] + "/search",
+				token: x.aliceDevice, body: `{"query":"bravo"}`}), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaToken, auditlog.ActFileViewed, x.ids["stored"], "b.txt")}
+		}},
+	{"alice searches a share in the web app", routeSearch, asSession,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "search", x.req(t, "POST", "/api/shares/"+x.ids["stored"]+"/search", x.session, `{"query":"alpha"}`), 200)
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaWebSession, auditlog.ActFileViewed, x.ids["stored"], "a.txt")}
+		}},
+	{"the owner searches a share", routeSearch, asOwner,
+		func(t *testing.T, x *accessFix) {
+			wantStatus(t, "search", x.do(t, accessReq{method: "POST", host: hopApp, target: "/api/shares/" + x.ids["stored"] + "/search",
+				token: testToken, body: `{"query":"bytes"}`}), 200)
+		},
+		nil},
+	{"alice's AI app searches a share", routeSearch, asAIApp,
+		func(t *testing.T, x *accessFix) {
+			x.toolByAIApp(t, x.agentConnection(t, "alice"), "search_files", `{"id":"`+x.ids["stored"]+`","query":"ALPHA"}`, "alpha bytes")
+		},
+		func(x *accessFix) []accessWant {
+			return []accessWant{aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, x.ids["stored"], "a.txt")}
+		}},
 	{"alice reads a file in a server folder", routeSource, asBearer,
 		func(t *testing.T, x *accessFix) {
 			wantStatus(t, "source", x.do(t, accessReq{host: hopApp, target: "/api/sources/file?path=public-share/index.html",
@@ -1051,6 +1156,49 @@ func (x *accessFix) wantAccess(t *testing.T, what string, got []auditlog.Entry, 
 	}
 	if !reflect.DeepEqual(have, want) {
 		t.Errorf("%s wrote\n  %+v\nwant\n  %+v", what, have, want)
+	}
+}
+
+// An AI app's work on files is recorded as its account's, through an AI app:
+// the owner's reads write nothing, another person's do, and an edit is a
+// replaced file for both. An edit that is refused writes no change, and no
+// entry holds the words searched for or written.
+func TestTheAuditLogRecordsAnAIAppsEdits(t *testing.T) {
+	x := newAccessFix(t, true)
+	id := x.ids["stored"]
+	x.grant(t, id, metadb.GrantInput{Kind: metadb.GrantUser, Name: "alice", Rights: metadb.Rights{Add: true, Edit: true}})
+	alice := x.agentConnection(t, "alice")
+	owner := x.agentConnection(t, metadb.DefaultAdminName)
+	ownerDid := func(action string) accessWant {
+		w := aliceDid(auditlog.ViaAIApp, action, id, "a.txt")
+		w.Actor = metadb.DefaultAdminName
+		return w
+	}
+	edit := func(raw, path, old, new string) *httptest.ResponseRecorder {
+		return x.do(t, accessReq{method: "POST", host: hopApp, target: "/mcp", token: raw, agent: "Claude-User",
+			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"edit_file","arguments":` +
+				`{"id":"` + id + `","path":"` + path + `","old_text":"` + old + `","new_text":"` + new + `"}}}`,
+			header: map[string]string{"Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18"}})
+	}
+	for _, c := range []struct {
+		name string
+		do   func()
+		want []accessWant
+	}{
+		{"the owner's search", func() { x.toolByAIApp(t, owner, "search_files", `{"id":"`+id+`","query":"alpha"}`, "a.txt") }, nil},
+		{"the owner's edit", func() { edit(owner, "a.txt", "alpha", "MARK-owner") }, []accessWant{ownerDid(auditlog.ActFileReplaced)}},
+		{"another person's edit", func() { edit(alice, "a.txt", "bytes", "MARK-alice") }, []accessWant{
+			aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, id, "a.txt"),
+			aliceDid(auditlog.ViaAIApp, auditlog.ActFileReplaced, id, "a.txt")}},
+		{"an edit that finds nothing", func() { edit(alice, "b.txt", "MARK-absent", "x") }, []accessWant{
+			aliceDid(auditlog.ViaAIApp, auditlog.ActFileViewed, id, "b.txt")}},
+		{"a search that finds nothing", func() {
+			x.toolByAIApp(t, alice, "search_files", `{"id":"`+id+`","query":"MARK-absent"}`, "files_searched")
+		}, nil},
+	} {
+		x.next()
+		c.do()
+		x.wantAccess(t, c.name, x.entries(), c.want)
 	}
 }
 

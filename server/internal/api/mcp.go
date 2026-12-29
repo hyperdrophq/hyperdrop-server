@@ -52,7 +52,8 @@ var mcpLegacy = []string{"2025-03-26", "2025-06-18", mcpLatestLegacy}
 
 // mcpInstructions is what the server tells a model at the start.
 const mcpInstructions = "HyperDrop shares files and text from the user's own server. Use these tools to publish a note or a page (share_text), " +
-	"revise notes (read_text then edit_text) or HTML (edit_page), manage shares and recipients, and create Receive Inboxes. " +
+	"revise notes (read_text then edit_text) or HTML (edit_page), work inside a share's text files " +
+	"(peek_files to see what each is, search_files to find words, read_file a part at a time, edit_file to change a piece), manage shares and recipients, and create Receive Inboxes. " +
 	"Confirm recipients before granting access. Report partial failures. " +
 	mcpshare.Reply + "Label view_url by what it opens and download_url as file or ZIP. Use a browser for pages and galleries, a standalone MP4 for Quick Look. Upload never verifies playback. " +
 	"Use replace_file_content for one existing file. " +
@@ -224,7 +225,11 @@ type mcpCall struct {
 	version      string
 	fileUpload   bool
 	requestState string
+	editing      bool // the calls are edit_file's, holding the account's edit slot
 }
+
+// agentEditKey marks a request edit_file makes (stagedRoom).
+type agentEditKey struct{}
 
 func (c *mcpCall) modern() bool { return c.version == mcpModern }
 
@@ -466,6 +471,9 @@ func (a *agentRecorder) Write(p []byte) (int, error) {
 	return a.body.Write(p)
 }
 
+// errAnswerTooLarge comes with the status of a call that ran.
+var errAnswerTooLarge = errors.New("the answer is too large: ask for less at a time")
+
 // agentCall serves one of this server's own routes as the connection's
 // account and answers its status and body. pattern is the route as api.go
 // registers it; the call is refused unless agentRoutes lists it and the mux
@@ -482,6 +490,9 @@ func (c *mcpCall) agentCall(pattern, path string, query url.Values, header http.
 		target += "?" + query.Encode()
 	}
 	ctx := context.WithValue(c.r.Context(), agentCallKey{}, c.caller)
+	if c.editing {
+		ctx = context.WithValue(ctx, agentEditKey{}, true)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, errors.New("that name cannot be sent to the server")
@@ -501,7 +512,7 @@ func (c *mcpCall) agentCall(pattern, path string, query url.Values, header http.
 	rec := &agentRecorder{header: http.Header{}}
 	c.h.agentMux.ServeHTTP(rec, req)
 	if rec.overflow {
-		return 0, nil, errors.New("the answer is too large: ask for less at a time")
+		return rec.status, nil, errAnswerTooLarge
 	}
 	return rec.status, rec.body.Bytes(), nil
 }

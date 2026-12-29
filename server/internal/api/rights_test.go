@@ -251,6 +251,9 @@ func shareRouteRows(t *testing.T) []rightsRow {
 			id, _ := f.share(t, `{"name":"Note","text":true}`, "note.txt", "hello")
 			return answered(f.do(t, "GET", "/api/shares/"+id+"/text", tok, ""))
 		}},
+		{"GET /api/shares/{id}/content/{path...}", rightView, simple("GET", "/content/a.jpg", "")},
+		{"GET /api/shares/{id}/content", rightView, simple("GET", "/content", "")},
+		{"POST /api/shares/{id}/search", rightView, simple("POST", "/search", `{"query":"x"}`)},
 		{"GET /api/shares/{id}/poster", rightView, ownerFirst(func(t *testing.T, f *rightsFix, id, _ string) {
 			mustOwner(t, f, "PUT", "/api/shares/"+id+"/poster", jpeg, http.StatusNoContent)
 		}, "GET", "/poster")},
