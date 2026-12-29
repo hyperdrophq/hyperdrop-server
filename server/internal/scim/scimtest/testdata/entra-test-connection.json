@@ -1,0 +1,16 @@
+{
+  "name": "entra-test-connection",
+  "source": "Test Connection. Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Getting started\": Test Connection \"queries the SCIM endpoint for a user that doesn't exist, using a random GUID as the matching property selected in the Microsoft Entra configuration. The expected correct response is HTTP 200 OK with an empty SCIM ListResponse message\" (the matching property is userName by default); \"General\": \"Microsoft Entra ID makes requests to fetch a random user and group ... It's also done as a part of the Test Connection flow.\" Not documented: the group request's form. The second step is the documented group query (\"Get Group by displayName\") with a random GUID, until a live rehearsal records the real one.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{random}}\"",
+      "want": 200
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?excludedAttributes=members&filter=displayName eq \"{{random}}\"",
+      "want": 200
+    }
+  ]
+}
