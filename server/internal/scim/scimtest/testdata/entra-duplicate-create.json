@@ -1,0 +1,69 @@
+{
+  "name": "entra-duplicate-create",
+  "source": "The SCIM Validator's duplicate create. Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Create User\", \"Validations performed by SCIM Validator\", \"Create Duplicate User\": a POST /Users, then the identical POST, answered \"HTTP 201 on first create request\" and \"HTTP 409 on second create request\". The people played must not exist yet.",
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/Users",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User",
+          "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+        ],
+        "externalId": "{{person:each.externalId}}",
+        "userName": "{{person:each.userName}}",
+        "active": true,
+        "emails": [
+          {
+            "primary": true,
+            "type": "work",
+            "value": "{{person:each.email}}"
+          }
+        ],
+        "meta": {
+          "resourceType": "User"
+        },
+        "name": {
+          "formatted": "givenName familyName",
+          "familyName": "familyName",
+          "givenName": "givenName"
+        },
+        "roles": []
+      },
+      "want": 201,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "POST",
+      "path": "/Users",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User",
+          "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+        ],
+        "externalId": "{{person:each.externalId}}",
+        "userName": "{{person:each.userName}}",
+        "active": true,
+        "emails": [
+          {
+            "primary": true,
+            "type": "work",
+            "value": "{{person:each.email}}"
+          }
+        ],
+        "meta": {
+          "resourceType": "User"
+        },
+        "name": {
+          "formatted": "givenName familyName",
+          "familyName": "familyName",
+          "givenName": "givenName"
+        },
+        "roles": []
+      },
+      "want": 409,
+      "each": "person"
+    }
+  ]
+}
