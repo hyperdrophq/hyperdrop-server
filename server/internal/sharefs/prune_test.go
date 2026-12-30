@@ -1,6 +1,9 @@
 package sharefs
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,5 +133,65 @@ func TestACommitSyncsTheFoldersItReliesOn(t *testing.T) {
 		if !slices.Contains(synced, filesDirName) {
 			t.Errorf("in a run %v: a moved folder is not synced: %v", inRun, synced)
 		}
+	}
+}
+
+// A commit settles its path's earlier replacement holding no lock on the
+// share's folders: a removal waiting for them would keep it waiting too.
+func TestSettlingHoldsNoFolderLock(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	f := openTest(t)
+	store(t, f, "d/a", "the row's")
+	sum := sha256.Sum256([]byte("the row's"))
+	f.committedSHA = func(_, _ string) (string, error) { return hex.EncodeToString(sum[:]), nil }
+	dir := shareDir(f, testID)
+	if err := os.Rename(filepath.Join(dir, fileRel("d/a")), filepath.Join(dir, partRel("d/a")+partPrevExt)); err != nil {
+		t.Fatal(err)
+	}
+	f.setUnsettled(testID, "d/a")
+	stage(t, f, testID, "d/a", "new")
+	looked := false
+	f.DirSyncFault = func(string) error {
+		if !looked {
+			looked = true
+			l, done := f.treeLocks.acquire(testID)
+			defer done()
+			if !l.TryLock() {
+				t.Error("the folders are locked while the path is settled")
+				return nil
+			}
+			l.Unlock()
+		}
+		return nil
+	}
+	if _, err := f.Commit(testID, "d/a", -1, func(Committed) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !looked {
+		t.Fatal("nothing was settled")
+	}
+}
+
+// One folder under two spellings, on a volume that folds case, is a new entry
+// under both once it is removed.
+func TestAFolderRemovedUnderAnotherSpellingIsSyncedAgain(t *testing.T) {
+	f := openTest(t)
+	store(t, f, "d/a", "one")
+	if !dirSyncs || !exists(filepath.Join(shareDir(f, testID), fileRel("D/A"))) {
+		t.Skip("the volume keeps case apart, or syncs no directory")
+	}
+	store(t, f, "D/b", "two")
+	for _, rel := range []string{"d/a", "D/b"} {
+		if err := f.RemoveFile(testID, rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var synced []string
+	f.DirSyncFault = func(dir string) error { synced = append(synced, dir); return nil }
+	store(t, f, "d/c", "three")
+	if !slices.Contains(synced, filesDirName) {
+		t.Errorf("the folder made again is not synced: %v", synced)
 	}
 }

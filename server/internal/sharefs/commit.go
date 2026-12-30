@@ -197,20 +197,31 @@ func checkPart(root *os.Root, rel string, expect int64) (Committed, error) {
 func (f *FS) placePart(id string, root *os.Root, rel string, keep bool, dirs map[string]bool) (unsynced []string, kept bool, err error) {
 	part := partRel(rel)
 	final := fileRel(rel)
-	unlock := sync.OnceFunc(f.shareTree(id))
-	defer unlock()
-	if dir := filepath.Dir(final); !dirs[dir] {
-		if err = root.MkdirAll(dir, 0o700); err != nil {
+	dir := filepath.Dir(final)
+	if !dirs[dir] {
+		if err := root.MkdirAll(dir, 0o700); err != nil {
 			return nil, false, f.mapDiskErr(pathErr(err))
 		}
-		unsynced = f.undurable(id, dir)
 	}
 	prev := part + partPrevExt
 	if keep {
+		// It may settle the path, which takes the folders' lock itself.
 		if err := f.beginReplacing(id, root, rel); err != nil {
-			return unsynced, false, f.mapDiskErr(fmt.Errorf("recording the replacement of the file: %w", err))
+			return nil, false, f.mapDiskErr(fmt.Errorf("recording the replacement of the file: %w", err))
 		}
 		replaceStep("recorded")
+	}
+	unlock := sync.OnceFunc(f.shareTree(id))
+	defer unlock()
+	if !dirs[dir] {
+		// Again, now that no removal can take them.
+		if err := root.MkdirAll(dir, 0o700); err != nil {
+			if keep {
+				f.placementFailed(id, root, rel)
+			}
+			return nil, false, f.mapDiskErr(pathErr(err))
+		}
+		unsynced = f.undurable(id, dir)
 	}
 	kept, movedAside, err := keepAside(root, final, prev, keep)
 	if err != nil {
@@ -354,17 +365,9 @@ func (f *FS) dirsDurable(id, rel string) {
 	}
 }
 
-// dirGone forgets one folder, removed.
-func (f *FS) dirGone(id, dir string) {
-	f.durableMu.Lock()
-	defer f.durableMu.Unlock()
-	if f.durableDirs[id][dir] {
-		delete(f.durableDirs[id], dir)
-		f.durableN--
-	}
-}
-
-// dirsChanged forgets every folder of share id, for a change of its tree.
+// dirsChanged forgets every folder of share id, for a change of its tree or
+// a folder removed: on a volume that folds case one folder may be held under
+// several spellings.
 func (f *FS) dirsChanged(id string) {
 	f.durableMu.Lock()
 	defer f.durableMu.Unlock()
@@ -588,7 +591,7 @@ func (f *FS) pruneEmptyParents(id string, r *os.Root, rel string) {
 		if fi, err := r.Lstat(d); err != nil || !fi.IsDir() || r.Remove(d) != nil {
 			return
 		}
-		f.dirGone(id, d)
+		f.dirsChanged(id)
 	}
 }
 
@@ -688,13 +691,16 @@ func (f *FS) RenameLocked(id, from, to string) error {
 		return pathErr(err)
 	}
 	if dirSyncs {
-		syncDir(root, dir)
+		// The rows have moved already, so a sync that fails refuses nothing.
+		dirs := map[string]bool{dir: true, filepath.Dir(fileRel(from)): true}
 		for _, d := range f.createdParents(f.undurable(id, dir)) {
-			if d != sharesParent {
+			dirs[d] = d != sharesParent
+		}
+		for d, inside := range dirs {
+			if inside {
 				syncDir(root, d)
 			}
 		}
-		syncDir(root, filepath.Dir(fileRel(from)))
 	}
 	f.pruneEmptyParents(id, root, from)
 	return nil

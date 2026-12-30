@@ -194,9 +194,14 @@ func readStageOwner(root *os.Root, pid string) (stageOwner, bool) {
 // for a publish with no owner file, or one that names nobody, any other
 // error for one that cannot be read now.
 func findStageOwner(root *os.Root, pid string) (stageOwner, error) {
-	data, err := root.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
-	if errors.Is(err, fs.ErrNotExist) {
+	name := filepath.Join(stageRel(pid), stageOwnerName)
+	fi, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !fi.Mode().IsRegular() {
 		return stageOwner{}, errOwnerless
+	}
+	var data []byte
+	if err == nil {
+		data, err = root.ReadFile(name)
 	}
 	if err != nil {
 		return stageOwner{}, err
