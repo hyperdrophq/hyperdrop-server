@@ -80,14 +80,6 @@ func (e textEncoding) encode(text string) ([]byte, error) {
 	return []byte(text), nil
 }
 
-// reader is f from its current place, decoded.
-func (e textEncoding) reader(f io.Reader) io.Reader {
-	if c := e.codec(); c != nil {
-		return c.NewDecoder().Reader(f)
-	}
-	return f
-}
-
 // mark is the length of the byte order mark a file in e starts with.
 func (e textEncoding) mark(start []byte) int64 {
 	for enc, m := range map[textEncoding]string{encUTF8: "\xEF\xBB\xBF", encUTF16LE: "\xFF\xFE", encUTF16BE: "\xFE\xFF"} {
