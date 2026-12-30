@@ -186,19 +186,34 @@ func (f *FS) stageOwnerFile(id, pid string) (stageOwner, error) {
 // readStageOwner reads publish pid's owner file: false unless it is a
 // regular file naming an owner.
 func readStageOwner(root *os.Root, pid string) (stageOwner, bool) {
-	if !stageOpen(root, pid) {
-		return stageOwner{}, false
+	o, err := findStageOwner(root, pid)
+	return o, err == nil
+}
+
+// findStageOwner is readStageOwner answering why there is none: errOwnerless
+// for a publish with no owner file, or one that names nobody, any other
+// error for one that cannot be read now.
+func findStageOwner(root *os.Root, pid string) (stageOwner, error) {
+	name := filepath.Join(stageRel(pid), stageOwnerName)
+	fi, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !fi.Mode().IsRegular() {
+		return stageOwner{}, errOwnerless
 	}
-	data, err := root.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
+	var data []byte
+	if err == nil {
+		data, err = root.ReadFile(name)
+	}
 	if err != nil {
-		return stageOwner{}, false
+		return stageOwner{}, err
 	}
 	var o stageOwner
 	if json.Unmarshal(data, &o) != nil || o.Owner == "" {
-		return stageOwner{}, false
+		return stageOwner{}, errOwnerless
 	}
-	return o, true
+	return o, nil
 }
+
+var errOwnerless = errors.New("the publish has no owner")
 
 // StageExists reports whether pid is an open publish on the share.
 func (f *FS) StageExists(id, pid string) bool {

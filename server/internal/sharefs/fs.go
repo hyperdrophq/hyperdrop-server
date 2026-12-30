@@ -135,10 +135,13 @@ type FS struct {
 	// folder, or a file stored under an emptied folder's name, from the other.
 	treeLocks keyedLocks[sync.RWMutex]
 
-	// newDirs holds the folders under files/ commits made whose entries no
-	// sync has made durable yet, by id and path (noteNewDirs).
-	newDirsMu sync.Mutex
-	newDirs   map[string]bool
+	// durableDirs holds, per share, the folders on the way to a stored file
+	// whose own entries a sync has made durable (undurable). A folder it
+	// lacks costs a commit a sync, so anything that takes or moves a folder
+	// drops it, and past maxDurableDirs it starts over.
+	durableMu   sync.Mutex
+	durableDirs map[string]map[string]bool
+	durableN    int
 
 	// unsettled holds the paths whose bytes may not be the ones their row
 	// names (replacing.go), and committedSHA answers that row's hash; it is

@@ -32,12 +32,13 @@ func cleanStages(r *os.Root) (kept map[string]*stageState, unread bool) {
 	kept = map[string]*stageState{}
 	for _, e := range entries {
 		if e.IsDir() && shareid.ValidPublishID(e.Name()) {
-			if o, ok := readStageOwner(r, e.Name()); ok {
+			o, err := findStageOwner(r, e.Name())
+			if err == nil {
 				kept[e.Name()] = &stageState{owner: o.Owner, opener: o.opener(), created: o.Created,
 					declared: stagedDeclarations(r, e.Name())}
 				continue
 			}
-			if journalHeld(r, e.Name()) || !stageOwnerless(r, e.Name()) {
+			if journalHeld(r, e.Name()) || !errors.Is(err, errOwnerless) {
 				unread = true
 				continue
 			}
@@ -45,13 +46,6 @@ func cleanStages(r *os.Root) (kept map[string]*stageState, unread bool) {
 		r.RemoveAll(filepath.Join(stageDirName, e.Name()))
 	}
 	return kept, unread
-}
-
-// stageOwnerless reports whether publish pid certainly has no owner file, or
-// one that names nobody, as against one that cannot be read now.
-func stageOwnerless(r *os.Root, pid string) bool {
-	_, err := r.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
-	return err == nil || errors.Is(err, fs.ErrNotExist)
 }
 
 // stagedDeclarations reads the bytes each part of publish pid declares,

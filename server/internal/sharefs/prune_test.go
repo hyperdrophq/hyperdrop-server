@@ -1,9 +1,14 @@
 package sharefs
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -77,16 +82,21 @@ func TestACommitSyncsTheFoldersItReliesOn(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		var mu sync.Mutex // a run syncs its folders side by side
 		var synced []string
 		nested := false
+		set := func(v bool) { mu.Lock(); nested = v; mu.Unlock() }
 		f.DirSyncFault = func(dir string) error {
-			if nested {
+			mu.Lock()
+			first := !nested
+			if !first {
 				synced = append(synced, dir)
 			}
-			if !nested && dir == filepath.Join(filesDirName, "d", "e") {
-				nested = true
+			mu.Unlock()
+			if first && dir == filepath.Join(filesDirName, "d", "e") {
+				set(true)
 				commit("d/e/b")
-				nested = false
+				set(false)
 			}
 			return nil
 		}
@@ -104,5 +114,143 @@ func TestACommitSyncsTheFoldersItReliesOn(t *testing.T) {
 		if slices.Contains(synced, filesDirName) {
 			t.Errorf("in a run %v: a durable folder is synced again: %v", inRun, synced)
 		}
+
+		// A folder removed and made again, or moved, is a new entry.
+		for _, rel := range []string{"d/e/a", "d/e/b", "d/e/c"} {
+			if err := f.RemoveFile(testID, rel); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synced = nil
+		commit("d/e/a")
+		if !slices.Contains(synced, filesDirName) {
+			t.Errorf("in a run %v: a folder made again is not synced: %v", inRun, synced)
+		}
+		if err := f.WithSwap(testID, nil, nil, func() error { return f.RenameLocked(testID, "d", "moved") }); err != nil {
+			t.Fatal(err)
+		}
+		synced = nil
+		commit("moved/e/b")
+		if !slices.Contains(synced, filesDirName) {
+			t.Errorf("in a run %v: a moved folder is not synced: %v", inRun, synced)
+		}
 	}
+}
+
+// A commit settles its path's earlier replacement holding no lock on the
+// share's folders: a removal waiting for them would keep it waiting too.
+func TestSettlingHoldsNoFolderLock(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	f := openTest(t)
+	store(t, f, "d/a", "the row's")
+	sum := sha256.Sum256([]byte("the row's"))
+	f.committedSHA = func(_, _ string) (string, error) { return hex.EncodeToString(sum[:]), nil }
+	dir := shareDir(f, testID)
+	if err := os.Rename(filepath.Join(dir, fileRel("d/a")), filepath.Join(dir, partRel("d/a")+partPrevExt)); err != nil {
+		t.Fatal(err)
+	}
+	f.setUnsettled(testID, "d/a")
+	stage(t, f, testID, "d/a", "new")
+	looked := false
+	f.DirSyncFault = func(string) error {
+		if !looked {
+			looked = true
+			l, done := f.treeLocks.acquire(testID)
+			defer done()
+			if !l.TryLock() {
+				t.Error("the folders are locked while the path is settled")
+				return nil
+			}
+			l.Unlock()
+		}
+		return nil
+	}
+	if _, err := f.Commit(testID, "d/a", -1, func(Committed) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !looked {
+		t.Fatal("nothing was settled")
+	}
+}
+
+// One folder under two spellings, on a volume that folds case, is a new entry
+// under both once it is removed.
+func TestAFolderRemovedUnderAnotherSpellingIsSyncedAgain(t *testing.T) {
+	f := openTest(t)
+	store(t, f, "d/a", "one")
+	if !dirSyncs || !exists(filepath.Join(shareDir(f, testID), fileRel("D/A"))) {
+		t.Skip("the volume keeps case apart, or syncs no directory")
+	}
+	store(t, f, "D/b", "two")
+	for _, rel := range []string{"d/a", "D/b"} {
+		if err := f.RemoveFile(testID, rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var synced []string
+	f.DirSyncFault = func(dir string) error { synced = append(synced, dir); return nil }
+	store(t, f, "d/c", "three")
+	if !slices.Contains(synced, filesDirName) {
+		t.Errorf("the folder made again is not synced: %v", synced)
+	}
+}
+
+// A removal of a path that is an emptied folder by now takes the folder, a
+// new entry once it is made again.
+func TestAFolderRemovedAsAFileIsSyncedAgain(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	f := openTest(t)
+	store(t, f, "first", "first")
+	defer func() { unplaceSeam = func() {} }()
+	unplaceSeam = func() {
+		if err := f.RemoveFile(testID, "d"); err != nil {
+			t.Error(err)
+		}
+	}
+	stage(t, f, testID, "d/a", "refused")
+	refused := errors.New("refused")
+	if _, err := f.Commit(testID, "d/a", -1, func(Committed) error { return refused }); !errors.Is(err, refused) {
+		t.Fatal(err)
+	}
+	unplaceSeam = func() {}
+	var synced []string
+	f.DirSyncFault = func(dir string) error { synced = append(synced, dir); return nil }
+	store(t, f, "d/b", "two")
+	if !slices.Contains(synced, filesDirName) {
+		t.Errorf("the folder made again is not synced: %v", synced)
+	}
+}
+
+// Commits and removals side by side in one folder refuse no upload.
+func TestCommitsBesideRemovalsOfTheirFolder(t *testing.T) {
+	f := openTest(t)
+	store(t, f, "first", "first")
+	end := time.Now().Add(1500 * time.Millisecond)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rel := "d/e/" + string(rune('a'+i))
+			for time.Now().Before(end) {
+				if _, err := f.Write(testID, rel, strings.NewReader("text")); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := f.Commit(testID, rel, -1, func(Committed) error { return nil }); err != nil {
+					t.Errorf("%s: %v", rel, err)
+					return
+				}
+				if err := f.RemoveFile(testID, rel); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

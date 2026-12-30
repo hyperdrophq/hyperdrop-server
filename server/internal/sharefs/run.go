@@ -205,23 +205,23 @@ func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHo
 	}
 	defer f.lockReplaced(id, root, rels...)()
 	kept := make([]bool, 0, k)
-	var dirs, created []string
+	var dirs, unsynced []string
 	inDirs := map[string]bool{}
 	for i := 0; i < k; i++ {
 		runStep("place", seg[i].Rel)
 		made, kp, err := f.placePart(id, root, seg[i].Rel, true, inDirs)
-		created = append(created, made...)
 		if err != nil {
 			cut(i, err)
 			break
 		}
+		unsynced = append(unsynced, made...)
 		kept = append(kept, kp)
 		if d := filepath.Dir(fileRel(seg[i].Rel)); !inDirs[d] {
 			inDirs[d] = true
 			dirs = append(dirs, d)
 		}
 	}
-	for _, d := range f.createdParents(created) {
+	for _, d := range f.createdParents(unsynced) {
 		if !inDirs[d] {
 			inDirs[d] = true
 			dirs = append(dirs, d)
@@ -251,8 +251,10 @@ func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHo
 		runStep("flush", "")
 		durable = flushAt(root, fileRel(seg[k-1].Rel))
 	}
-	if durable == nil && k > 0 {
-		f.newDirsDurable(id, created)
+	if durable == nil && dirSyncs {
+		for i := range k {
+			f.dirsDurable(id, seg[i].Rel)
+		}
 	}
 	if durable != nil {
 		// No row: each file stays at its path under its pending row, and
