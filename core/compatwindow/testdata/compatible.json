@@ -17,6 +17,10 @@
   {"client": "1.17.0", "server": "1.17.0", "verdict": "ok"},
   {"client": "1.19.0", "server": "1.17.0", "verdict": "ok"},
   {"client": "1.20.0", "server": "1.17.0", "verdict": "server-outdated"},
+  {"client": "1.10.0", "server": "1.18.0", "verdict": "client-outdated"},
+  {"client": "1.18.0", "server": "1.18.0", "verdict": "ok"},
+  {"client": "1.20.0", "server": "1.18.0", "verdict": "ok"},
+  {"client": "1.21.0", "server": "1.18.0", "verdict": "server-outdated"},
   {"client": "1.5.0", "server": "1.4.0", "verdict": "ok"},
   {"client": "1.5.0", "server": "1.5.3", "verdict": "ok"},
   {"client": "1.5.0", "server": "1.6.0", "verdict": "ok"},
@@ -297,7 +301,6 @@
   {"client": "2.0.0", "server": "2.7.0", "verdict": "ok"},
   {"client": "1.10.0", "server": "2.0.0", "verdict": "client-outdated"},
   {"client": "2.0.0", "server": "1.12.0", "verdict": "server-outdated"},
-  {"client": "1.10.0", "server": "1.18.0", "verdict": "client-outdated"},
   {"client": "1.11.0", "server": "1.19.0", "verdict": "client-outdated"},
   {"client": "2.0.0", "server": "2.8.0", "verdict": "client-outdated"}
 ]
