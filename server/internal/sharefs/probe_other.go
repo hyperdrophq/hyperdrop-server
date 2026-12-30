@@ -3,6 +3,8 @@
 package sharefs
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -21,10 +23,11 @@ func openShareProbe(dir string) (*shareProbe, error) {
 	return &shareProbe{root: r}, nil
 }
 
-// has reports whether share id's directory holds an entry called name.
+// has reports whether share id's directory holds an entry called name, or may:
+// a question that fails is for the visit that follows to settle.
 func (p *shareProbe) has(id, name string) bool {
 	_, err := p.root.Lstat(filepath.Join(id, name))
-	return err == nil
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 func (p *shareProbe) Close() error { return p.root.Close() }

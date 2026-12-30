@@ -3,7 +3,11 @@ package shareid
 import (
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // The key is broad: every pair some folding volume merges shares it, the
@@ -24,6 +28,9 @@ func TestFoldPathKeysEveryPairAFoldingVolumeMerges(t *testing.T) {
 		{"ǅ", "ǆ"},
 		{"K", "k"}, // Kelvin sign
 		{"ſ", "s"},
+		{"J\u030c", "\u01f0"}, // composed only once folded
+		{"H\u0331", "\u1e96"},
+		{"\u0391\u0345\u0323", "\u03b1\u0323\u0399"}, // the iota subscript sorts after the dot, then folds to a letter
 	}
 	for _, p := range same {
 		if FoldPath(p[0]) != FoldPath(p[1]) {
@@ -33,6 +40,24 @@ func TestFoldPathKeysEveryPairAFoldingVolumeMerges(t *testing.T) {
 	for _, p := range [][2]string{{"a.txt", "b.txt"}, {"docs/a", "docs a"}, {"e.txt", "é.txt"}, {"İ", "i"}} {
 		if FoldPath(p[0]) == FoldPath(p[1]) {
 			t.Errorf("FoldPath(%q) = FoldPath(%q)", p[0], p[1])
+		}
+	}
+}
+
+// Names a volume compares by their canonical decomposition, folded, share a
+// key for every letter, with a mark after it or not.
+func TestFoldPathFollowsTheCanonicalCaselessMatch(t *testing.T) {
+	c := cases.Fold()
+	match := func(s string) string { return norm.NFD.String(c.String(norm.NFD.String(s))) }
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF || !unicode.IsLetter(r) && !unicode.IsMark(r) {
+			continue
+		}
+		for _, mark := range []string{"", "\u030c", "\u0323", "\u0345"} {
+			s := "a" + string(r) + mark
+			if m := match(s); FoldPath(s) != FoldPath(m) {
+				t.Fatalf("%+q and %+q match, and key to %+q and %+q", s, m, FoldPath(s), FoldPath(m))
+			}
 		}
 	}
 }

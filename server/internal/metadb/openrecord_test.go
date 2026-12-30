@@ -408,16 +408,18 @@ func TestACleanCloseOfAnotherBuildSkipsOnlyTheCheck(t *testing.T) {
 	}()
 	for _, c := range []struct {
 		name, distrust string
-		rekeyed        bool
+		restarts       bool // the open also restarts the grantee feed
 		edit           func(rec map[string]any)
 	}{
-		{"the previous generation", fmt.Sprintf("generation 1, this build repairs to %d", RepairGeneration), false,
+		{"the first generation", fmt.Sprintf("generation 1, this build repairs to %d", RepairGeneration), true,
 			func(rec map[string]any) { rec["generation"] = 1 }},
+		{"the previous generation", fmt.Sprintf("generation 2, this build repairs to %d", RepairGeneration), false,
+			func(rec map[string]any) { rec["generation"] = 2 }},
 		{"a generation this build does not know", fmt.Sprintf("generation 0, this build repairs to %d", RepairGeneration), true,
 			func(rec map[string]any) { rec["generation"] = 0 }},
 		{"a later generation", fmt.Sprintf("generation %d, this build repairs to %d", RepairGeneration+1, RepairGeneration), true,
 			func(rec map[string]any) { rec["generation"] = RepairGeneration + 1 }},
-		{"the previous generation, other key tables", "generation 1, this build repairs to 2", true,
+		{"the first generation, other key tables", fmt.Sprintf("generation 1, this build repairs to %d", RepairGeneration), true,
 			func(rec map[string]any) {
 				rec["generation"] = 1
 				rec["keyTables"] = "unicode 15.0.0, golang.org/x/text v0.21.0"
@@ -435,15 +437,16 @@ func TestACleanCloseOfAnotherBuildSkipsOnlyTheCheck(t *testing.T) {
 			if st.Trusted || st.Checked || st.Skipped != skipCleanClose || st.Distrust != c.distrust || st.PriorRun != "" || st.Volume != nil {
 				t.Fatalf("OpenStats = %+v, want the check alone skipped for %q", st, c.distrust)
 			}
-			want := "stale"
-			if c.rekeyed {
-				want = shareid.FoldPath(v.path)
-			}
+			want := shareid.FoldPath(v.path)
 			if got := v.foldKeyOf(t, db); got != want {
 				t.Fatalf("fold_key = %q, want %q", got, want)
 			}
-			if n := feedRestarts(t, db); n != base+1 {
-				t.Fatalf("the grantee feed holds %d restarts, want %d: this open's", n, base+1)
+			restarts := base
+			if c.restarts {
+				restarts++
+			}
+			if n := feedRestarts(t, db); n != restarts {
+				t.Fatalf("the grantee feed holds %d restarts, want %d", n, restarts)
 			}
 		})
 	}

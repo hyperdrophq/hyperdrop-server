@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,8 +106,15 @@ func (f *FS) SweepStaleParts() int {
 	window := f.AbandonedUploadWindow()
 	total := 0
 	for _, id := range ids {
+		sweepSeam()
 		release, ok := f.tryLockShare(id)
 		if !ok {
+			continue
+		}
+		// Asked with the share held, so no commit leaves a path unsettled,
+		// its kept copy in parts/, during the pass.
+		if f.unsettledUnder(id, "") {
+			release()
 			continue
 		}
 		removed, left := 0, false
@@ -124,6 +132,9 @@ func (f *FS) SweepStaleParts() int {
 	}
 	return total
 }
+
+// sweepSeam runs before a sweep takes a share's lock. The tests' seam.
+var sweepSeam = func() {}
 
 // noteStaged records that id holds staging for SweepStaleParts to look at.
 func (f *FS) noteStaged(id string) {
@@ -353,17 +364,29 @@ func (f *FS) visitAtBoot(probe *shareProbe, id string) {
 	if !probe.has(id, stageDirName) {
 		return
 	}
-	r, err := f.root(id)
-	if err != nil {
+	// What cannot be read may hold a commit whose rows are written and whose
+	// files are not in place: the next start looks again, and until then the
+	// share's files are held to their rows.
+	unread := func() {
 		f.stagesMu.Lock()
 		f.stagePinned[id] = true
 		f.stagesMu.Unlock()
 		f.noteStageShare(id)
+		f.UnsettleShare(id)
+		log.Printf("share %s: an open publish could not be read; its files are checked before they are served, and it is looked at again at the next start", id)
+	}
+	r, err := f.root(id)
+	if err != nil {
+		unread()
 		return
 	}
 	defer r.Close()
-	for pid, stage := range cleanStages(r) {
+	stages, unreadable := cleanStages(r)
+	for pid, stage := range stages {
 		f.noteStage(id, pid, stage)
+	}
+	if unreadable {
+		unread()
 	}
 	if r.Remove(stageDirName) != nil {
 		f.noteStageShare(id)
@@ -436,12 +459,16 @@ func (f *FS) sweepPartsAtBoot(probe *shareProbe, id string, window time.Duration
 	if !probe.has(id, partsDirName) {
 		return false
 	}
+	sweepSeam()
 	release, ok := f.tryLockShare(id)
 	if !ok {
 		f.noteStaged(id)
 		return false
 	}
 	defer release()
+	if f.unsettledUnder(id, "") {
+		return false // as SweepStaleParts asks
+	}
 	r, err := f.root(id)
 	if err != nil {
 		return false
@@ -507,23 +534,23 @@ type JournalDecision struct {
 // BootScan has found the open publishes and before the listener starts, and
 // on a running server what it reads is a snapshot the caller judges again
 // under the commit's locks (housekeep.RetryPublishes). A journal that
-// cannot be read is left where it is, its publish left out, and named in
-// the error.
-func (f *FS) Journals() ([]StageJournal, error) {
-	var out []StageJournal
+// cannot be read is left where it is, its publish answered in unread
+// instead, and named in the error.
+func (f *FS) Journals() (found, unread []StageJournal, err error) {
 	var errs []error
 	for _, s := range f.openStages() {
-		j, ok, err := f.ReadJournal(s.ShareID, s.PID)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %w", s.ShareID, s.PID, err))
+		j, ok, rerr := f.ReadJournal(s.ShareID, s.PID)
+		if rerr != nil {
+			unread = append(unread, s)
+			errs = append(errs, fmt.Errorf("%s/%s: %w", s.ShareID, s.PID, rerr))
 			continue
 		}
 		if ok {
 			s.Journal = j
-			out = append(out, s)
+			found = append(found, s)
 		}
 	}
-	return out, errors.Join(errs...)
+	return found, unread, errors.Join(errs...)
 }
 
 // openStages answers every open publish, sorted by share and publish.

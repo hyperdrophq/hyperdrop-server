@@ -23,10 +23,15 @@ import (
 // It answers how many commits it finished and how many publishes it
 // reopened.
 func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err error) {
-	journals, err := fs.Journals()
+	journals, unread, err := fs.Journals()
 	var errs []error
 	if err != nil {
 		errs = append(errs, err)
+	}
+	for _, s := range unread {
+		// Its rows may be written and its files not in place, whichever they
+		// are. A commit of this process marks its own paths (SwapIn).
+		fs.UnsettleShare(s.ShareID)
 	}
 	for _, s := range journals {
 		forward, err := fs.FinishPublish(s.ShareID, s.PID, s.Journal, func(j sharefs.Journal) (sharefs.JournalDecision, error) {
@@ -37,6 +42,13 @@ func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err
 		})
 		switch {
 		case err != nil:
+			// Its rows may be written and its files not in place.
+			fs.Unsettle(s.ShareID, s.Journal.Files...)
+			if s.Journal.Rows != nil {
+				for _, rn := range s.Journal.Rows.Renames {
+					fs.Unsettle(s.ShareID, rn.To)
+				}
+			}
 			errs = append(errs, fmt.Errorf("%s/%s: %w", s.ShareID, s.PID, err))
 		case forward:
 			finished++
@@ -46,6 +58,17 @@ func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err
 	}
 	return finished, reopened, errors.Join(errs...)
 }
+
+// FinishReplacements settles every commit a stop cut short while it replaced
+// a file (sharefs.FS.FinishReplacements), by the committed row at its path
+// as the share spells it. The boot runs it before the listener starts.
+func FinishReplacements(db *metadb.DB, fs *sharefs.FS, contended bool) (err, fatal error) {
+	return fs.FinishReplacements(db.CommittedSHA, contended)
+}
+
+// errPartUnread keeps a journal whose staged part is there and could not be
+// read whole: discarding it could discard the only copy of a row's bytes.
+var errPartUnread = errors.New("the staged part cannot be read")
 
 // errJournalSettled answers RetryPublishes' verdict for a journal that is
 // gone or unmarked once its locks are held: nothing for the pass to do.
@@ -61,7 +84,7 @@ var errJournalSettled = errors.New("the journal is settled")
 // rename that fails again leaves the journal for the next pass. It answers
 // how many commits it finished.
 func RetryPublishes(db *metadb.DB, fs *sharefs.FS) (int, error) {
-	journals, err := fs.Journals()
+	journals, _, err := fs.Journals()
 	var errs []error
 	if err != nil {
 		errs = append(errs, err)
@@ -126,7 +149,7 @@ func publishVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, j sharefs.Jou
 				return sharefs.JournalDecision{}, nil
 			}
 		} else if !fs.StagedGone(id, pid, p) {
-			return sharefs.JournalDecision{}, nil
+			return d, fmt.Errorf("%s: %w", p, errPartUnread)
 		} else if fi, err := fs.Stat(id, to); err != nil || fi.Size() != row.Size {
 			return sharefs.JournalDecision{}, nil
 		}
@@ -160,12 +183,13 @@ func publishVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, j sharefs.Jou
 // now (looked up under the share's spelling, so a later upload under
 // another case keeps its bytes on a volume that folds case) and a stored
 // file is still there (a later upload may have made the path a folder). A
-// read of the database that fails is an error, so the journal stays.
+// read of the database that fails is an error, so the journal stays; so is a staged part
+// that is there and cannot be read whole.
 func markedVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, rows sharefs.JournalRows) (sharefs.JournalDecision, error) {
 	d := sharefs.JournalDecision{Forward: true}
 	for _, rn := range rows.Renames {
 		s, staged := fs.StagedFile(id, pid, rn.From)
-		if !staged {
+		if !staged && fs.StagedGone(id, pid, rn.From) {
 			continue
 		}
 		row, err := db.File(id, rn.To)
@@ -174,6 +198,15 @@ func markedVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, rows sharefs.J
 		}
 		if err != nil {
 			return sharefs.JournalDecision{}, err
+		}
+		if !staged && !row.Pending {
+			// Unless the path holds its row's bytes already, put there by a
+			// later write, the part may be the only copy of them.
+			fs.Unsettle(id, rn.To)
+			if !fs.Settled(id, rn.To, row.SHA256) {
+				return sharefs.JournalDecision{}, fmt.Errorf("%s: %w", rn.From, errPartUnread)
+			}
+			continue
 		}
 		if !row.Pending && row.SHA256 == s.SHA256 && row.Size == s.Size {
 			d.Renames = append(d.Renames, rn)

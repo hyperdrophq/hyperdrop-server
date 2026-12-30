@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -413,6 +416,72 @@ func TestACommitCutShortEndsTheSameWhicheverBootFollows(t *testing.T) {
 				t.Fatalf("the two restarts end apart: %q and %q", ends[0], ends[1])
 			}
 		})
+	}
+}
+
+// A server stopped while an upload replaces a file serves, from its next
+// start, the bytes the row names, whichever boot follows: the earlier ones
+// when the row was not written, the new ones when it was.
+func TestAReplacementCutShortIsSettledBeforeTheListener(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		for _, machine := range []bool{false, true} {
+			t.Run(fmt.Sprintf("row written %t, machine down %t", written, machine), func(t *testing.T) {
+				v := newBootRecordVolume(t)
+				vol, _ := v.openBooted(t)
+				sh, err := vol.DB.CreateShare(metadb.CreateOptions{Owner: "alice", Name: "cut short"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				commit := func(body string, stop bool) {
+					if _, err := vol.FS.Write(sh.ID, "a.txt", strings.NewReader(body)); err != nil {
+						t.Fatal(err)
+					}
+					_, err := vol.FS.Commit(sh.ID, "a.txt", int64(len(body)), func(c sharefs.Committed) error {
+						if !stop || written {
+							if _, err := vol.DB.CommitFile(metadb.CommitInput{ShareID: sh.ID, Path: "a.txt", Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+								return err
+							}
+						}
+						if stop {
+							panic("the process ends here")
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				commit("first", false)
+				func() {
+					defer func() { _ = recover() }()
+					commit("other", true)
+				}()
+				vol.DB.StopWithoutClosing()
+				if machine {
+					v.machineWentDown(t)
+				}
+				vol, sweep := v.openBooted(t)
+				check := func(when string) {
+					t.Helper()
+					row, err := vol.DB.File(sh.ID, "a.txt")
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := "first"
+					if written {
+						want = "other"
+					}
+					data, err := os.ReadFile(filepath.Join(v.dir, "shares", sh.ID, "files", "a.txt"))
+					sum := sha256.Sum256(data)
+					if err != nil || string(data) != want || hex.EncodeToString(sum[:]) != row.SHA256 {
+						t.Errorf("%s: a.txt holds %q, %v; its row names %s", when, data, err, row.SHA256)
+					}
+				}
+				check("before the listener")
+				sweepAll(t, vol, sweep)
+				check("after the sweep")
+			})
+		}
 	}
 }
 

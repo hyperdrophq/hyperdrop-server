@@ -222,6 +222,16 @@ func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 		log.Printf("boot pass: publishes left for the next boot: %v", err)
 	}
 	log.Printf("boot: publishes: %s (%d finished, %d reopened)", bootDuration(time.Since(publishStart)), finished, reopened)
+	// So is an upload a stop cut short while it replaced a file, before the
+	// sweep of parts/ takes the bytes it kept. bootPublishes has set how the
+	// database spells paths.
+	unsettled, err := housekeep.FinishReplacements(db, store, st.Contended)
+	if err != nil {
+		log.Fatalf("reading the replace records: %v", err)
+	}
+	if unsettled != nil {
+		log.Printf("boot pass: files whose replacement was cut short, not served until settled: %v", unsettled)
+	}
 	// Only the holder of the serving lock keeps the list: another server's
 	// list is not this one's to replace.
 	if st.Exclusive {

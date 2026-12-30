@@ -2512,14 +2512,14 @@ original file identifier and hash again before writing.
 |---|---|
 | `server_status` | The account, its role, what it stores and its quota. |
 | `share_text` | Publishes text as a note (1 MB at most), or with `html` an HTML document as a page (4 MB at most). |
-| `replace_file_content` | Replace one existing stored file at `id` and `path` with `text` or a negotiated `file` upload. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
+| `replace_file_content` | Replace one existing stored file at `id` and `path` with `text` or a negotiated `file` upload, with `base_sha256` only while the file is that version. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
 | `peek_files` | The first lines (600 bytes, at most 4096) of up to 20 files, named by `paths` or taken in path order from a folder, to learn what each is. |
 | `search_files` | Finds literal text inside a share's text files: each place with its path, line, byte offset and surrounding words, with a `cursor` while files remain. |
-| `read_file` | Part of a text file from a byte offset (a negative one from the end), 32 KiB, at most 128 KiB, with `next_offset`. Binary files are refused. |
-| `edit_file` | Replaces an exact piece of a stored text file up to 4 MiB, kept in its encoding, once or with `replace_all` everywhere. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
-| `edit_page` | Replaces the complete HTML of the stored entry or sole HTML file, up to 4 MiB. Keeps assets and links. |
-| `read_text` | A plain note's text and file name, up to 256 KiB. |
-| `edit_text` | Replaces the whole plain note in place, up to 256 KiB, preserving its file name, links and access settings. Requires Edit on a note shared with the caller. Marked destructive. |
+| `read_file` | Part of a text file from a byte offset (a negative one from the end), 32 KiB, at most 128 KiB, with `next_offset` and the whole file's `sha256`. Binary files are refused. |
+| `edit_file` | Replaces an exact piece of a stored text file up to 4 MiB, kept in its encoding, once or with `replace_all` everywhere, and beside any change made to the file meanwhile. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
+| `edit_page` | Replaces the complete HTML of the stored entry or sole HTML file, up to 4 MiB, with `base_sha256` only while it is that version. Keeps assets and links. |
+| `read_text` | A plain note's text, file name and `sha256`, up to 256 KiB. |
+| `edit_text` | Replaces the whole plain note in place, up to 256 KiB, with `base_sha256` only while it is that version, preserving its file name, links and access settings. Requires Edit on a note shared with the caller. Marked destructive. |
 | `list_shares` | The account's shares, by part of a name or by a link; with `shared_with_me`, the shares other people shared with it. |
 | `show_share` | One share or inbox with its files. |
 | `find_file` | Finds a share by share or direct file URL, or searches up to 2,000 shares by part of a file name. |

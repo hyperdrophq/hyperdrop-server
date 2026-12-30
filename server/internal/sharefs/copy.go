@@ -3,6 +3,7 @@ package sharefs
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -51,6 +52,9 @@ func (f *FS) StageCopy(srcID, srcRel, dstID, dstRel string) (int64, error) {
 	}
 	if !shareid.ValidRelPath(srcRel) || !shareid.ValidNewRelPath(dstRel) {
 		return 0, ErrBadPath
+	}
+	if keyed, whole := f.anyUnsettled(srcID, srcRel); keyed || whole {
+		return 0, fmt.Errorf("copying %s: %w", srcRel, errUnsettled)
 	}
 	src, _, err := f.Open(srcID, srcRel)
 	if err != nil {

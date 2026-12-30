@@ -225,11 +225,16 @@ type mcpCall struct {
 	version      string
 	fileUpload   bool
 	requestState string
-	editing      bool // the calls are edit_file's, holding the account's edit slot
+	editing      bool   // the calls are edit_file's, holding the account's edit slot
+	replacing    string // the hash the file an upload replaces must still have, "" for any
 }
 
 // agentEditKey marks a request edit_file makes (stagedRoom).
 type agentEditKey struct{}
+
+// agentBaseKey carries, on an upload a tool makes, the hash of the version
+// it replaces (metadb.CommitInput.Base).
+type agentBaseKey struct{}
 
 func (c *mcpCall) modern() bool { return c.version == mcpModern }
 
@@ -492,6 +497,9 @@ func (c *mcpCall) agentCall(pattern, path string, query url.Values, header http.
 	ctx := context.WithValue(c.r.Context(), agentCallKey{}, c.caller)
 	if c.editing {
 		ctx = context.WithValue(ctx, agentEditKey{}, true)
+	}
+	if c.replacing != "" {
+		ctx = context.WithValue(ctx, agentBaseKey{}, c.replacing)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {

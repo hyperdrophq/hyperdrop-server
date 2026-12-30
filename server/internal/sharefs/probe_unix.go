@@ -33,13 +33,14 @@ func openShareProbe(dir string) (*shareProbe, error) {
 	}
 }
 
-// has reports whether share id's directory holds an entry called name.
+// has reports whether share id's directory holds an entry called name, or may:
+// a question that fails is for the visit that follows to settle.
 func (p *shareProbe) has(id, name string) bool {
 	var st unix.Stat_t
 	for {
 		err := unix.Fstatat(p.fd, id+"/"+name, &st, unix.AT_SYMLINK_NOFOLLOW)
 		if !errors.Is(err, unix.EINTR) {
-			return err == nil
+			return !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR)
 		}
 	}
 }

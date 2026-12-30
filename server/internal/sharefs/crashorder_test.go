@@ -150,7 +150,7 @@ func TestACrashBeforeThePublishJournalLeavesThePublishOpen(t *testing.T) {
 	f := openTest(t)
 	pid, _ := publishVolume(t, f)
 	g := reopen(t, f)
-	if js, err := g.Journals(); err != nil || len(js) != 0 {
+	if js, _, err := g.Journals(); err != nil || len(js) != 0 {
 		t.Fatalf("Journals = %+v, %v; want none", js, err)
 	}
 	if files, err := g.StagedFiles(testID, pid); err != nil || len(files) != 2 {
@@ -174,7 +174,7 @@ func TestTheBootPassReopensAJournalTheRowsDoNotName(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := reopen(t, f)
-	js, err := g.Journals()
+	js, _, err := g.Journals()
 	if err != nil || len(js) != 1 || js[0].ShareID != testID || js[0].PID != pid {
 		t.Fatalf("Journals = %+v, %v", js, err)
 	}

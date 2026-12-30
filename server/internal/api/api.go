@@ -124,6 +124,12 @@ type handler struct {
 	// publishPrepared, when set, runs once a commit's journal is written,
 	// before the commit takes the share's swap lock: the tests' seam.
 	publishPrepared func(id, pid string)
+	// uploadChecked, when set, runs once an upload held to a version passed
+	// its check, before anything is staged: the tests' seam.
+	uploadChecked func()
+	// uploadWhole, when set, runs once an upload held to a version staged
+	// all its bytes, before their commit: the tests' seam.
+	uploadWhole func()
 	// ownerHeld, when set, runs once a change of owner holds the share's
 	// idle hold, before its transaction: the tests' seam.
 	ownerHeld func(id string)

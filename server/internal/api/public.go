@@ -167,10 +167,10 @@ func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.File
 	return o.open(f)
 }
 
-// openStored reads a stored file's row and opens its bytes under the share's
-// swap lock held shared, so a publish's commit, which writes its rows and
-// renames its bytes under that lock held exclusively, lands wholly before
-// or wholly after the pair: the type, hash and size answered always name the
+// openStored reads a stored file's row and opens its bytes under one ReadPath,
+// so a publish's commit, a move, and an upload's commit or a removal of the
+// file land wholly before or wholly after the pair: the type, hash and size
+// answered always name the
 // bytes opened. The lock covers the read and the open only; the descriptor
 // keeps the bytes it opened through a later rename, so the transfer runs
 // unlocked. A row that is gone or still pending opens nothing, and neither
@@ -185,7 +185,7 @@ func (h *handler) openStored(id, rel, slug string) (*os.File, os.FileInfo, fileV
 		fi   os.FileInfo
 		row  metadb.File
 	)
-	err := h.fs.ReadSwapped(id, func() error {
+	err := h.fs.ReadPath(id, rel, func() error {
 		var err error
 		if row, err = h.db.File(id, rel); err != nil {
 			return err
@@ -194,7 +194,7 @@ func (h *handler) openStored(id, rel, slug string) (*os.File, os.FileInfo, fileV
 			return sharefs.ErrNotFound
 		}
 		file, fi, err = h.fs.Open(id, row.Path)
-		if err == nil && fi.Size() != row.Size {
+		if err == nil && (fi.Size() != row.Size || !h.fs.Settled(id, row.Path, row.SHA256)) {
 			file.Close()
 			return sharefs.ErrNotFound
 		}

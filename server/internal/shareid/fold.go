@@ -15,10 +15,11 @@ import (
 // alike: APFS and a casefold ext4 directory fold fully (straße is strasse,
 // ﬁ is fi), exFAT compares through a one-to-one upcase table (ı is I), and
 // each keeps apart pairs another merges. The key is therefore BROAD, a
-// superset of what any of them merges: each rune of the NFC spelling is
+// superset of what any of them merges: each rune of the NFD spelling is
 // upper-cased (unicode.ToUpper, which catches exFAT's upcase pairs) and then
 // fully case-folded (golang.org/x/text/cases.Fold, CaseFolding.txt's C and F
-// mappings), and the keys are concatenated. Two names with different keys
+// mappings), and the whole is put in NFC, since letters that folded apart
+// from their marks may compose with them (J and a caron folds to ǰ). Two names with different keys
 // are two files on every such volume. Two names with one key may still be
 // two files on a given volume, so the key only finds candidates: what writes
 // a path under another name's spelling asks the volume itself first
@@ -26,13 +27,13 @@ import (
 // nothing but a number or a shared lock (an inbox's numbering, the path
 // locks) uses the key alone.
 func FoldPath(rel string) string {
-	rel = norm.NFC.String(rel)
+	rel = norm.NFD.String(rel)
 	var b strings.Builder
 	b.Grow(len(rel))
 	for _, r := range rel {
 		b.WriteString(runeKey(r))
 	}
-	return b.String()
+	return norm.NFC.String(b.String())
 }
 
 // PrepareFold builds the rune table FoldPath reads (about 80 ms), so a
