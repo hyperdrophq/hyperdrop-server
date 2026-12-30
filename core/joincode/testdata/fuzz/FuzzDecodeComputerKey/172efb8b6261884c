@@ -1,0 +1,2 @@
+go test fuzz v1
+string(" hddesk2:eyJrIjoibmR4Y2k1WGIycEJxZi1sY3NKU21HMFVUNzlTR2c0b1dkZlhJSHBOUHRNdyIsImwiOiJBbm5xJ3MgTWFjIiwicCI6Im1hY29zIn1 ")

@@ -1,0 +1,83 @@
+{
+  "name": "entra-update",
+  "source": "A profile update, in both forms. Microsoft, \"Known issues and resolutions with SCIM 2.0 protocol compliance of the Microsoft Entra user provisioning service\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility, ms.date 2025-08-25), \"Requests to replace multiple attributes\": the request with the aadOptscim062020 flag (an emails[type eq \"work\"].value replace beside one path-less replace whose value holds displayName, name.givenName, name.familyName and the enterprise employeeNumber) and the request without it (one Replace per attribute, externalId and employeeNumber included); Microsoft, \"Tutorial: Develop and plan provisioning for a SCIM endpoint in Microsoft Entra ID\" (https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups, ms.date 2026-09-15), \"Update User\" (200 with the user). The name parts and the employee number are the samples' values; the display name, email and externalId are the person's own, so the matching attribute does not change. The user lookup that opens the scene is the matching query the service sends for a user in scope (Microsoft, \"Understand how Application Provisioning in Microsoft Entra ID works\", initial and incremental cycles, steps 3 to 5: it queries the matching attribute and caches the target id); the scene sends it because it replays on its own and keeps no id from an earlier replay. A cycle that already holds the id sends the later requests alone.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "path": "emails[type eq \"work\"].value",
+            "value": "{{person:each.email}}"
+          },
+          {
+            "op": "replace",
+            "value": {
+              "displayName": "{{person:each.displayName}}",
+              "name.givenName": "Kkom",
+              "name.familyName": "Unua",
+              "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber": "Aklq"
+            }
+          }
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "Replace",
+            "path": "displayName",
+            "value": "{{person:each.displayName}}"
+          },
+          {
+            "op": "Replace",
+            "path": "emails[type eq \"work\"].value",
+            "value": "{{person:each.email}}"
+          },
+          {
+            "op": "Replace",
+            "path": "name.givenName",
+            "value": "Gtfd"
+          },
+          {
+            "op": "Replace",
+            "path": "name.familyName",
+            "value": "Pkqf"
+          },
+          {
+            "op": "Replace",
+            "path": "externalId",
+            "value": "{{person:each.externalId}}"
+          },
+          {
+            "op": "Replace",
+            "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber",
+            "value": "Eqpj"
+          }
+        ]
+      },
+      "want": 200,
+      "each": "person"
+    }
+  ]
+}
