@@ -408,7 +408,9 @@ func (f *FS) putBack(id string, root *os.Root, rel string) (lost bool) {
 	err := renameBack(root, prev, final)
 	unlock()
 	if err != nil {
-		root.Remove(final)
+		release := f.changeTree(id)
+		f.removeFinal(id, root, rel)
+		release()
 		if _, err := root.Lstat(prev); !errors.Is(err, fs.ErrNotExist) {
 			f.setUnsettled(id, rel)
 			return false

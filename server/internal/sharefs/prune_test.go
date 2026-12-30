@@ -3,6 +3,7 @@ package sharefs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,4 +195,62 @@ func TestAFolderRemovedUnderAnotherSpellingIsSyncedAgain(t *testing.T) {
 	if !slices.Contains(synced, filesDirName) {
 		t.Errorf("the folder made again is not synced: %v", synced)
 	}
+}
+
+// A removal of a path that is an emptied folder by now takes the folder, a
+// new entry once it is made again.
+func TestAFolderRemovedAsAFileIsSyncedAgain(t *testing.T) {
+	if !dirSyncs {
+		t.Skip("this system syncs no directory")
+	}
+	f := openTest(t)
+	store(t, f, "first", "first")
+	defer func() { unplaceSeam = func() {} }()
+	unplaceSeam = func() {
+		if err := f.RemoveFile(testID, "d"); err != nil {
+			t.Error(err)
+		}
+	}
+	stage(t, f, testID, "d/a", "refused")
+	refused := errors.New("refused")
+	if _, err := f.Commit(testID, "d/a", -1, func(Committed) error { return refused }); !errors.Is(err, refused) {
+		t.Fatal(err)
+	}
+	unplaceSeam = func() {}
+	var synced []string
+	f.DirSyncFault = func(dir string) error { synced = append(synced, dir); return nil }
+	store(t, f, "d/b", "two")
+	if !slices.Contains(synced, filesDirName) {
+		t.Errorf("the folder made again is not synced: %v", synced)
+	}
+}
+
+// Commits and removals side by side in one folder refuse no upload.
+func TestCommitsBesideRemovalsOfTheirFolder(t *testing.T) {
+	f := openTest(t)
+	store(t, f, "first", "first")
+	end := time.Now().Add(1500 * time.Millisecond)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rel := "d/e/" + string(rune('a'+i))
+			for time.Now().Before(end) {
+				if _, err := f.Write(testID, rel, strings.NewReader("text")); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := f.Commit(testID, rel, -1, func(Committed) error { return nil }); err != nil {
+					t.Errorf("%s: %v", rel, err)
+					return
+				}
+				if err := f.RemoveFile(testID, rel); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

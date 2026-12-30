@@ -199,7 +199,10 @@ func (f *FS) placePart(id string, root *os.Root, rel string, keep bool, dirs map
 	final := fileRel(rel)
 	dir := filepath.Dir(final)
 	if !dirs[dir] {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
+		release := f.shareTree(id)
+		err := root.MkdirAll(dir, 0o700)
+		release()
+		if err != nil {
 			return nil, false, f.mapDiskErr(pathErr(err))
 		}
 	}
@@ -214,7 +217,7 @@ func (f *FS) placePart(id string, root *os.Root, rel string, keep bool, dirs map
 	unlock := sync.OnceFunc(f.shareTree(id))
 	defer unlock()
 	if !dirs[dir] {
-		// Again, now that no removal can take them.
+		// Again, in case a removal took them meanwhile.
 		if err := root.MkdirAll(dir, 0o700); err != nil {
 			if keep {
 				f.placementFailed(id, root, rel)
@@ -292,6 +295,7 @@ func syncKept(root *os.Root) error {
 func (f *FS) unplace(id string, root *os.Root, rel string, kept bool) {
 	if !kept {
 		root.Remove(fileRel(rel))
+		unplaceSeam()
 		if f.recorded(id, rel, false) {
 			f.leftEmpty(id, root, rel)
 		}
@@ -578,6 +582,10 @@ func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
 	return fi, nil
 }
 
+// unplaceSeam runs between a refused file's removal and its folders'. The
+// tests' seam.
+var unplaceSeam = func() {}
+
 // pruneSeam runs in a removal between the file and its emptied folders. The
 // tests' seam.
 var pruneSeam = func() {}
@@ -593,6 +601,16 @@ func (f *FS) pruneEmptyParents(id string, r *os.Root, rel string) {
 		}
 		f.dirsChanged(id)
 	}
+}
+
+// removeFinal removes what stands at rel under files/: its file, or an empty
+// folder by its name, which the share's durable folders then lack. The
+// caller holds changeTree or the swap lock exclusively.
+func (f *FS) removeFinal(id string, root *os.Root, rel string) error {
+	if fi, err := root.Lstat(fileRel(rel)); err == nil && fi.IsDir() {
+		f.dirsChanged(id)
+	}
+	return root.Remove(fileRel(rel))
 }
 
 // pruneEmpty is pruneEmptyParents for a caller that holds neither.
@@ -643,7 +661,7 @@ func (f *FS) RemoveFileIfThen(id, rel string, cond func() bool, then func() erro
 	defer root.Close()
 	unlock := sync.OnceFunc(f.changeTree(id))
 	defer unlock()
-	if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := f.removeFinal(id, root, rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 	removePart(root, partRel(rel))
