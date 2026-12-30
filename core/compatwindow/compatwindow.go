@@ -44,4 +44,4 @@ const OpenAt = "1.10"
 // server of OpenAt or newer to serve it. It is the server's own rule, so a
 // server release may raise it; a client never reads it to judge a newer
 // server (Accepts).
-const ServeBackMinors = 6
+const ServeBackMinors = 7
