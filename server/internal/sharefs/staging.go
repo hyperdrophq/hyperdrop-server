@@ -39,7 +39,9 @@ func (f *FS) openPart(r *os.Root, id string, p partAt, flag int) (*os.File, erro
 	return r.OpenFile(p.path, flag, 0o600)
 }
 
-// removePart discards a staged part and its sidecars, best effort. A
+// removePart discards a staged part and its sidecars, best effort. The kept
+// copy of the file a commit was replacing (partPrevExt) is no part of an
+// upload and may be the path's only good one, so it stays. A
 // publish's record (.path) goes first, so it never outlives the bytes it
 // describes.
 func removePart(r *os.Root, part string) {
@@ -49,7 +51,6 @@ func removePart(r *os.Root, part string) {
 	r.Remove(part + partSessionExt)
 	r.Remove(part + partRangesExt)
 	r.Remove(part + partMarkExt)
-	r.Remove(part + partPrevExt)
 }
 
 // stagePart holds the share lock in shared mode for exactly the steps that can recreate
@@ -67,6 +68,9 @@ func (f *FS) stagePart(id string, p partAt) (*os.Root, *os.File, error) {
 		return nil, nil, err
 	}
 	removePart(root, p.path)
+	if p.stage == "" {
+		f.releasePartCharge(id, p.rel)
+	}
 	dst, err := f.openPart(root, id, p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		root.Close()

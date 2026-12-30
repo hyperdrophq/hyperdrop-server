@@ -57,9 +57,92 @@ func (f *FS) WithSwap(id string, paths []string, prepare, swap func() error) err
 	return swap()
 }
 
-// ReadSwapped runs fn holding the share's swap lock shared: a visitor's
-// read of a file's row and the open of its bytes, so the two come from the
-// same side of a commit. fn must not transfer the bytes (an open
+// lockWritten holds, for a write that changes the files at rels apart from
+// their rows, what keeps the two together for everyone else, and answers its
+// release: the share's swap lock shared, so no move carries the bytes away or
+// puts others in their place, and each path's read lock exclusively, so no
+// visitor's read of it (ReadPath) pairs a row with the other side's bytes.
+// Reads of the share's other files go on. The caller holds the paths' locks,
+// and the share lock if it takes it: WithSwap's order, read locks last.
+func (f *FS) lockWritten(id string, rels ...string) func() {
+	l, done := f.swapLocks.acquire(id)
+	l.RLock()
+	keys := make([]string, len(rels))
+	for i, rel := range rels {
+		keys[i] = f.pathKey(rel)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	release := make([]func(), len(keys))
+	for i, k := range keys {
+		r, rdone := f.readLocks.acquire(id + "\x00" + k)
+		r.Lock()
+		release[i] = func() { r.Unlock(); rdone() }
+	}
+	return func() {
+		for _, fn := range release {
+			fn()
+		}
+		l.RUnlock()
+		done()
+	}
+}
+
+// lockReplaced is lockWritten for a commit that renames bytes to rels and
+// writes their rows after. A path whose committed file is missing from the
+// disk is marked unsettled until the commit decides it.
+func (f *FS) lockReplaced(id string, root *os.Root, rels ...string) func() {
+	unlock := f.lockWritten(id, rels...)
+	var missing []string
+	for _, rel := range rels {
+		if f.emptyPath(root, rel) && f.committedMissing(id, rel) {
+			f.setUnsettled(id, rel)
+			missing = append(missing, rel)
+		}
+	}
+	return func() {
+		for _, rel := range missing {
+			f.leftEmpty(id, root, rel) // not reached, or refused
+		}
+		unlock()
+	}
+}
+
+// emptyPath reports whether rel holds neither a file nor a kept copy, which
+// is the file when a crash left it alone (keepAside).
+func (f *FS) emptyPath(root *os.Root, rel string) bool {
+	_, err := root.Lstat(fileRel(rel))
+	_, perr := root.Lstat(partRel(rel) + partPrevExt)
+	return errors.Is(err, fs.ErrNotExist) && errors.Is(perr, fs.ErrNotExist)
+}
+
+// committedMissing reports whether a committed row names rel, whose file the
+// caller found missing; so does a lookup that fails, which may hide one.
+func (f *FS) committedMissing(id, rel string) bool {
+	if f.committedSHA == nil {
+		return false
+	}
+	sha, err := f.committedSHA(id, rel)
+	return err != nil || sha != ""
+}
+
+// ReadPath is ReadSwapped for a visitor's read of the row at rel and the open
+// of its bytes: it waits for an upload or a removal of that file too, and for
+// none of another's.
+func (f *FS) ReadPath(id, rel string, fn func() error) error {
+	if !shareid.ValidRelPath(rel) {
+		return ErrBadPath
+	}
+	return f.ReadSwapped(id, func() error {
+		l, done := f.readLocks.acquire(id + "\x00" + f.pathKey(rel))
+		l.RLock()
+		defer func() { l.RUnlock(); done() }()
+		return fn()
+	})
+}
+
+// ReadSwapped runs fn holding the share's swap lock shared, so what it reads
+// comes from one side of a publish or a move. fn must not transfer the bytes (an open
 // descriptor keeps the version it opened) and must not take the swap lock
 // again.
 func (f *FS) ReadSwapped(id string, fn func() error) error {
@@ -96,6 +179,11 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			return ErrBadPath
 		}
 	}
+	// The rows name the new bytes already, so until each is in place what
+	// its path holds is not the row's.
+	for _, rn := range renames {
+		f.setUnsettled(id, rn.To)
+	}
 	root, err := f.root(id)
 	if err != nil {
 		return err
@@ -108,6 +196,7 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			errs = append(errs, fmt.Errorf("removing %s: %w", rel, err))
 			continue
 		}
+		f.forgetUnsettled(id, root, rel)
 		dirs[filepath.Dir(fileRel(rel))] = true
 		dirs[filesDirName] = true
 		pruneEmptyParents(root, rel)
@@ -116,6 +205,11 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 		part, final := stagedPartRel(pid, rn.From), fileRel(rn.To)
 		if _, err := root.Lstat(part); errors.Is(err, fs.ErrNotExist) {
 			if fi, err := root.Lstat(final); err == nil && fi.Mode().IsRegular() {
+				// Put in place by an earlier run, unless a replacement of
+				// the path is recorded, whose bytes these may be.
+				if _, err := os.Lstat(f.replacingPath(id, rn.To)); errors.Is(err, fs.ErrNotExist) {
+					f.clearUnsettled(id, rn.To)
+				}
 				continue
 			}
 			errs = append(errs, fmt.Errorf("%w: %s is neither staged nor stored", ErrNotFound, rn.From))
@@ -125,7 +219,13 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			errs = append(errs, fmt.Errorf("clearing the way to %s: %w", rn.To, err))
 			continue
 		}
-		if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+		made, err := mkdirTracked(root, filepath.Dir(final))
+		for _, d := range f.createdParents(f.noteNewDirs(id, filepath.Dir(final), made)) {
+			if d != sharesParent {
+				dirs[d] = true
+			}
+		}
+		if err != nil {
 			errs = append(errs, f.mapDiskErr(pathErr(err)))
 			continue
 		}
@@ -133,6 +233,7 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			errs = append(errs, f.mapDiskErr(pathErr(err)))
 			continue
 		}
+		f.forgetUnsettled(id, root, rn.To)
 		dirs[filepath.Dir(final)] = true
 	}
 	for d := range dirs {

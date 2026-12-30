@@ -606,3 +606,36 @@ func TestAGranteesCommitAndReplaceAskTheRightsTheyUse(t *testing.T) {
 		t.Fatalf("Add's commit of a new d.txt replacing nothing = created %v, %v", created, err)
 	}
 }
+
+// A commit naming the version it replaces lands on that version alone.
+func TestACommitHeldToAVersion(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "pending.txt", Size: 5}}})
+	first := commit(t, db, d.ID, "a.txt", 7)
+	over := func(path, base string) error {
+		_, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: path, Size: 9, SHA256: "def", Mime: "text/plain", UploadSession: "s2", Base: base})
+		return err
+	}
+	for _, c := range [][2]string{{"a.txt", "other"}, {"pending.txt", first.SHA256}, {"absent.txt", first.SHA256}} {
+		var conflict *ErrPublishConflict
+		if err := over(c[0], c[1]); !errors.As(err, &conflict) || conflict.Conflicts[0] != c[0] {
+			t.Errorf("%s over %s: %v", c[0], c[1], err)
+		}
+		if err := db.CheckBase(d.ID, c[0], c[1]); !errors.As(err, &conflict) {
+			t.Errorf("the check of %s: %v", c[0], err)
+		}
+	}
+	if f, _ := db.File(d.ID, "a.txt"); f.SHA256 != first.SHA256 || f.Size != 7 {
+		t.Fatalf("a refused commit wrote the row: %+v", f)
+	}
+	if err := db.CheckBase(d.ID, "a.txt", first.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if err := over("a.txt", first.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := db.File(d.ID, "a.txt"); f.SHA256 != "def" || f.Slug != first.Slug {
+		t.Fatalf("committed %+v", f)
+	}
+}

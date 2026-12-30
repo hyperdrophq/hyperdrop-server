@@ -1,6 +1,8 @@
 package sharefs
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,18 +16,20 @@ import (
 // name (a retired stage, a stray file) is nobody's. It answers the
 // publishes it keeps, by id, with their owners, openers, opening times and
 // the bytes each part declared (its size, or its ranged total when larger).
-// It runs at boot, when nothing writes.
-func cleanStages(r *os.Root) map[string]*stageState {
+// It runs at boot, when nothing writes. A publish it cannot read, or one
+// holding a commit journal and no usable owner file, stays as it is, and
+// unread reports it: its parts may be the only copy of committed bytes.
+func cleanStages(r *os.Root) (kept map[string]*stageState, unread bool) {
 	d, err := r.Open(stageDirName)
 	if err != nil {
-		return nil
+		return nil, !errors.Is(err, fs.ErrNotExist)
 	}
 	entries, err := d.ReadDir(-1)
 	d.Close()
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	kept := map[string]*stageState{}
+	kept = map[string]*stageState{}
 	for _, e := range entries {
 		if e.IsDir() && shareid.ValidPublishID(e.Name()) {
 			if o, ok := readStageOwner(r, e.Name()); ok {
@@ -33,10 +37,21 @@ func cleanStages(r *os.Root) map[string]*stageState {
 					declared: stagedDeclarations(r, e.Name())}
 				continue
 			}
+			if journalHeld(r, e.Name()) || !stageOwnerless(r, e.Name()) {
+				unread = true
+				continue
+			}
 		}
 		r.RemoveAll(filepath.Join(stageDirName, e.Name()))
 	}
-	return kept
+	return kept, unread
+}
+
+// stageOwnerless reports whether publish pid certainly has no owner file, or
+// one that names nobody, as against one that cannot be read now.
+func stageOwnerless(r *os.Root, pid string) bool {
+	_, err := r.ReadFile(filepath.Join(stageRel(pid), stageOwnerName))
+	return err == nil || errors.Is(err, fs.ErrNotExist)
 }
 
 // stagedDeclarations reads the bytes each part of publish pid declares,

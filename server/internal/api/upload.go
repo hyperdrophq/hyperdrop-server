@@ -232,6 +232,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
 		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body, share: v}
+	p.base, _ = r.Context().Value(agentBaseKey{}).(string)
 	if staged {
 		h.uploadStaged(w, r, p, pid)
 		return

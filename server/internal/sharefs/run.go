@@ -199,12 +199,17 @@ func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHo
 		cut(i, f.mapDiskErr(err))
 	}
 
+	rels := make([]string, k)
+	for i := range rels {
+		rels[i] = seg[i].Rel
+	}
+	defer f.lockReplaced(id, root, rels...)()
 	kept := make([]bool, 0, k)
 	var dirs, created []string
 	inDirs := map[string]bool{}
 	for i := 0; i < k; i++ {
 		runStep("place", seg[i].Rel)
-		made, kp, err := f.placePart(root, seg[i].Rel, true, inDirs)
+		made, kp, err := f.placePart(id, root, seg[i].Rel, true, inDirs)
 		created = append(created, made...)
 		if err != nil {
 			cut(i, err)
@@ -246,6 +251,9 @@ func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHo
 		runStep("flush", "")
 		durable = flushAt(root, fileRel(seg[k-1].Rel))
 	}
+	if durable == nil && k > 0 {
+		f.newDirsDurable(id, created)
+	}
 	if durable != nil {
 		// No row: each file stays at its path under its pending row, and
 		// a path that held a file serves that file again, which its row
@@ -268,8 +276,8 @@ func (f *FS) commitSegment(id string, root *os.Root, seg []RunEntry, hooks RunHo
 	for i := 0; i < k; i++ {
 		switch {
 		case i < n:
-			if kept[i] {
-				root.Remove(partRel(seg[i].Rel) + partPrevExt)
+			if f.recorded(id, seg[i].Rel, kept[i]) {
+				f.replaced(id, root, seg[i].Rel)
 			}
 		default:
 			f.unplace(id, root, seg[i].Rel, kept[i])

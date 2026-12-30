@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -374,4 +375,166 @@ func TestAMarkedJournalKeepsAReuploadedDeletedPath(t *testing.T) {
 		t.Fatalf("b.txt = %q %v, want the new upload", got, ok)
 	}
 	x.everyRowHoldsItsBytes(t)
+}
+
+// A staged part whose record cannot be read is no part already renamed: the
+// journal and the stage stay, the earlier bytes are not served under the new
+// row, and the commit is finished once the record can be read.
+func TestAPartThatCannotBeReadIsNotDiscarded(t *testing.T) {
+	for name, commit := range map[string]func(*publishFixture, *testing.T){
+		"marked": (*publishFixture).commitMarked,
+		"unmarked": func(x *publishFixture, t *testing.T) {
+			if err := x.fs.WriteJournal(x.id, x.pid, x.journal); err != nil {
+				t.Fatal(err)
+			}
+			x.commitRows(t, x.journal)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := setupPublish(t)
+			commit(x, t)
+			sum := sha256.Sum256([]byte("a.txt"))
+			hashes, err := filepath.Glob(filepath.Join(x.shareDir(x.id), "*", x.pid, hex.EncodeToString(sum[:])+".part.hash"))
+			if err != nil || len(hashes) != 1 {
+				t.Fatalf("%v, %v", hashes, err)
+			}
+			// A directory at its name stands in for a read that fails.
+			if err := os.Rename(hashes[0], hashes[0]+".away"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(hashes[0], 0o700); err != nil {
+				t.Fatal(err)
+			}
+			fs, err := sharefs.Open(x.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.fs = fs
+			if _, err := fs.Orphans(func(string) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			if finished, reopened, err := FinishPublishes(x.db, fs); err == nil || finished+reopened != 0 {
+				t.Errorf("finished %d, reopened %d, %v", finished, reopened, err)
+			}
+			if fs.Settled(x.id, "a.txt", x.staged["a.txt"].SHA256) {
+				t.Error("the earlier bytes are served under the new row")
+			}
+			if err := os.Remove(hashes[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(hashes[0]+".away", hashes[0]); err != nil {
+				t.Fatal(err)
+			}
+			if finished, _ := x.restart(t); finished != 1 {
+				t.Errorf("finished %d", finished)
+			}
+			x.everyRowHoldsItsBytes(t)
+		})
+	}
+}
+
+// A journal the boot cannot read may be of a commit whose files are not in
+// place: the share's files are served only as their rows name them.
+func TestAnUnreadableJournalHoldsItsShareToItsRows(t *testing.T) {
+	x := setupPublish(t)
+	x.commitMarked(t)
+	found, err := filepath.Glob(filepath.Join(x.shareDir(x.id), "*", x.pid, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal string
+	for _, name := range found {
+		if data, _ := os.ReadFile(name); strings.Contains(string(data), `"b.txt"`) {
+			journal = name
+		}
+	}
+	if journal == "" {
+		t.Fatalf("no journal among %v", found)
+	}
+	if err := os.WriteFile(journal, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := sharefs.Open(x.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Orphans(func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := FinishPublishes(x.db, fs); err == nil {
+		t.Error("nothing reported")
+	}
+	if fs.Settled(x.id, "a.txt", x.staged["a.txt"].SHA256) {
+		t.Error("the earlier bytes are served under the new row")
+	}
+	// On a running server each path of a commit is held on its own, so the
+	// housekeeping pass holds no share for a journal it cannot read.
+	if _, err := RetryPublishes(x.db, x.fs); err == nil {
+		t.Error("the housekeeping pass reports nothing")
+	}
+	if !x.fs.Settled(x.id, "b.txt", x.staged["a.txt"].SHA256) {
+		t.Error("the housekeeping pass held the share")
+	}
+	old := sha256.Sum256([]byte("old a"))
+	if !fs.Settled(x.id, "a.txt", hex.EncodeToString(old[:])) {
+		t.Error("bytes that are the row's are not served")
+	}
+}
+
+// A boot that cannot read an open publish keeps it and holds its share's
+// files to their rows: it may hold the only copy of a committed publish's
+// bytes. The next boot finishes it.
+func TestABootThatCannotReadAPublishKeepsIt(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("a mode keeps no read out here")
+	}
+	for name, at := range map[string][]string{
+		"its owner": {"stage", "PID", "owner"}, "its directory": {"stage", "PID"},
+		"the stage": {"stage"}, "the share": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := setupPublish(t)
+			x.commitMarked(t)
+			path := x.shareDir(x.id)
+			for _, seg := range at {
+				if seg == "PID" {
+					seg = x.pid
+				}
+				if seg == "owner" {
+					found, err := filepath.Glob(filepath.Join(path, "owner*"))
+					if err != nil || len(found) != 1 {
+						t.Fatalf("%v, %v", found, err)
+					}
+					seg = filepath.Base(found[0])
+				}
+				path = filepath.Join(path, seg)
+			}
+			fi, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(path, fi.Mode().Perm())
+			fs, err := sharefs.Open(x.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fs.Orphans(func(string) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			FinishPublishes(x.db, fs)
+			if err := os.Chmod(path, fi.Mode().Perm()); err != nil {
+				t.Fatal(err)
+			}
+			if fs.Settled(x.id, "a.txt", x.staged["a.txt"].SHA256) {
+				t.Error("the earlier bytes are served under the new row")
+			}
+			if finished, _ := x.restart(t); finished != 1 {
+				t.Errorf("finished %d", finished)
+			}
+			x.everyRowHoldsItsBytes(t)
+		})
+	}
 }

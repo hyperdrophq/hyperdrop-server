@@ -139,7 +139,8 @@ var errOtherDatabase = errors.New(distrustOtherDatabase)
 // a file such a build closed cleanly. A generation it does not list owes
 // every repair.
 var generationLacks = map[int][]string{
-	1: {"restartGrantFeed"},
+	1: {"restartGrantFeed", "rekeyFolds"},
+	2: {"rekeyFolds"},
 }
 
 // keyRepairs are the boot repairs whose result depends on the build's key

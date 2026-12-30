@@ -75,6 +75,13 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		if h.fs.JournalOverlaps(v.ID, from, to) {
 			return errPublishCommitted
 		}
+		if err := h.fs.SettleUnder(v.ID, from, h.db.CommittedSHA); err != nil {
+			log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
+			if errors.Is(err, sharefs.ErrShareUnsettled) {
+				return errMoveUnread
+			}
+			return errMoveUnsettled
+		}
 		moved, err := h.db.MoveEntries(v.ID, from, to)
 		if err != nil {
 			return err
@@ -179,3 +186,13 @@ func (h *handler) linkedMoveRefusal(v shareView, from, to string) error {
 	}
 	return h.sourceNameRefusal(v, to)
 }
+
+// errMoveUnread refuses a move in a share a record of which the server could
+// not read when it started.
+var errMoveUnread = refuse(http.StatusConflict, "conflict",
+	"the server could not read all of this share when it started, so nothing in it can move: restart the server, and check its disk if this stays")
+
+// errMoveUnsettled refuses a move of a path whose last replacement the disk
+// did not let finish (sharefs/replacing.go).
+var errMoveUnsettled = refuse(http.StatusConflict, "conflict",
+	"a file here could not be saved whole the last time it was replaced: upload it again, then move it")

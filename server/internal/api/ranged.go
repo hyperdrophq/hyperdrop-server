@@ -25,6 +25,7 @@ type uploadPut struct {
 	acc                        shareAccess
 	body                       io.Reader
 	share                      shareView
+	base                       string // the hash of the version it must replace, "" for any (metadb.CommitInput.Base)
 }
 
 // refuse writes err as the caller may read it (quotaFor).
@@ -153,12 +154,15 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		return
 	}
 	finish := func(commit func(sharefs.Record) (sharefs.Committed, error)) {
+		if p.base != "" && h.uploadWhole != nil {
+			h.uploadWhole()
+		}
 		entry, created, err := func() (metadb.File, bool, error) {
 			// Deferred, so a panic recovered by net/http never leaves the
 			// mark set and every later chunk of this upload refused.
 			defer h.committing.begin(p.id, p.rel, p.session)()
 			return h.commitReporting(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
-				Replaces: p.replaces, ReplaceAll: p.replaceAll, Rights: p.acc.commitRights()}, commit)
+				Replaces: p.replaces, ReplaceAll: p.replaceAll, Base: p.base, Rights: p.acc.commitRights()}, commit)
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.
@@ -189,6 +193,15 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 	if err := h.uploadRefusal(p.acc, p.id, p.rel, p.replaces); err != nil {
 		p.refuse(w, err)
 		return
+	}
+	if p.base != "" {
+		if err := h.db.CheckBase(p.id, p.rel, p.base); err != nil {
+			p.refuse(w, err)
+			return
+		}
+		if h.uploadChecked != nil {
+			h.uploadChecked()
+		}
 	}
 	if err := h.fileRoom(p.u, p.id, p.rel); err != nil {
 		p.refuse(w, err)
@@ -244,7 +257,15 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		if f, err := h.db.File(p.id, p.rel); err == nil && committedBy(f, p.session, total) {
 			return "", errCommittedBySession
 		}
-		f, inserted, err := h.db.DeclareFileOwned(p.id, p.rel, total, p.acc.commitRights())
+		var f metadb.File
+		var inserted bool
+		var err error
+		if p.base != "" {
+			// It replaces a committed file or nothing, so it declares no row.
+			err = h.db.CheckBase(p.id, p.rel, p.base)
+		} else {
+			f, inserted, err = h.db.DeclareFileOwned(p.id, p.rel, total, p.acc.commitRights())
+		}
 		if err != nil {
 			return "", err
 		}

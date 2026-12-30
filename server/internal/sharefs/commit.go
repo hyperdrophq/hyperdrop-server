@@ -10,7 +10,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"hyperdrop/server/internal/mimetype"
@@ -123,7 +125,8 @@ func (f *FS) commitAs(id string, root *os.Root, rel string, c Committed, check f
 			return Committed{}, err
 		}
 	}
-	created, kept, err := f.placePart(root, rel, record != nil, nil)
+	defer f.lockReplaced(id, root, rel)()
+	created, kept, err := f.placePart(id, root, rel, record != nil, nil)
 	if err != nil {
 		return Committed{}, err
 	}
@@ -133,7 +136,7 @@ func (f *FS) commitAs(id string, root *os.Root, rel string, c Committed, check f
 	// commit created with its parent. A sync that fails writes no row: the
 	// file stays at its path under its pending row, or, where the path held
 	// a file, that file is put back, as its row still describes it.
-	if err := f.syncPlaced(root, rel, created); err != nil {
+	if err := f.syncPlaced(id, root, rel, created); err != nil {
 		if kept {
 			f.unplace(id, root, rel, true)
 		}
@@ -146,7 +149,9 @@ func (f *FS) commitAs(id string, root *os.Root, rel string, c Committed, check f
 		f.unplace(id, root, rel, kept)
 		return Committed{}, err
 	}
-	root.Remove(partRel(rel) + partPrevExt)
+	if f.recorded(id, rel, kept) {
+		f.replaced(id, root, rel)
+	}
 	return c, nil
 }
 
@@ -185,29 +190,61 @@ func checkPart(root *os.Root, rel string, expect int64) (Committed, error) {
 // placePart renames rel's staged part into files/, its parents created
 // (created, outermost first), and removes the part's sidecars. With keep set
 // the bytes the path held stay beside it (keepAside; kept reports them) for
-// unplacePart to restore, or for the caller to drop once its row is written.
+// unplacePart to restore, or for the caller to drop once its row is written
+// (replaced), and the path's replace record is written before the path
+// changes, for a stop before either.
 // A rename that fails puts the path back as it was. A directory dirs holds
 // is taken as standing already, as a run's earlier renames left it.
-func (f *FS) placePart(root *os.Root, rel string, keep bool, dirs map[string]bool) (created []string, kept bool, err error) {
+func (f *FS) placePart(id string, root *os.Root, rel string, keep bool, dirs map[string]bool) (created []string, kept bool, err error) {
 	part := partRel(rel)
 	final := fileRel(rel)
+	unlock := sync.OnceFunc(f.shareTree(id))
+	defer unlock()
 	if dir := filepath.Dir(final); !dirs[dir] {
-		if created, err = mkdirTracked(root, dir); err != nil {
+		created, err = mkdirTracked(root, dir)
+		created = f.noteNewDirs(id, dir, created)
+		if err != nil {
 			return created, false, f.mapDiskErr(pathErr(err))
 		}
 	}
 	prev := part + partPrevExt
+	if keep {
+		if err := f.beginReplacing(id, root, rel); err != nil {
+			return created, false, f.mapDiskErr(fmt.Errorf("recording the replacement of the file: %w", err))
+		}
+		replaceStep("recorded")
+	}
 	kept, movedAside, err := keepAside(root, final, prev, keep)
 	if err != nil {
+		if keep {
+			f.placementFailed(id, root, rel)
+		}
 		return created, false, f.mapDiskErr(err)
 	}
-	if err := root.Rename(part, final); err != nil {
+	if kept {
+		replaceStep("kept")
+		err = syncKept(root)
+	}
+	if err == nil {
+		err = root.Rename(part, final)
+	}
+	unlock()
+	if err != nil {
 		if movedAside {
-			root.Rename(prev, final)
+			f.putBack(id, root, rel)
 		} else {
-			root.Remove(prev)
+			if kept {
+				root.Remove(prev) // the path was not changed
+				f.placementFailed(id, root, rel)
+			}
+			if f.recorded(id, rel, kept) {
+				f.leftEmpty(id, root, rel)
+			}
 		}
 		return created, false, f.mapDiskErr(pathErr(err))
+	}
+	if kept {
+		replaceStep("placed")
 	}
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
@@ -216,26 +253,43 @@ func (f *FS) placePart(root *os.Root, rel string, keep bool, dirs map[string]boo
 	return created, kept, nil
 }
 
-// unplacePart takes back a placed part whose row was refused: the bytes
-// the path held before go back when they were kept, and otherwise the path
-// is left with no file and its emptied parents pruned. It answers whether
-// kept bytes could not go back: the path then holds no file at all.
-func unplacePart(root *os.Root, rel string, kept bool) (lost bool) {
-	final := fileRel(rel)
-	prev := partRel(rel) + partPrevExt
-	if !kept || root.Rename(prev, final) != nil {
-		root.Remove(final)
-		pruneEmptyParents(root, rel)
-		lost = kept
+// syncKept syncs parts/ and the share's directory naming it, so the earlier bytes keepAside put there are durable
+// before the path changes. A system that syncs no directory answers nil.
+func syncKept(root *os.Root) error {
+	if !dirSyncs {
+		return nil
 	}
-	root.Remove(prev)
-	return lost
+	for _, name := range []string{partsDirName, "."} {
+		d, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		err = d.Sync()
+		if cerr := d.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// unplace is unplacePart telling LostFile, under the path's lock the
-// caller holds, of a path whose kept file could not go back.
+// unplace takes back a placed part whose row was refused: the bytes the
+// path held before go back when they were kept (putBack), and otherwise the
+// path is left with no file and its emptied parents pruned. Kept bytes that
+// are gone leave no file at all, which LostFile is told under the path's
+// lock the caller holds.
 func (f *FS) unplace(id string, root *os.Root, rel string, kept bool) {
-	if unplacePart(root, rel, kept) && f.LostFile != nil {
+	if !kept {
+		root.Remove(fileRel(rel))
+		if f.recorded(id, rel, false) {
+			f.leftEmpty(id, root, rel)
+		}
+		f.pruneEmpty(id, root, rel)
+		return
+	}
+	if f.putBack(id, root, rel) && f.LostFile != nil {
 		f.LostFile(id, rel)
 	}
 }
@@ -243,7 +297,7 @@ func (f *FS) unplace(id string, root *os.Root, rel string, kept bool) {
 // syncPlaced syncs, with os.File.Sync, the directory rel was renamed into
 // and the parent of every directory in created, and answers the first sync
 // that failed. A system that syncs no directory (dirSyncs) answers nil.
-func (f *FS) syncPlaced(root *os.Root, rel string, created []string) error {
+func (f *FS) syncPlaced(id string, root *os.Root, rel string, created []string) error {
 	if !dirSyncs {
 		return nil
 	}
@@ -255,7 +309,57 @@ func (f *FS) syncPlaced(root *os.Root, rel string, created []string) error {
 			return err
 		}
 	}
+	f.newDirsDurable(id, created)
 	return nil
+}
+
+// noteNewDirs records created, the folders a commit just made for a file in
+// dir, and answers every folder on the way to dir whose own entry is not
+// durable yet, outermost first: those, and any another commit made and has
+// not synced, or could not, which this one's row would rely on.
+func (f *FS) noteNewDirs(id, dir string, created []string) []string {
+	if !dirSyncs {
+		return created
+	}
+	f.newDirsMu.Lock()
+	defer f.newDirsMu.Unlock()
+	if f.newDirs == nil {
+		f.newDirs = map[string]bool{}
+	}
+	for _, d := range created {
+		f.newDirs[id+"\x00"+d] = true
+	}
+	var out []string
+	for d := dir; d != "." && d != "/"; d = filepath.Dir(d) {
+		if f.newDirs[id+"\x00"+d] {
+			out = append(out, d)
+		}
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// newDirsDurable records that the entries of dirs are durable, or gone.
+func (f *FS) newDirsDurable(id string, dirs []string) {
+	f.newDirsMu.Lock()
+	defer f.newDirsMu.Unlock()
+	for _, d := range dirs {
+		delete(f.newDirs, id+"\x00"+d)
+	}
+}
+
+// shareTree holds share id's folders as they are, and answers the release.
+func (f *FS) shareTree(id string) func() {
+	l, done := f.treeLocks.acquire(id)
+	l.RLock()
+	return func() { l.RUnlock(); done() }
+}
+
+// changeTree is shareTree held exclusively, for a removal of folders.
+func (f *FS) changeTree(id string) func() {
+	l, done := f.treeLocks.acquire(id)
+	l.Lock()
+	return func() { l.Unlock(); done() }
 }
 
 // mkdirTracked creates dir and its missing parents inside r, as MkdirAll
@@ -473,20 +577,32 @@ func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
 	return fi, nil
 }
 
+// pruneSeam runs in a removal between the file and its emptied folders. The
+// tests' seam.
+var pruneSeam = func() {}
+
 // pruneEmptyParents removes emptied directories above rel up to, never
-// including, files/.
+// including, files/. The caller keeps commits out: it holds the swap lock
+// exclusively, or changeTree.
 func pruneEmptyParents(r *os.Root, rel string) {
 	for d := filepath.Dir(fileRel(rel)); d != filesDirName && d != "." && d != "/"; d = filepath.Dir(d) {
-		if r.Remove(d) != nil {
+		// Remove takes a file too, which may stand where the folder was.
+		if fi, err := r.Lstat(d); err != nil || !fi.IsDir() || r.Remove(d) != nil {
 			return
 		}
 	}
 }
 
+// pruneEmpty is pruneEmptyParents for a caller that holds neither.
+func (f *FS) pruneEmpty(id string, r *os.Root, rel string) {
+	defer f.changeTree(id)()
+	pruneEmptyParents(r, rel)
+}
+
 // RemoveFileIf unlinks rel's stored file and any staged part for it, pruning
 // emptied parents. Absent is fine: rows are the truth, and the caller has
 // already removed the row. It is for a caller deciding from a snapshot: cond,
-// when set, runs under the path's lock and the removal goes ahead only if it
+// when set, runs under the path's lock and lockWritten's, none of which it may take, and the removal goes ahead only if it
 // still answers true. A commit writes its row under the same lock, so cond
 // sees either no commit of rel or the whole of one. It answers whether the
 // removal ran.
@@ -502,8 +618,11 @@ func (f *FS) RemoveFileIfThen(id, rel string, cond func() bool, then func() erro
 	if !shareid.ValidRelPath(rel) {
 		return false, ErrBadPath
 	}
-	unlock := f.lockPath(id, rel)
-	defer unlock()
+	defer f.lockPath(id, rel)()
+	// Held across cond and the removal: no move puts another file at the
+	// path between them, and no visitor's read opens, under the row it read
+	// before, what is stored there next.
+	defer f.lockWritten(id, rel)()
 	if cond != nil && !cond() {
 		return false, nil
 	}
@@ -520,11 +639,18 @@ func (f *FS) RemoveFileIfThen(id, rel string, cond func() bool, then func() erro
 		return false, err
 	}
 	defer root.Close()
+	unlock := sync.OnceFunc(f.changeTree(id))
+	defer unlock()
 	if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 	removePart(root, partRel(rel))
+	root.Remove(partRel(rel) + partPrevExt)
+	f.endReplacing(id, rel)
+	f.forgetUnsettled(id, root, rel)
+	pruneSeam()
 	pruneEmptyParents(root, rel)
+	unlock()
 	if then != nil {
 		if err := then(); err != nil {
 			return true, err
@@ -546,10 +672,18 @@ func (f *FS) RenameLocked(id, from, to string) error {
 		return err
 	}
 	defer root.Close()
+	// Before the look at the file: an unsettled path may hold none while its
+	// kept copy waits under this name.
+	if f.unsettledUnder(id, from) {
+		return fmt.Errorf("moving %s: %w", from, errUnsettled)
+	}
 	if _, err := root.Stat(fileRel(from)); err != nil {
 		return ErrNotFound
 	}
-	if err := root.MkdirAll(filepath.Dir(fileRel(to)), 0o700); err != nil {
+	dir := filepath.Dir(fileRel(to))
+	made, err := mkdirTracked(root, dir)
+	f.noteNewDirs(id, dir, made)
+	if err != nil {
 		return pathErr(err)
 	}
 	if err := root.Rename(fileRel(from), fileRel(to)); err != nil {

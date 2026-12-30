@@ -1,10 +1,13 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -654,23 +657,28 @@ var shareTools = []mcpTool{
 			if err := c.call("GET /api/shares/{id}/text", sharePath(in.ID, "text"), nil, nil, &out); err != nil {
 				return nil, err
 			}
-			return map[string]any{"id": in.ID, "file": out.Name, "text": out.Text}, nil
+			return map[string]any{"id": in.ID, "file": out.Name, "text": out.Text, "sha256": sha256Hex([]byte(out.Text))}, nil
 		},
 	},
 	{
 		name: "edit_text", title: "Edit a note", destructive: true,
-		description: "Replace a plain note's entire text in place (up to 256 KiB). Read it with read_text first. Keeps existing links and access settings. For a new note use share_text.",
-		schema:      obj(map[string]any{"id": str("The share's id"), "text": str("The complete new text of the note")}, "id", "text"),
+		description: "Replace a plain note's entire text in place (up to 256 KiB). Read it with read_text first and send its sha256 as base_sha256, so a change someone made since is not lost. Keeps existing links and access settings. For a new note use share_text.",
+		schema:      obj(map[string]any{"id": str("The share's id"), "text": str("The complete new text of the note"), "base_sha256": str(descBase)}, "id", "text"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				ID   string `json:"id"`
-				Text string `json:"text"`
+				ID   string  `json:"id"`
+				Text string  `json:"text"`
+				Base *string `json:"base_sha256"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Text) == "" || int64(len(in.Text)) > textReadMaxBytes {
 				return nil, errors.New("provide the note id and non-empty text of at most 256 KiB")
+			}
+			base, err := givenBase(in.Base)
+			if err != nil {
+				return nil, err
 			}
 			// This route enforces the note kind, upload state, size and UTF-8.
 			// Never accept a caller-supplied file path or replace an entire share.
@@ -680,7 +688,7 @@ var shareTools = []mcpTool{
 			if err := c.call("GET /api/shares/{id}/text", sharePath(in.ID, "text"), nil, nil, &note); err != nil {
 				return nil, err
 			}
-			return c.replaceInline(in.ID, note.Name, in.Text)
+			return c.replaceContent(in.ID, note.Name, []byte(in.Text), base)
 		},
 	},
 	{
@@ -1318,19 +1326,57 @@ var shareTools = []mcpTool{
 	},
 }
 
-func (c *mcpCall) replaceInline(id, file, content string) (any, error) {
-	return c.replaceContent(id, file, []byte(content))
+// descBase describes base_sha256, the version a whole replacement was made
+// from.
+const descBase = "The sha256 of the version you read. The change is refused if the file holds another by then; without it, whatever is there is replaced"
+
+var (
+	errBadBase    = errors.New("base_sha256 is the sha256 read_file or read_text answered, 64 lowercase hexadecimal digits; leave it out to replace whatever is there")
+	errBaseStale  = errors.New("the file changed since you read it, and nothing was replaced: read it again and make your change to what it holds now")
+	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// givenBase is a base_sha256 argument as replaceContent takes it: "" when
+// it was left out or null. One given empty or misspelled is refused, or the
+// replacement would run without the check it asked for.
+func givenBase(arg *string) (string, error) {
+	if arg == nil {
+		return "", nil
+	}
+	if !sha256Pattern.MatchString(*arg) {
+		return "", errBadBase
+	}
+	return *arg, nil
 }
 
-func (c *mcpCall) replaceContent(id, file string, data []byte) (any, error) {
-	if err := c.putContent(id, file, data); err != nil {
-		return nil, err
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// publishConflict reports whether err is a write refused because the file
+// is not the version it was to replace.
+func publishConflict(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "(publish-conflict)")
+}
+
+// replaceContent replaces the whole of a stored file. With base set it does
+// so only while the file is the version of that hash, decided in the
+// transaction that writes the row; with "" it replaces whatever is there.
+func (c *mcpCall) replaceContent(id, file string, data []byte, base string) (any, error) {
+	c.replacing = base
+	err := c.putContent(id, file, data)
+	c.replacing = ""
+	if publishConflict(err) {
+		return nil, errBaseStale
 	}
-	s, err := c.getShare(id)
 	if err != nil {
 		return nil, err
 	}
-	row := c.shareResult(s)
-	row["file"] = file
+	row := map[string]any{"id": id, "warning": "the file was replaced, but the share could not be read back: call show_share for its links"}
+	if s, err := c.getShare(id); err == nil {
+		row = c.shareResult(s)
+	}
+	row["file"], row["sha256"] = file, sha256Hex(data)
 	return row, nil
 }

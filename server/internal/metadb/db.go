@@ -104,6 +104,9 @@ type OpenStats struct {
 	PriorRun  string
 	Run       string
 	Exclusive bool
+	// Contended is whether another process held the serving lock: a server
+	// is live on this data directory.
+	Contended bool
 	Checked   bool
 	Check     time.Duration
 	Recovered string
@@ -181,6 +184,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 		locked = lockShared
 	}
 	stats.Exclusive = locked == lockHeld
+	stats.Contended = locked == lockBusy
 	handed := false
 	defer func() {
 		if !handed {

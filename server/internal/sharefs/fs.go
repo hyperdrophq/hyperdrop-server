@@ -122,9 +122,34 @@ type FS struct {
 	// in any publish.
 	pathLocks keyedLocks[pathLock]
 	// swapLocks holds one RWMutex per share, apart from shareLocks: a
-	// publish's commit holds it exclusively across its renames, a visitor's
-	// row read and open hold it shared (WithSwap, ReadSwapped).
+	// publish's commit and a move hold it exclusively across their renames;
+	// an upload's commit, a removal and a visitor's row read and open hold
+	// it shared. readLocks holds one per path of a share, taken inside it:
+	// exclusively by the commit or removal of that path, shared by a
+	// visitor's read of it (WithSwap, lockWritten, ReadPath).
 	swapLocks keyedLocks[sync.RWMutex]
+	readLocks keyedLocks[sync.RWMutex]
+	// treeLocks holds one RWMutex per share, taken last: shared by a commit
+	// from making a file's folders until the file is in them, exclusively by
+	// a removal of a file and the folders it empties, so neither takes a
+	// folder, or a file stored under an emptied folder's name, from the other.
+	treeLocks keyedLocks[sync.RWMutex]
+
+	// newDirs holds the folders under files/ commits made whose entries no
+	// sync has made durable yet, by id and path (noteNewDirs).
+	newDirsMu sync.Mutex
+	newDirs   map[string]bool
+
+	// unsettled holds the paths whose bytes may not be the ones their row
+	// names (replacing.go), and committedSHA answers that row's hash; it is
+	// set before the listener starts.
+	unsettledMu  sync.RWMutex
+	unsettled    map[string][]string
+	verified     map[string]string // in a share unsettled whole, the hash a path was seen to have
+	committedSHA func(id, rel string) (string, error)
+	// replacingMade is whether the records' directory is durably there.
+	replacingMu   sync.Mutex
+	replacingMade bool
 
 	resMu        sync.Mutex
 	reservations map[string]reservation
