@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -77,16 +78,21 @@ func TestACommitSyncsTheFoldersItReliesOn(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		var mu sync.Mutex // a run syncs its folders side by side
 		var synced []string
 		nested := false
+		set := func(v bool) { mu.Lock(); nested = v; mu.Unlock() }
 		f.DirSyncFault = func(dir string) error {
-			if nested {
+			mu.Lock()
+			first := !nested
+			if !first {
 				synced = append(synced, dir)
 			}
-			if !nested && dir == filepath.Join(filesDirName, "d", "e") {
-				nested = true
+			mu.Unlock()
+			if first && dir == filepath.Join(filesDirName, "d", "e") {
+				set(true)
 				commit("d/e/b")
-				nested = false
+				set(false)
 			}
 			return nil
 		}
@@ -103,6 +109,26 @@ func TestACommitSyncsTheFoldersItReliesOn(t *testing.T) {
 		commit("d/e/c")
 		if slices.Contains(synced, filesDirName) {
 			t.Errorf("in a run %v: a durable folder is synced again: %v", inRun, synced)
+		}
+
+		// A folder removed and made again, or moved, is a new entry.
+		for _, rel := range []string{"d/e/a", "d/e/b", "d/e/c"} {
+			if err := f.RemoveFile(testID, rel); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synced = nil
+		commit("d/e/a")
+		if !slices.Contains(synced, filesDirName) {
+			t.Errorf("in a run %v: a folder made again is not synced: %v", inRun, synced)
+		}
+		if err := f.WithSwap(testID, nil, nil, func() error { return f.RenameLocked(testID, "d", "moved") }); err != nil {
+			t.Fatal(err)
+		}
+		synced = nil
+		commit("moved/e/b")
+		if !slices.Contains(synced, filesDirName) {
+			t.Errorf("in a run %v: a moved folder is not synced: %v", inRun, synced)
 		}
 	}
 }

@@ -189,6 +189,7 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 		return err
 	}
 	defer root.Close()
+	f.dirsChanged(id)
 	var errs []error
 	dirs := map[string]bool{}
 	for _, rel := range removes {
@@ -199,7 +200,7 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 		f.forgetUnsettled(id, root, rel)
 		dirs[filepath.Dir(fileRel(rel))] = true
 		dirs[filesDirName] = true
-		pruneEmptyParents(root, rel)
+		f.pruneEmptyParents(id, root, rel)
 	}
 	for _, rn := range renames {
 		part, final := stagedPartRel(pid, rn.From), fileRel(rn.To)
@@ -219,13 +220,7 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			errs = append(errs, fmt.Errorf("clearing the way to %s: %w", rn.To, err))
 			continue
 		}
-		made, err := mkdirTracked(root, filepath.Dir(final))
-		for _, d := range f.createdParents(f.noteNewDirs(id, filepath.Dir(final), made)) {
-			if d != sharesParent {
-				dirs[d] = true
-			}
-		}
-		if err != nil {
+		if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 			errs = append(errs, f.mapDiskErr(pathErr(err)))
 			continue
 		}
@@ -235,6 +230,11 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 		}
 		f.forgetUnsettled(id, root, rn.To)
 		dirs[filepath.Dir(final)] = true
+		for _, d := range f.createdParents(f.undurable(id, filepath.Dir(final))) {
+			if d != sharesParent {
+				dirs[d] = true
+			}
+		}
 	}
 	for d := range dirs {
 		syncDir(root, d)

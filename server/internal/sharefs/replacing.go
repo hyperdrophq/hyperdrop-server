@@ -404,6 +404,7 @@ func (f *FS) putBack(id string, root *os.Root, rel string) (lost bool) {
 	prev := partRel(rel) + partPrevExt
 	unlock := f.shareTree(id)
 	root.MkdirAll(filepath.Dir(final), 0o700) // pruned, empty meanwhile, by another path's removal
+	unsynced := f.undurable(id, filepath.Dir(final))
 	err := renameBack(root, prev, final)
 	unlock()
 	if err != nil {
@@ -418,7 +419,7 @@ func (f *FS) putBack(id string, root *os.Root, rel string) (lost bool) {
 	}
 	// Two names of one file, when the path had not changed, survive a rename.
 	root.Remove(prev)
-	if dirSyncs && f.syncParent(root, filepath.Dir(final), (*os.File).Sync) != nil {
+	if f.syncPlaced(id, root, rel, unsynced) != nil {
 		f.setUnsettled(id, rel) // looked at again, the record staying
 		return false
 	}
@@ -466,7 +467,6 @@ func (f *FS) settle(id string, root *os.Root, rel string, row func(id, rel strin
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	var created []string
 	if err != nil || held != sha {
 		kept, err := hashPart(root, prev)
 		if errors.Is(err, fs.ErrNotExist) || err == nil && kept != sha {
@@ -476,14 +476,17 @@ func (f *FS) settle(id string, root *os.Root, rel string, row func(id, rel strin
 			return err
 		}
 		// Its folder may have been pruned, empty without it.
-		if created, err = mkdirTracked(root, filepath.Dir(final)); err != nil {
-			return err
+		unlock := f.shareTree(id)
+		err = root.MkdirAll(filepath.Dir(final), 0o700)
+		if err == nil {
+			err = renameBack(root, prev, final)
 		}
-		if err := renameBack(root, prev, final); err != nil {
+		unlock()
+		if err != nil {
 			return err
 		}
 	}
-	if err := f.syncPlaced(id, root, rel, created); err != nil {
+	if err := f.syncPlaced(id, root, rel, f.undurable(id, filepath.Dir(final))); err != nil {
 		return err
 	}
 	return drop()
