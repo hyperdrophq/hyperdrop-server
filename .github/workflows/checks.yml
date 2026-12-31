@@ -126,6 +126,6 @@ jobs:
           "$RUNNER_TEMP/shellcheck-v0.9.0/shellcheck" .github/race-shard.sh \
             platforms/synology/build-spk.sh platforms/synology/scripts/* \
             core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh \
-            platforms/linux/build-server.sh platforms/linux/verify-release.sh \
+            platforms/linux/build-server.sh platforms/linux/verify-release.sh docker/context.sh \
             servermanagement/build-program.sh servermanagement/verify-release.sh
       - run: platforms/synology/build-spk.sh "$RUNNER_TEMP/spk"

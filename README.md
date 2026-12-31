@@ -43,9 +43,9 @@ Behind a home or office router, use `sudo HYPERDROP_BEHIND_NAT=1 sh` instead of 
 macOS, Windows and Linux. The server needs its own public IPv4. Its source is here too:
 [what it does on your server](docs/server-management.md).
 
-**Docker**: no image is published yet. The Dockerfile builds one
-[to try the server locally](docs/building.md#run-it-locally); a container
-[does not update itself](docs/configuration.md#running-in-a-container).
+**Docker**, x86_64 or ARM64: `ghcr.io/hyperdrophq/hyperdrop-server`. Start from
+[`compose.yaml`](compose.yaml) and the [Docker guide](docs/docker.md). A container does not update
+itself: you pull the new image.
 
 Then get an [app](https://gethyperdrop.com/downloads/) for Mac, Windows, Linux, iPhone or Android, or
 open `/app` on your server in a browser.

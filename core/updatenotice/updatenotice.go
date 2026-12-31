@@ -77,7 +77,7 @@ func action(state string) string {
 	case Off:
 		return "Automatic updates are off: update it with Update Server in HyperDrop, or turn them back on."
 	case Manual:
-		return "This server cannot install updates on its own: update it with Update Server in HyperDrop."
+		return "This server cannot install updates on its own: update it with Update Server in HyperDrop or, if it runs in Docker, pull the new image."
 	default:
 		return "Update it with Update Server in HyperDrop."
 	}

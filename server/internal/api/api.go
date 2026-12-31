@@ -302,8 +302,8 @@ type handler struct {
 	agentLinks        agentLinkBook
 	agentCodes        agentCodeBook
 	agentUploads      mcpUploadBook
-	searches          searchBook // the file searches running (filecontent.go)
-	edits             editSlots  // the accounts an edit_file runs for (mcpread.go)
+	searches          accountTurns // the file searches running (filecontent.go)
+	edits             accountTurns // the edit_file calls running (mcpread.go)
 	agentSwitchUnread atomic.Bool
 	agentMux          *http.ServeMux
 }

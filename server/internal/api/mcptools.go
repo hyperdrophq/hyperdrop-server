@@ -531,13 +531,27 @@ func (c *mcpCall) sharedList(filter string, offset, limit int) (any, error) {
 
 var mcpTools = slices.Concat(shareTools, fileTools())
 
+// mcpToolNames are the names of mcpTools, for server_status, which is one.
+var mcpToolNames []string
+
+func init() {
+	for _, t := range mcpTools {
+		mcpToolNames = append(mcpToolNames, t.name)
+	}
+}
+
+// missingTool is what a person does when their AI app lacks a tool of
+// mcpToolNames: the app keeps the list it read when it connected.
+const missingTool = "This AI app holds an older list of the server's tools. Refresh the list in its connector settings, then start a new chat. " +
+	"In Claude: Customize, Connectors, HyperDrop, Refresh tools list in the three-dot menu."
+
 var shareTools = []mcpTool{
 	replaceContentTool(),
 	findPeopleTool(), showPeopleTool(), grantTool(), changePersonTool(), removePeopleTool(), changeOwnerTool(),
 	editPageTool(), folderTool(false), folderTool(true), batchTool(false), batchTool(true), addSourcesTool(), editSourceTool(),
 	{
 		name: "server_status", title: "Server status", readOnly: true,
-		description: "Who is signed in and on which HyperDrop server: the account, its role, how much it stores and its quota.",
+		description: "Who is signed in and on which HyperDrop server: the account, its role, how much it stores and its quota. tools names every tool this server has: if you lack one, tell the user what if_a_tool_is_missing says.",
 		schema:      obj(map[string]any{}),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct{}
@@ -555,7 +569,7 @@ var shareTools = []mcpTool{
 				return nil, err
 			}
 			out := map[string]any{"version": c.h.version, "base_url": c.base(), "username": me.Username, "role": me.Role,
-				"used_bytes": me.UsedBytes, "share_count": me.ShareCount}
+				"used_bytes": me.UsedBytes, "share_count": me.ShareCount, "tools": mcpToolNames, "if_a_tool_is_missing": missingTool}
 			if me.QuotaBytes > 0 {
 				out["quota_bytes"] = me.QuotaBytes
 			}
@@ -763,10 +777,10 @@ var shareTools = []mcpTool{
 	},
 	{
 		name: "find_file", title: "Find a file", readOnly: true,
-		description: "Find the user's shares that hold a file, by name, share link or direct file link. Answers each share with the files that matched; " +
+		description: "Find the user's shares that hold a file, by words of its name in any order, share link or direct file link. Answers each share with the files that matched; " +
 			"searched says how many shares were read and truncated that there may be more.",
 		schema: obj(map[string]any{
-			"file_name": str("Part of a file name or path, or a share or file URL"),
+			"file_name": str("Words or parts of a file name or path, all of which it holds, or a share or file URL"),
 			"limit":     num("How many shares to answer, 20 by default, 100 at most"),
 		}, "file_name"),
 		run: func(c *mcpCall, args []byte) (any, error) {
@@ -777,8 +791,8 @@ var shareTools = []mcpTool{
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
 			}
-			needle := strings.ToLower(strings.TrimSpace(relPath(in.FileName)))
-			if needle == "" {
+			named := mcpshare.FileNames(in.FileName, relPath)
+			if named == nil {
 				return nil, errors.New("name the file to find")
 			}
 			limit := clampInt(in.Limit, 20, 100)
@@ -817,16 +831,20 @@ var shareTools = []mcpTool{
 							s = whole
 						}
 					}
-					var files []map[string]any
+					var files, scattered []map[string]any
 					for _, f := range s.Files {
-						matches := strings.Contains(strings.ToLower(f.Path), needle)
+						matches, phrase := named(f.Path)
 						if linked {
-							matches = link.FileKey == "" || link.FileKey == f.FileKey
+							matches, phrase = link.FileKey == "" || link.FileKey == f.FileKey, true
 						}
-						if matches {
+						switch {
+						case matches && phrase:
 							files = append(files, c.fileRow(f))
+						case matches:
+							scattered = append(scattered, c.fileRow(f))
 						}
 					}
+					files = append(files, scattered...)
 					if len(files) == 0 && (!linked || link.FileKey != "") {
 						continue
 					}

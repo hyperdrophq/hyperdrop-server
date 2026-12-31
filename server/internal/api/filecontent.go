@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -41,10 +40,13 @@ const (
 )
 
 // searchMaxBytes and searchMaxTime bound the disk one search reads; past
-// either it answers what it has with a cursor. Variables for the tests.
+// either it answers what it has with a cursor. searchCountBytes bounds, in a
+// search of several files, what is read of one past its last place only to
+// count its matches. Variables for the tests.
 var (
-	searchMaxBytes int64 = 64 << 20
-	searchMaxTime        = 8 * time.Second
+	searchMaxBytes   int64 = 64 << 20
+	searchMaxTime          = 8 * time.Second
+	searchCountBytes int64 = 8 << 20
 )
 
 // runeStart moves i forward to the next byte of b that can begin a
@@ -278,33 +280,6 @@ func (h *handler) fileStarts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// searchBook holds the searches running: one an account and
-// searchesPerServer in all, so searching never takes the disk from the
-// links being served.
-type searchBook struct {
-	mu      sync.Mutex
-	running map[string]bool
-}
-
-func (b *searchBook) begin(user string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.running[user] || len(b.running) >= searchesPerServer {
-		return false
-	}
-	if b.running == nil {
-		b.running = map[string]bool{}
-	}
-	b.running[user] = true
-	return true
-}
-
-func (b *searchBook) end(user string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.running, user)
-}
-
 // textMatch is one place a search found: Offset is the match's first byte
 // and Text the words around it.
 type textMatch struct {
@@ -365,6 +340,10 @@ type textSearch struct {
 	raw     []byte
 	buf     []byte
 	partial bool // stretches of the last file were passed over or may be misread
+	// count is how many matches the last file call went past, and tally makes
+	// a call only count: it answers no places and has no limit of them.
+	count int
+	tally bool
 }
 
 func (s *textSearch) spent() bool { return s.budget <= 0 || s.ctx.Err() != nil }
@@ -387,7 +366,7 @@ func (r spending) Read(p []byte) (int, error) {
 // one excerpt are one place. errNotText says the file is not text; a stretch
 // that is not text in a file that is gets passed over and sets s.partial.
 func (s *textSearch) file(file io.ReadSeeker, path string, at searchPlace, limit int) (found []textMatch, next searchPlace, done bool, err error) {
-	s.partial = false
+	s.partial, s.count = false, 0
 	f := spending{file, &s.budget}
 	enc, mark, err := sniffEncoding(f)
 	if err != nil {
@@ -426,7 +405,7 @@ func (s *textSearch) file(file io.ReadSeeker, path string, at searchPlace, limit
 				break
 			}
 			start, end := from+loc[0], from+loc[1]
-			if end > covered {
+			if end > covered && !s.tally {
 				reach(start)
 				if len(found) >= limit {
 					return false
@@ -439,6 +418,7 @@ func (s *textSearch) file(file io.ReadSeeker, path string, at searchPlace, limit
 				covered = b
 			}
 			from, ended = end, end
+			s.count++
 		}
 		return true
 	}
@@ -448,6 +428,7 @@ func (s *textSearch) file(file io.ReadSeeker, path string, at searchPlace, limit
 			// before any it cuts.
 			for loc := s.re.FindIndex(buf[from:]); loc != nil && from+loc[1] <= covered; loc = s.re.FindIndex(buf[from:]) {
 				from += loc[1]
+				s.count++
 			}
 			reach(runeStart(buf, max(from, covered-s.overlap)))
 			return found, at, false, nil
@@ -529,6 +510,30 @@ func (s *textSearch) file(file io.ReadSeeker, path string, at searchPlace, limit
 	}
 }
 
+// rest counts the matches of file from at on, reading at most most bytes and
+// within the search's budget, and reports that it reached the end.
+func (s *textSearch) rest(file io.ReadSeeker, path string, at searchPlace, most int64) (n int, whole bool) {
+	kept := max(0, s.budget-most)
+	s.budget -= kept
+	s.tally = true
+	defer func() { s.budget += kept; s.tally = false }()
+	if s.spent() {
+		return 0, false
+	}
+	partial := s.partial
+	_, _, done, err := s.file(file, path, at, 0)
+	s.partial = s.partial || partial
+	return s.count, done && err == nil
+}
+
+// matchCount is how many matches one file holds, or with Minimum the least it
+// can: its end was not reached within the search's bounds.
+type matchCount struct {
+	Path    string `json:"path"`
+	Count   int    `json:"count"`
+	Minimum bool   `json:"minimum,omitempty"`
+}
+
 // searchAnswer is the answer of POST /api/shares/{id}/search.
 type searchAnswer struct {
 	Matches []textMatch `json:"matches"`
@@ -539,6 +544,9 @@ type searchAnswer struct {
 	Searched int `json:"searched"`
 	Skipped  int `json:"skipped"`
 	Partial  int `json:"partial,omitempty"`
+	// Counts are the matching files this answer read from their start: one a
+	// cursor goes on in was counted by the answer before.
+	Counts []matchCount `json:"counts,omitempty"`
 	// MoreIn are the files that hold more than the places answered.
 	MoreIn []string `json:"moreIn,omitempty"`
 	// Cursor is set while files remain: send it back to go on.
@@ -580,11 +588,12 @@ func (h *handler) searchShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !h.searches.begin(a.Caller.Username) {
-		writeRetry(w, http.StatusServiceUnavailable, "busy", "another search is running, try again in a moment", 5)
+	release, ok := h.searches.take(r.Context(), a.Caller.Username)
+	if !ok {
+		writeRetry(w, http.StatusServiceUnavailable, "busy", "other searches are still running, try again in a moment", 5)
 		return
 	}
-	defer h.searches.end(a.Caller.Username)
+	defer release()
 
 	// The whole share is read, or a server folder walked, inside the slot.
 	v, err := h.view(v.ID)
@@ -638,6 +647,21 @@ func (h *handler) searchShare(w http.ResponseWriter, r *http.Request) {
 			room, capped = searchPerFile, true
 		}
 		found, next, done, err := s.file(file, f.Path, at, room)
+		if count := s.count; at.offset == 0 {
+			whole := done && err == nil
+			if !done && err == nil {
+				most := s.budget
+				if path == "" {
+					most = searchCountBytes
+				}
+				var more int
+				more, whole = s.rest(file, f.Path, next, most)
+				count += more
+			}
+			if count > 0 {
+				out.Counts = append(out.Counts, matchCount{Path: f.Path, Count: count, Minimum: !whole})
+			}
+		}
 		file.Close()
 		if err != nil {
 			out.Skipped++

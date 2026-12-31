@@ -54,11 +54,7 @@ func desktopConfig(e Env) string {
 func TestListNotConnectedWithoutAnEntry(t *testing.T) {
 	e, _, s, n := checkEnv(t)
 	for id, st := range rows(e, s) {
-		want := "not-connected"
-		if id == "pi" {
-			want = "manual"
-		}
-		if st.State != want || st.Restart != "" || st.UsedAt != nil {
+		if st.State != "not-connected" || st.Snippet != "" || st.Restart != "" || st.UsedAt != nil {
 			t.Fatalf("%s: %+v", id, st)
 		}
 	}

@@ -40,7 +40,7 @@ func TestACompatibleReleaseGetsOneNotice(t *testing.T) {
 func TestEachStateNamesItsOwnWayToUpdate(t *testing.T) {
 	for state, want := range map[string]string{
 		NAS:    "Update HyperDrop in Package Center on the NAS.",
-		Manual: "This server cannot install updates on its own: update it with Update Server in HyperDrop.",
+		Manual: "This server cannot install updates on its own: update it with Update Server in HyperDrop or, if it runs in Docker, pull the new image.",
 		Off:    "Automatic updates are off: update it with Update Server in HyperDrop, or turn them back on.",
 	} {
 		got := Due(Facts{Running: "1.1.0", Latest: "1.1.1", SelfUpdate: state})

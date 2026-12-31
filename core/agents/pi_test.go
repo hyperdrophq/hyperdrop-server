@@ -28,6 +28,17 @@ func TestPiRowCarriesTheAdapterSnippet(t *testing.T) {
 	t.Fatal("pi missing from List")
 }
 
+// Without Pi on this computer its row is any missing agent's: not detected,
+// with no steps to show.
+func TestPiRowWithoutPiHasNoSteps(t *testing.T) {
+	e, _ := testEnv(t)
+	for _, st := range List(context.Background(), e, setupServer) {
+		if st.ID == "pi" && (st.Installed || st.State != "not-connected" || st.Snippet != "" || st.How != HowManual) {
+			t.Fatalf("pi row %+v", st)
+		}
+	}
+}
+
 func TestPiDetectedByHomeDir(t *testing.T) {
 	e, _ := testEnv(t)
 	mkdir(t, filepath.Join(e.Home, ".pi"))

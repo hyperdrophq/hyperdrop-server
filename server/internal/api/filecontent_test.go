@@ -256,13 +256,6 @@ func TestSearchRefusesWhatItCannotRun(t *testing.T) {
 	if code, answer := search(`{"query":"a.c"}`); code != 200 || strings.Count(answer, `"offset"`) != 1 {
 		t.Errorf("literal = %d %s", code, answer)
 	}
-	var b searchBook
-	if !b.begin("bob") || b.begin("bob") || !b.begin("carol") || b.begin("dave") {
-		t.Error("one search an account, two in all")
-	}
-	if b.end("bob"); !b.begin("dave") {
-		t.Error("an ended search still counts")
-	}
 }
 
 // Text in every encoding reads, joins, searches and edits as the same text,
@@ -673,28 +666,6 @@ func TestManyEditsAtOnceAllLand(t *testing.T) {
 	}
 	if done != edits || b.FS.OpenPublishes("bob") != 0 {
 		t.Fatalf("%d of %d landed, %d publishes open", done, edits, b.FS.OpenPublishes("bob"))
-	}
-}
-
-func TestEditSlots(t *testing.T) {
-	var e editSlots
-	release, ok := e.take(context.Background(), "bob")
-	if !ok {
-		t.Fatal("a free slot was refused")
-	}
-	gone, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, ok := e.take(gone, "bob"); ok {
-		t.Fatal("two edits of one account at once")
-	}
-	other, ok := e.take(context.Background(), "alice")
-	if !ok {
-		t.Fatal("another account waited")
-	}
-	other()
-	release()
-	if len(e.m) != 0 {
-		t.Fatalf("%d slots kept", len(e.m))
 	}
 }
 

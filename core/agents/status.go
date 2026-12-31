@@ -57,7 +57,7 @@ func status(ctx context.Context, e Env, s Server, a agent, uses, wrote map[strin
 	_, installed := a.detect(e)
 	st := Status{ID: a.id(), Name: a.name(), How: a.how(), Installed: installed,
 		ConfigPath: a.entryPath(e), AsksToConfirm: asksToConfirm(a), State: "not-connected"}
-	if a.how() == HowManual {
+	if installed && a.how() == HowManual {
 		st.State = "manual"
 		st.Snippet = manualSnippet(a, e, s)
 	}

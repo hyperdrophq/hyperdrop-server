@@ -147,6 +147,9 @@ func TestListStateFromTheEntry(t *testing.T) {
 		`{"mcpServers":{"hyperdrop":{"command":"/x","args":["mcp"]}}}`)
 	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
 		"[mcp_servers.hyperdrop]\ncommand = \"/x\"\n")
+	if err := os.MkdirAll(filepath.Join(e.Home, ".pi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	states := map[string]Status{}
 	for _, st := range List(context.Background(), e, desktopServer) {
 		states[st.ID] = st

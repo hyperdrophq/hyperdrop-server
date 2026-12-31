@@ -236,6 +236,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
 		version: version, dom: dom, ddns: upd, dep: dep, pushRelay: dep.PushRelay,
 		signInMeter: newSignInMeter(),
+		searches:    accountTurns{everyone: make(chan struct{}, searchesPerServer)},
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 			inboxFail: newTokenLimiter(inboxFailBurst, inboxFailPerHour),

@@ -34,7 +34,7 @@ with this server. Without it, a fix there could not reach the apps.
 (cd server && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
 shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
-shellcheck platforms/linux/build-server.sh platforms/linux/verify-release.sh
+shellcheck platforms/linux/build-server.sh platforms/linux/verify-release.sh docker/context.sh
 platforms/synology/build-spk.sh "$(mktemp -d)"
 (cd servermanagement && go mod tidy -diff && go vet ./... && TZ=UTC go test -race ./...)
 (cd servermanagement && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)

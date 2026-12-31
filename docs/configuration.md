@@ -236,9 +236,11 @@ package; the server's update route refuses on it.
 
 ## Running in a container
 
-`server/Dockerfile` builds an image from the repository root
-(`docker build -f server/Dockerfile -t hyperdrop-server .`) with `/data` as a volume and ports 80
-and 443 exposed. It runs as the fixed user 10001 with only the capability to bind those ports, and a
-server that finds `/data` not writable exits naming the fix; a volume an older (root) image created
-needs `docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data` once. Pass the variables with `-e`. A container has no root updater, so leave
-`HYPERDROP_UPDATE_DIR` unset and update by replacing the image.
+[docker.md](docker.md) is the guide to the published image, `ghcr.io/hyperdrophq/hyperdrop-server`.
+It runs as the fixed user 10001 with no capability, keeps everything in `/data` and exposes ports 80
+and 443; a server that finds `/data` not writable exits naming the fix. A container has no root
+updater, so leave `HYPERDROP_UPDATE_DIR` unset and update by replacing the image.
+
+`server/Dockerfile` builds a development image from the repository root
+([building.md](building.md#run-it-locally)). A volume an older (root) image of it created needs
+`docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data` once.

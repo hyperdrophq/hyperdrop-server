@@ -1424,16 +1424,21 @@ as answered (`%` and bytes that are not UTF-8 are `%XX` in it); `unread` names f
 **`POST /api/shares/{id}/search`** `{"query","path"?,"prefix"?,"matchCase"?,"limit"?,"cursor"?}`
 (*since 1.18*) answers where the share's text files hold `query`, 1 to 200 characters of literal
 text, capital letters ignored unless `matchCase` → **200** `{"matches":[{"path","offset","line",
-"text"}],"searched","skipped","partial"?,"moreIn"?,"cursor"?}`. `offset` is the match's first byte, which
+"text"}],"searched","skipped","partial"?,"counts"?:[{"path","count","minimum"?}],"moreIn"?,"cursor"?}`. `offset` is the match's first byte, which
 `content` reads on from, `line` counts from 1 and `text` is the match with up to 160 bytes on each
 side; matches wholly inside one excerpt are one place. `path` searches one file and `prefix` one folder.
 Over several files at most 5 places of each are answered, and `moreIn` names the files that may
-hold more. `limit` is 30, at most 100. `skipped` counts files that are not
+hold more. `counts` says how many matches each file holds, those sharing a place and those past the last place
+included, for each matching file the answer read from its start: a file a `cursor` goes on in was counted
+by the answer before, so the counts of a search and its cursors add up. `minimum` marks a count whose
+file was not read to its end: counting stays within the bounds below, and over several files reads at
+most 8 MiB of one past its last place. `limit` is 30, at most 100. `skipped` counts files that are not
 text in one of the encodings above, still upload or cannot be opened; `partial`, absent when 0, counts
 searched files with stretches that are not text, which are passed over, or that go back from
 Windows-1251 to UTF-8, near which a match may be missed. One call reads at most about 64 MiB, for about 8 seconds; past either, or at `limit`,
 `cursor` is set, and sending it back with the same body goes on from there. One search runs per
-account and two per server: another → **503** `busy` with `Retry-After`. The words travel in the
+account and two per server; up to 16 more of an account wait for 20 seconds, and one past either →
+**503** `busy` with `Retry-After`. The words travel in the
 body, so no address or log line holds them. A bad `query` or `cursor` → **400**.
 
 ## Uploads
@@ -2510,13 +2515,13 @@ original file identifier and hash again before writing.
 
 | Tool | Does |
 |---|---|
-| `server_status` | The account, its role, what it stores and its quota. |
+| `server_status` | The account, its role, what it stores and its quota, and the names of every tool, with what to tell the person when the AI app lacks one. |
 | `share_text` | Publishes text as a note (1 MB at most), or with `html` an HTML document as a page (4 MB at most). |
 | `replace_file_content` | Replace one existing stored file at `id` and `path` with `text` or a negotiated `file` upload, with `base_sha256` only while the file is that version. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
 | `peek_files` | The first lines (600 bytes, at most 4096) of up to 20 files, named by `paths` or taken in path order from a folder, to learn what each is. |
-| `search_files` | Finds literal text inside a share's text files: each place with its path, line, byte offset and surrounding words, with a `cursor` while files remain. |
+| `search_files` | Finds literal text inside a share's text files: each place with its path, line, byte offset and surrounding words, how many matches each file holds and how many in all, with a `cursor` while files remain. |
 | `read_file` | Part of a text file from a byte offset (a negative one from the end), 32 KiB, at most 128 KiB, with `next_offset` and the whole file's `sha256`. Binary files are refused. |
-| `edit_file` | Replaces an exact piece of a stored text file up to 4 MiB, kept in its encoding, once or with `replace_all` everywhere, and beside any change made to the file meanwhile. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
+| `edit_file` | Replaces an exact piece of a stored text file up to 4 MiB, kept in its encoding and its line endings, once or with `replace_all` everywhere, and beside any change made to the file meanwhile. Keeps links and sibling files. Requires Edit on a share received from someone else. Marked destructive. |
 | `edit_page` | Replaces the complete HTML of the stored entry or sole HTML file, up to 4 MiB, with `base_sha256` only while it is that version. Keeps assets and links. |
 | `read_text` | A plain note's text, file name and `sha256`, up to 256 KiB. |
 | `edit_text` | Replaces the whole plain note in place, up to 256 KiB, with `base_sha256` only while it is that version, preserving its file name, links and access settings. Requires Edit on a note shared with the caller. Marked destructive. |

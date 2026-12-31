@@ -4,6 +4,13 @@ Every release of the HyperDrop server, newest first, with the notes it was publi
 [releases](https://github.com/hyperdrophq/hyperdrop-server/releases) hold the builds. Server Management
 has [its own release notes](https://gethyperdrop.com/downloads/server-management/).
 
+## 1.19.1 (2027-01-01)
+
+- HyperDrop now also comes as an official Docker image, ghcr.io/hyperdrophq/hyperdrop-server, for Intel and ARM computers. The guide and a ready compose file are in the public repository.
+- The reminder about a new version also says what to do when your server runs in Docker: pull the new image.
+- AI apps: editing a Windows text file keeps its line endings. A search says how many matches each file holds and how many there are in all, and searches started together wait their turn instead of being refused. Finding a file works with its words in any order.
+- If your AI app doesn't show a tool, refresh the tools list in its HyperDrop connector settings.
+
 ## 1.19.0 (2026-12-31)
 
 - Saving a note or replacing a file no longer overwrites a change someone made meanwhile. If the file changed after you opened it, HyperDrop tells you and keeps both your text and theirs until you decide. This works in every app and in the command line once they are updated too.

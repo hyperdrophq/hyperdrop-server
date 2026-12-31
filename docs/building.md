@@ -61,7 +61,8 @@ signature and installs nothing.
 
 ## Run it locally
 
-No Docker image is published; the Dockerfile builds one for development. From the repository root:
+To run a server, use the [published image](docker.md). `server/Dockerfile` builds one from your
+checkout for development. From the repository root:
 
 ```sh
 docker build -f server/Dockerfile -t hyperdrop-server:dev .
