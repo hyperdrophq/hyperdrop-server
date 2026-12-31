@@ -1,11 +1,30 @@
 # Contributing
 
 Bug reports, questions and ideas are welcome as
-[issues](https://github.com/hyperdrophq/hyperdrop-server/issues); security problems are reported
-privately, as [SECURITY.md](SECURITY.md) describes. Pull requests with code are not accepted yet: the contribution terms
-are still being settled, so a patch is better described in an issue, and the fix is written here.
+[issues](https://github.com/hyperdrophq/hyperdrop-server/issues), and so are pull requests. Security
+problems are reported privately, as [SECURITY.md](SECURITY.md) describes.
 
-The rest of this file is what a change must keep, for anyone reading or building the code.
+## Pull requests
+
+- **A small fix needs no introduction.** For a new feature, or a change to the API or the database,
+  open an issue first: it may not fit, and it is better to learn that before you write it.
+- **Run the checks below, and add a test that fails without your change.**
+- **An accepted change is not merged here.** This repository is published from HyperDrop's main
+  repository, so your change is applied there and comes back with the next publish. Your pull
+  request is then closed with a link to it, and the release notes name you, unless you ask them not to.
+- **Not every pull request is taken.** One person maintains HyperDrop, so an answer can take a while.
+
+### Terms
+
+You keep the copyright to what you write. By opening a pull request you confirm that you have the
+right to submit it, and you agree that:
+
+1. it is licensed to everyone under this repository's licence, `AGPL-3.0-only`;
+2. Dmitry Eroshenko, the author of HyperDrop, may also use, change and license it under other terms,
+   including in software that is not open source, for free and without a time limit.
+
+The second point is there because HyperDrop's apps are not open source and share the code in `core/`
+with this server. Without it, a fix there could not reach the apps.
 
 ## Checks
 
@@ -27,7 +46,7 @@ test that fails without it.
 
 This repository is published from HyperDrop's main repository, and that project's own CI runs
 these checks on the published tree before every publish. GitHub Actions runs them again here, in the
-open, after each one ([`checks.yml`](.github/workflows/checks.yml)).
+open, after each one and on every pull request ([`checks.yml`](.github/workflows/checks.yml)).
 
 ## Rules a change must keep
 
@@ -70,8 +89,8 @@ in its commit message, not in a comment.
 
 ## How this project is developed
 
-The code is written with heavy use of AI coding tools, by a small team that reads and decides
-every change. Two habits follow from that, and both are deliberate.
+Almost all of the code is written by AI coding tools. One person, Dmitry Eroshenko, decides what is
+built, checks the result and answers for it. Two habits follow from that, and both are deliberate.
 
 **Comments are long.** A comment states the contract or the constraint the code cannot show: why
 an order of writes matters, what a refused input would have reached. It is what the next change,

@@ -1,4 +1,8 @@
-Thanks for taking the time. Code contributions are not accepted yet (see CONTRIBUTING.md), so
-this pull request will be closed. Please
-[open an issue](https://github.com/hyperdrophq/hyperdrop-server/issues/new) describing the problem
-or the change instead; the fix is written in the main repository.
+**What this changes, and why**
+
+
+**How you checked it**
+
+
+- [ ] I ran the checks in [CONTRIBUTING.md](https://github.com/hyperdrophq/hyperdrop-server/blob/main/CONTRIBUTING.md#checks), and a test fails without this change.
+- [ ] I agree to the [terms for contributions](https://github.com/hyperdrophq/hyperdrop-server/blob/main/CONTRIBUTING.md#terms).
