@@ -1,5 +1,7 @@
 # HyperDrop Server
 
+[![Checks](https://github.com/hyperdrophq/hyperdrop-server/actions/workflows/checks.yml/badge.svg)](https://github.com/hyperdrophq/hyperdrop-server/actions/workflows/checks.yml)
+
 **Share files and folders by link, from a Linux server or Synology NAS you run.** Anyone can open
 a link in a browser, with no account and no app.
 
