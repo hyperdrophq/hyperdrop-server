@@ -1,0 +1,35 @@
+{
+  "name": "okta-oin-deactivate",
+  "source": "A person deactivated, from an Okta Integration Network (OIN) integration. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Update a specific user (PATCH)\": \"For new OIN app integrations\" activating and deactivating are PATCH requests, \"When a user is deactivated, Okta sends\" a path-less replace whose value is {\"active\": false}; 200 with the user, or 204. The existence check that opens the scene is the one Okta sends when a person is assigned (\"Determine if the user already exists\"); it stands in for the id Okta stores after its create, because the scene replays on its own and keeps no id from an earlier replay. Whether Okta checks again before this request is not documented.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?filter=userName eq \"{{person:each.userName}}\"&startIndex=1&count=100",
+      "want": 200,
+      "capture": "id:each",
+      "each": "person"
+    },
+    {
+      "method": "PATCH",
+      "path": "/Users/{{id:each}}",
+      "body": {
+        "schemas": [
+          "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+        ],
+        "Operations": [
+          {
+            "op": "replace",
+            "value": {
+              "active": false
+            }
+          }
+        ]
+      },
+      "want": 200,
+      "also": [
+        204
+      ],
+      "each": "person"
+    }
+  ]
+}

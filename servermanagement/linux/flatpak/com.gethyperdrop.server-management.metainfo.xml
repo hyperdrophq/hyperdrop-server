@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.gethyperdrop.server-management</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>HyperDrop Server Management</name>
+  <summary>Install and manage HyperDrop servers</summary>
+  <description>
+    <p>HyperDrop Server Management installs a HyperDrop share server on a Linux VPS over SSH or guides a Synology NAS through it, keeps a list of your servers, resets a lost second factor and removes HyperDrop.</p>
+    <p>It opens its wizard in its own window and also has a command line and an MCP server for AI agents.</p>
+  </description>
+  <launchable type="desktop-id">com.gethyperdrop.server-management.desktop</launchable>
+  <icon type="stock">com.gethyperdrop.server-management</icon>
+  <url type="homepage">https://gethyperdrop.com/downloads/server-management/</url>
+  <url type="vcs-browser">https://github.com/hyperdrophq/hyperdrop-server</url>
+  <developer id="com.gethyperdrop">
+    <name>HyperDrop</name>
+  </developer>
+  <categories>
+    <category>Network</category>
+  </categories>
+  <provides>
+    <binary>hyperdrop-server-management</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.11.0" date="2026-12-29">
+      <description>
+        <ul>
+          <li>Security fix: in a terminal, Server Management printed a server's version, domain, log and error text as the server sent them, so a server you manage that someone else had taken over could send your terminal control characters it acts on instead of showing. Control characters are now left out. Its windows were not exposed.</li>
+          <li>Server Management can run as a Flatpak on Linux: updates, links to the HyperDrop app and the connection to AI agents work from inside it.</li>
+          <li>Its daily update check names its own version and your system, the same for everyone who runs that version, so the website can count which versions are in use.</li>
+          <li>Works with HyperDrop servers 1.15 to 1.23 and installs HyperDrop server 1.17.0.</li>
+        </ul>
+      </description>
+      <issues>
+        <issue url="https://gethyperdrop.com/docs/security/2026-12-26-apps-and-cli-1-15/">2026-12-26-apps-and-cli-1-15</issue>
+      </issues>
+    </release>
+    <release version="1.10.0" date="2026-12-22">
+      <description>
+        <ul>
+          <li>Security: Server Management is built with pkg/sftp 1.13.13 in place of 1.13.12. The flaw it fixes is in that library's SFTP server, which Server Management never runs: it only connects out to a box as an SFTP client, so the flaw could not be reached and no one was exposed.</li>
+          <li>A new server installs updates automatically unless you untick Install server updates automatically before you confirm, or pass --no-auto-update at the command line. A box that already runs HyperDrop keeps its setting.</li>
+          <li>Works with HyperDrop servers 1.10 to 1.18 and installs HyperDrop server 1.12.0. It also works with any newer server that still serves 1.12 apps.</li>
+        </ul>
+      </description>
+      <issues>
+        <issue url="https://gethyperdrop.com/docs/security/2026-12-21-pkg-sftp-1-13-13/">2026-12-21-pkg-sftp-1-13-13</issue>
+      </issues>
+    </release>
+    <release version="1.9.1" date="2026-12-20">
+      <description>
+        <ul>
+          <li>Close on a finished job's window closes it, on the Mac, Windows and Linux.</li>
+          <li>Works with HyperDrop servers 1.9 to 1.17 and installs HyperDrop server 1.11.0. It also works with any newer server that still serves 1.11 apps.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.9.0" date="2026-12-18">
+      <description>
+        <ul>
+          <li>A new server keeps an audit log, which records who opens each share, including visitors' IP addresses, unless you choose otherwise: the Audit log box before you confirm is ticked, and --no-audit-log at the command line installs a server without one. A box that already runs HyperDrop keeps its setting, as the confirmation says.</li>
+          <li>An install an AI agent starts asks you, in the Server Management window where you confirm it, whether the new server keeps the audit log. The box is ticked, and the agent cannot choose for you.</li>
+          <li>At the command line, an install ends by saying whether the installed server keeps the audit log and, when it does, the command that turns it off on the box.</li>
+          <li>Works with HyperDrop servers 1.9 to 1.17 and installs HyperDrop server 1.11.0. It also works with any newer server that still serves 1.11 apps.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.8.0" date="2026-12-13">
+      <description>
+        <ul>
+          <li>Security fix: on the box you install onto, the install's run file, which holds the new server's administrator password, now deletes itself before the install starts, and a sudo install's settings file is deleted as soon as it has been read. Before this release, an install that failed, was cancelled or lost its connection left the run file in /tmp/hyperdrop-install, where only root and the login you installed with could read it, and both could already reset any HyperDrop account on that box; no other account on the box and nothing on your own computer was exposed. An install an AI agent starts now also waits for you to confirm it in the Server Management window: before, an agent you had connected could install HyperDrop, without asking you, on a box your SSH agent or a key without a passphrase signs in to.</li>
+          <li>Server Management is built with Go 1.27.5 in place of 1.27.4. Of the flaws this fixes, one could be reached, and only by the computer at the address you install onto or check: answers full of values of the wrong type took about four times more short-lived memory to read, at worst slowing an answer. Nothing was kept, read from your computer or sent anywhere.</li>
+          <li>An install can turn on the new server's audit log, which records who opens each share, including visitors' IP addresses: the Audit log switch before you confirm, or --audit-log at the command line. It is off unless you choose it, and a box that already runs HyperDrop keeps its setting.</li>
+          <li>Every download carries Server Management's licence and the notices of the code it includes. Its source is public, and the program in each Windows and Linux download can be rebuilt from that source and compared byte for byte.</li>
+          <li>Works with HyperDrop servers 1.8 to 1.16 and installs HyperDrop server 1.10.0. It also works with any newer server that still serves 1.10 apps.</li>
+        </ul>
+      </description>
+      <issues>
+        <issue url="https://gethyperdrop.com/docs/security/2026-12-13-server-management-1-8/">2026-12-13-server-management-1-8</issue>
+        <issue url="https://gethyperdrop.com/docs/security/2026-12-11-go-1-27-5/">2026-12-11-go-1-27-5</issue>
+      </issues>
+    </release>
+    <release version="1.7.2" date="2026-11-27">
+      <description>
+        <ul>
+          <li>Security fix: an install started from Server Management's command line or by an AI agent now checks the administrator name. Before this release, on a box reached with a sudo login, that name could carry commands to run on the box. The install's staging folder on the box is now checked from inside it, links in the window open only when they are https pages, and other accounts on the computer can no longer open its page when it is shown in a web browser. Whether the staging-folder gap could be reached on a real box is not established.</li>
+          <li>Works with HyperDrop servers 1.6 to 1.10 and installs HyperDrop server 1.8.5.</li>
+        </ul>
+      </description>
+      <issues>
+        <issue url="https://gethyperdrop.com/docs/security/2026-11-27-apps-and-cli-hardening/">2026-11-27-apps-and-cli-hardening</issue>
+      </issues>
+    </release>
+    <release version="1.7.1" date="2026-11-24">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.6 to 1.10 and installs HyperDrop server 1.8.4.</li>
+          <li>On Ask your agent, a screen reader names each Copy button after the request it copies.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.7.0" date="2026-11-24">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.6 to 1.10 and installs HyperDrop server 1.8.4.</li>
+          <li>After you connect an AI agent, Ask your agent shows requests to try, each with Copy.</li>
+          <li>The agents list updates by itself when an agent is installed, restarted or connected, so it has no Refresh button.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.6.3" date="2026-11-10">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.6 to 1.9 and installs HyperDrop server 1.7.4.</li>
+          <li>A server it sets up keeps automatic updates armed even where the update service runs without its sandbox.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.6.2" date="2026-11-09">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.6 to 1.9 and installs HyperDrop server 1.7.1.</li>
+          <li>A new install caps HyperDrop's memory, so a server that runs out restarts instead of freezing the machine, and adds a 512 MB swap file on a machine with none; removing the server removes it.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.6.1" date="2026-11-04">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.5 to 1.8 and installs HyperDrop server 1.6.4.</li>
+          <li>Its pages use HyperDrop's blue accent.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.6.0" date="2026-11-04">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.5 to 1.8 and installs HyperDrop server 1.6.3.</li>
+          <li>Account rescue: reset the password or two-factor of any account on a server it installed, not only an administrator's. On a server older than 1.6.3, a new password is for administrators only, and turning two-factor off still works for anyone.</li>
+          <li>On a Synology NAS, the message about the data folder names the right place on DSM 7.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.5.0" date="2026-11-02">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.5 to 1.8 and installs HyperDrop server 1.6.0.</li>
+          <li>A new icon, and the window in the apps' black-and-white look.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.4.0" date="2026-10-30">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.4 to 1.6 and installs HyperDrop server 1.5.0.</li>
+          <li>A server it sets up runs its updater in a systemd sandbox wherever a test proves it works on that machine, and otherwise as before.</li>
+          <li>Claiming a free name and the Automatic updates switch ask an administrator who uses two-factor for a fresh authenticator code, in Server Management's own window or on the terminal, as servers from 1.5 on require.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.3.0" date="2026-10-29">
+      <description>
+        <ul>
+          <li>Works with HyperDrop servers 1.3 to 1.5 and installs HyperDrop server 1.4.0: signing in to a server and its Automatic updates switch accept a 1.4 server.</li>
+          <li>Claiming a free name and the Automatic updates switch confirm with the administrator password it already holds, which servers from 1.3 on ask for.</li>
+          <li>A server it sets up checks the folder it stages a download in right after creating it, refuses a setting that holds a line break, and installs an update only when the binary's own version is the one its signature names.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.2.0" date="2026-10-26">
+      <description>
+        <ul>
+          <li>A server it sets up runs as its own hyperdrop account with the system's control sockets out of its reach, and keeps the previous server to go back to when an update does not start.</li>
+          <li>Installs HyperDrop server 1.2.0, which adds HyperDrop in your browser.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-10-24">
+      <description>
+        <ul>
+          <li>Setting up a server asks whether it should install updates automatically, unticked by default; Automatic updates… on a server's row turns them on or off later, signed in as an administrator or over the server's SSH login.</li>
+          <li>Installs HyperDrop server 1.1.1.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.0.1" date="2026-10-22">
+      <description>
+        <p>The Synology guide names the fields of the new install wizard.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-10-21">
+      <description>
+        <p>Initial release.</p>
+      </description>
+    </release>
+  </releases>
+  <screenshots>
+    <screenshot type="default">
+      <image type="source">https://gethyperdrop.com/downloads/server-management/linux-welcome.png</image>
+      <caption>Choosing how to set up a server</caption>
+    </screenshot>
+  </screenshots>
+</component>

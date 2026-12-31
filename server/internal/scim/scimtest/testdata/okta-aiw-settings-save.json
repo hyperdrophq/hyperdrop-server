@@ -1,0 +1,16 @@
+{
+  "name": "okta-aiw-settings-save",
+  "source": "What Okta sends when an administrator saves the provisioning settings. Okta, \"SCIM 2.0 Protocol Reference\" (https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/, last updated 2026-09-18), \"Create users\": after the Create User section is enabled and saved, \"Okta makes two requests to your SCIM server\": GET /Users?startIndex=1&count=2 and GET /Groups?startIndex=1&count=100; \"The query parameters that Okta sends at this point are always constant.\" \"If [the Import Groups] checkbox is selected, Okta makes two API calls ... If the checkbox isn't selected, only the call to /Users is made.\" Not documented: the answers Okta expects; the scene expects 200 with a list, as the page's other list requests do.",
+  "steps": [
+    {
+      "method": "GET",
+      "path": "/Users?startIndex=1&count=2",
+      "want": 200
+    },
+    {
+      "method": "GET",
+      "path": "/Groups?startIndex=1&count=100",
+      "want": 200
+    }
+  ]
+}
