@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in the server, the Synology package, the installer or Server Management does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problem?** Do not open an issue. Report it privately, as
+        [SECURITY.md](https://github.com/hyperdrophq/hyperdrop-server/blob/main/SECURITY.md) describes.
+
+        Problems with the Mac, Windows, Linux, iPhone, Android and web apps are welcome here too.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: Steps that show it help most.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: In a computer app, About HyperDrop, Copy for a Bug Report. Or `curl https://<your server>/api/health`.
+      placeholder: "1.19.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is the server installed?
+      options:
+        - Linux, one-line installer
+        - Linux, Server Management
+        - Synology package, DSM 7
+        - Synology package, DSM 6.2
+        - Docker, built from the Dockerfile
+        - Built from source
+        - Not about a server
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: App or browser, with its version
+      placeholder: "HyperDrop for Mac 1.19.0, or Firefox on Windows 11"
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        On Linux, `journalctl -u hyperdrop -n 100`. **Remove your domain, share links, usernames and
+        IP addresses first**: an issue is public, and a share link opens the share.
+      render: text

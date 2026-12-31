@@ -1,0 +1,2535 @@
+{
+  "accessActions": [
+    "share-opened",
+    "file-viewed",
+    "file-downloaded",
+    "zip-downloaded",
+    "password-passed",
+    "password-wrong",
+    "inbox-upload",
+    "live-relayed",
+    "visits-counted"
+  ],
+  "cases": [
+    {
+      "action": "sign-in",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sign-in",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sign-in",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sign-in",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sign-in",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sign-in-refused",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sign-in-refused",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sign-in-refused",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sign-in-refused",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sign-in-refused",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "step-up-refused",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "step-up-refused",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "step-up-refused",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "step-up-refused",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "step-up-refused",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sign-out",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sign-out",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sign-out",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sign-out",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sign-out",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "device-revoked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "device-revoked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "device-revoked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "device-revoked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "device-revoked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "password-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-reset",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-reset",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "password-reset",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-reset",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-reset",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "two-factor-on",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "two-factor-on",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "two-factor-on",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "two-factor-on",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "two-factor-on",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "two-factor-off",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "two-factor-off",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "two-factor-off",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "two-factor-off",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "two-factor-off",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "two-factor-reset",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "two-factor-reset",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "two-factor-reset",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "two-factor-reset",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "two-factor-reset",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "recovery-code-used",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "recovery-code-used",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "recovery-code-used",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "recovery-code-used",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "recovery-code-used",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "elevation",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "elevation",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "elevation",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "elevation",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "elevation",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "two-factor-replaced",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "two-factor-replaced",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "two-factor-replaced",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "two-factor-replaced",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "two-factor-replaced",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "recovery-codes-renewed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "recovery-codes-renewed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "recovery-codes-renewed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "recovery-codes-renewed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "recovery-codes-renewed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "audit-gap",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "audit-gap",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "audit-gap",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "audit-gap",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "audit-gap",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "user-created",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "user-created",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "user-created",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "user-created",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "user-created",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "user-edited",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "user-edited",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "user-edited",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "user-edited",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "user-edited",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "user-deleted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "user-deleted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "user-deleted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "user-deleted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "user-deleted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "role-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "role-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "role-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "role-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "role-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sign-in-off",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sign-in-off",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sign-in-off",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sign-in-off",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sign-in-off",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sign-in-on",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sign-in-on",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sign-in-on",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sign-in-on",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sign-in-on",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-created",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-created",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-created",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-created",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-created",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-renamed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-renamed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-renamed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-renamed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-renamed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-deleted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-deleted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-deleted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-deleted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-deleted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-member-added",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-member-added",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-member-added",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-member-added",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-member-added",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-member-removed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-member-removed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-member-removed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-member-removed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-member-removed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-follows",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-follows",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-follows",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-follows",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-follows",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-created",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-created",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-created",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-created",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-created",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-credentials",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-credentials",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-credentials",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-credentials",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-credentials",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-enabled",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-enabled",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-enabled",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-enabled",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-enabled",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-disabled",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-disabled",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-disabled",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-disabled",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-disabled",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-deleted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-deleted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-deleted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-deleted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-deleted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-setting",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-setting",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-setting",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-setting",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-setting",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "identity-linked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "identity-linked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "identity-linked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "identity-linked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "identity-linked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "identity-unlinked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "identity-unlinked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "identity-unlinked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "identity-unlinked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "identity-unlinked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "setting-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "setting-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "setting-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "setting-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "setting-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sharing-paused",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sharing-paused",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sharing-paused",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sharing-paused",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sharing-paused",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "sharing-resumed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "sharing-resumed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "sharing-resumed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "sharing-resumed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "sharing-resumed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "domain-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "domain-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "domain-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "domain-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "domain-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "server-updated",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "server-updated",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "server-updated",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "server-updated",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "server-updated",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "source-roots-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "source-roots-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "source-roots-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "source-roots-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "source-roots-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "audit-on",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "audit-on",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "audit-on",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "audit-on",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "audit-on",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "audit-off",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "audit-off",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "audit-off",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "audit-off",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "audit-off",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "audit-retention",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "audit-retention",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "audit-retention",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "audit-retention",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "audit-retention",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "audit-exported",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "audit-exported",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "audit-exported",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "audit-exported",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "audit-exported",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-adopted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-adopted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-adopted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-adopted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-adopted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-discarded",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-discarded",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-discarded",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-discarded",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-credentials-discarded",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-tested",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-tested",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-tested",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-tested",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-tested",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-setup-link",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-setup-link",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-setup-link",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-setup-link",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-setup-link",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-pick-added",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-pick-added",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-pick-added",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-pick-added",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-pick-added",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-pick-removed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-pick-removed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-pick-removed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-pick-removed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-pick-removed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-pick-messaged",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-pick-messaged",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-pick-messaged",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-pick-messaged",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-pick-messaged",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-unlocked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-unlocked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-unlocked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-unlocked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-unlocked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "login-locked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "login-locked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "login-locked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "login-locked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "login-locked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "company-sign-out-all",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "company-sign-out-all",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "company-sign-out-all",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "company-sign-out-all",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "company-sign-out-all",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "scim-token-minted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "scim-token-revoked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "member-left",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "member-left",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "member-left",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "member-left",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "member-left",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "member-returned",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "member-returned",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "member-returned",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "member-returned",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "member-returned",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "account-provisioned",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "account-provisioned",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "account-provisioned",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "account-provisioned",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "account-provisioned",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "group-synced",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "group-synced",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "group-synced",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "group-synced",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "group-synced",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-deleted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "share-deleted",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "share-deleted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "share-deleted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "share-deleted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-renamed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "share-renamed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "share-renamed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "share-renamed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "share-renamed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "links-on",
+      "actorKind": "user",
+      "outside": true
+    },
+    {
+      "action": "links-on",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "links-on",
+      "actorKind": "operator",
+      "outside": true
+    },
+    {
+      "action": "links-on",
+      "actorKind": "system",
+      "outside": true
+    },
+    {
+      "action": "links-on",
+      "actorKind": "directory",
+      "outside": true
+    },
+    {
+      "action": "links-off",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "links-off",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "links-off",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "links-off",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "links-off",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-set",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-set",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "password-set",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-set",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-set",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-cleared",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-cleared",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "password-cleared",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-cleared",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-cleared",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "expiry-set",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "expiry-set",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "expiry-set",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "expiry-set",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "expiry-set",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "opens-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "opens-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "opens-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "opens-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "opens-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-added",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-added",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "file-added",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-added",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-added",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-replaced",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-replaced",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "file-replaced",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-replaced",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-replaced",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-removed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-removed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "file-removed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-removed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-removed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-moved",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-moved",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "file-moved",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-moved",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-moved",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "owner-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "owner-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "owner-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "owner-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "owner-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "grant-added",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "grant-added",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "grant-added",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "grant-added",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "grant-added",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "grant-changed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "grant-changed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "grant-changed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "grant-changed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "grant-changed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "grant-removed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "grant-removed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "grant-removed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "grant-removed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "grant-removed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-link-minted",
+      "actorKind": "user",
+      "outside": true
+    },
+    {
+      "action": "file-link-minted",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "file-link-minted",
+      "actorKind": "operator",
+      "outside": true
+    },
+    {
+      "action": "file-link-minted",
+      "actorKind": "system",
+      "outside": true
+    },
+    {
+      "action": "file-link-minted",
+      "actorKind": "directory",
+      "outside": true
+    },
+    {
+      "action": "file-link-revoked",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-link-revoked",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "file-link-revoked",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-link-revoked",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-link-revoked",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "inbox-created",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "inbox-created",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "inbox-created",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "inbox-created",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "inbox-created",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "inbox-closed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "inbox-closed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "inbox-closed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "inbox-closed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "inbox-closed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "inbox-reopened",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "inbox-reopened",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "inbox-reopened",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "inbox-reopened",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "inbox-reopened",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-duplicated",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "share-duplicated",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "share-duplicated",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "share-duplicated",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "share-duplicated",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "source-added",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "source-added",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "source-added",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "source-added",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "source-added",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "source-removed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "source-removed",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "source-removed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "source-removed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "source-removed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "linked-hidden",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "visitor",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "linked-shown",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-opened",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "share-opened",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "share-opened",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "share-opened",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "share-opened",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-viewed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-viewed",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "file-viewed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-viewed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-viewed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "file-downloaded",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "file-downloaded",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "file-downloaded",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "file-downloaded",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "file-downloaded",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "zip-downloaded",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "zip-downloaded",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "zip-downloaded",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "zip-downloaded",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "zip-downloaded",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-passed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-passed",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "password-passed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-passed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-passed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "password-wrong",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "password-wrong",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "password-wrong",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "password-wrong",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "password-wrong",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "inbox-upload",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "inbox-upload",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "inbox-upload",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "inbox-upload",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "inbox-upload",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "live-relayed",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "live-relayed",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "live-relayed",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "live-relayed",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "live-relayed",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "user",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "visitor",
+      "outside": true
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "operator",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "system",
+      "outside": false
+    },
+    {
+      "action": "visits-counted",
+      "actorKind": "directory",
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "user",
+      "detail": {
+        "kind": "files",
+        "links": true
+      },
+      "outside": true
+    },
+    {
+      "action": "share-created",
+      "actorKind": "user",
+      "detail": {
+        "kind": "files",
+        "links": false
+      },
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "visitor",
+      "detail": {
+        "kind": "files",
+        "links": true
+      },
+      "outside": true
+    },
+    {
+      "action": "share-created",
+      "actorKind": "visitor",
+      "detail": {
+        "kind": "files",
+        "links": false
+      },
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "operator",
+      "detail": {
+        "kind": "files",
+        "links": true
+      },
+      "outside": true
+    },
+    {
+      "action": "share-created",
+      "actorKind": "operator",
+      "detail": {
+        "kind": "files",
+        "links": false
+      },
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "system",
+      "detail": {
+        "kind": "files",
+        "links": true
+      },
+      "outside": true
+    },
+    {
+      "action": "share-created",
+      "actorKind": "system",
+      "detail": {
+        "kind": "files",
+        "links": false
+      },
+      "outside": false
+    },
+    {
+      "action": "share-created",
+      "actorKind": "directory",
+      "detail": {
+        "kind": "files",
+        "links": true
+      },
+      "outside": true
+    },
+    {
+      "action": "share-created",
+      "actorKind": "directory",
+      "detail": {
+        "kind": "files",
+        "links": false
+      },
+      "outside": false
+    },
+    {
+      "action": "an-unknown-action",
+      "actorKind": "visitor",
+      "outside": false
+    }
+  ]
+}
