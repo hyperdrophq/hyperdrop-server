@@ -716,7 +716,7 @@ func (f *FS) RenameLocked(id, from, to string) error {
 		}
 		for d, inside := range dirs {
 			if inside {
-				syncDir(root, d)
+				_ = f.syncDir(root, d)
 			}
 		}
 	}

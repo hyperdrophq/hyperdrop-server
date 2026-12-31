@@ -70,10 +70,10 @@ func TestReachOfOneEightIsOneSixToOneTen(t *testing.T) {
 	}
 }
 
-func TestReachOfOneTenIsOneEightToOneSeventeen(t *testing.T) {
+func TestReachOfOneTenIsOneEightToOneEighteen(t *testing.T) {
 	major, lowest, highest, ok := Reach("1.10.0")
-	if !ok || major != 1 || lowest != 8 || highest != 17 {
-		t.Fatalf("Reach(1.10.0) = %d.%d..%d.%d (%v), want 1.8..1.17", major, lowest, major, highest, ok)
+	if !ok || major != 1 || lowest != 8 || highest != 18 {
+		t.Fatalf("Reach(1.10.0) = %d.%d..%d.%d (%v), want 1.8..1.18", major, lowest, major, highest, ok)
 	}
 }
 
@@ -85,7 +85,7 @@ func TestAcceptsLeavesANewerServerToTheServer(t *testing.T) {
 		client, server string
 		want           Verdict
 	}{
-		{"1.10.0", "1.18.0", OK}, {"1.10.0", "1.40.2", OK}, {"1.10.0", "1.17.0", OK},
+		{"1.10.0", "1.19.0", OK}, {"1.10.0", "1.40.2", OK}, {"1.10.0", "1.18.0", OK},
 		{"1.10.0", "1.7.0", ServerOutdated}, {"1.10.0", "2.0.0", ClientOutdated},
 		{"1.9.0", "1.12.0", ClientOutdated}, {"1.6.4", "1.9.0", ClientOutdated},
 		{"2.1.0", "2.30.0", OK}, {"1.10.0", "x", Unknown},

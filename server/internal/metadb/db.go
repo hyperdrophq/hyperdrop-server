@@ -104,9 +104,6 @@ type OpenStats struct {
 	PriorRun  string
 	Run       string
 	Exclusive bool
-	// Contended is whether another process held the serving lock: a server
-	// is live on this data directory.
-	Contended bool
 	Checked   bool
 	Check     time.Duration
 	Recovered string
@@ -138,7 +135,8 @@ func dsn(path string, immediate bool) string {
 // damaged file with the newest good backup; a check that passes removes
 // CheckOwedFile. It reads the volume secret, creating it on a fresh volume,
 // and seals every second-factor secret a row holds in plaintext
-// (totpseal.go). It is what the serving process calls. It first takes the
+// (totpseal.go). It is what the serving process calls, and
+// it answers ErrServing while another one serves the directory. It first takes the
 // record the data directory holds (CleanCloseFile, removing it) and decides
 // from it what the open owes (planOpen): a clean close that still describes
 // the file spares the check, and the boot repairs too when this build's
@@ -178,13 +176,15 @@ func open(dataDir string, serving bool) (*DB, error) {
 	}
 	// The lock is taken before the record: a process that holds it knows
 	// no other serving open took or wrote a record since.
-	lock, locked := lockServing(dataDir)
+	lock, locked, err := awaitServingLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	if locked == lockHeld && volumeOnNetworkFS(dataDir) {
 		// The lock still keeps a second server of this machine out.
 		locked = lockShared
 	}
 	stats.Exclusive = locked == lockHeld
-	stats.Contended = locked == lockBusy
 	handed := false
 	defer func() {
 		if !handed {

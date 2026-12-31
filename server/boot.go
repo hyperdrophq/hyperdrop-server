@@ -225,7 +225,7 @@ func bootPass(db *metadb.DB, store *sharefs.FS) bootSweep {
 	// So is an upload a stop cut short while it replaced a file, before the
 	// sweep of parts/ takes the bytes it kept. bootPublishes has set how the
 	// database spells paths.
-	unsettled, err := housekeep.FinishReplacements(db, store, st.Contended)
+	unsettled, err := housekeep.FinishReplacements(db, store)
 	if err != nil {
 		log.Fatalf("reading the replace records: %v", err)
 	}

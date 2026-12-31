@@ -97,8 +97,8 @@ func TestClaudeCodeCandidatePaths(t *testing.T) {
 	for _, candidate := range []func(e Env) string{
 		func(e Env) string { return filepath.Join(e.Home, ".claude", "local", "claude") },
 		func(e Env) string { return filepath.Join(e.Home, ".local", "bin", "claude") },
-		func(e Env) string { return filepath.Join(e.sysRoot, "opt", "homebrew", "bin", "claude") },
-		func(e Env) string { return filepath.Join(e.sysRoot, "usr", "local", "bin", "claude") },
+		func(e Env) string { return filepath.Join(e.SysRoot, "opt", "homebrew", "bin", "claude") },
+		func(e Env) string { return filepath.Join(e.SysRoot, "usr", "local", "bin", "claude") },
 	} {
 		e, rec := testEnv(t)
 		path := candidate(e)

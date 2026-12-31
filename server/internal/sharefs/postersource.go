@@ -15,14 +15,14 @@ const posterSourceFileName = "poster.slug"
 // from, so a public card can withhold the poster once that entry stops being
 // shown. "" removes the note: the poster names no entry. The caller holds the
 // poster lock and has validated the slug.
-func writePosterSource(root *os.Root, slug string) error {
+func (f *FS) writePosterSource(root *os.Root, slug string) error {
 	if slug == "" {
 		if err := root.Remove(posterSourceFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	return replaceFile(root, posterSourceFileName, []byte(slug), false)
+	return f.replaceFile(root, posterSourceFileName, []byte(slug), false)
 }
 
 // PosterSource returns the slug of the entry the stored poster was taken

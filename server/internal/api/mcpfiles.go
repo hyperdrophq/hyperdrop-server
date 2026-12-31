@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"hyperdrop/core/mcpshare"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -62,7 +63,8 @@ func replaceContentSchema(upload bool) map[string]any {
 		"id":          str("Existing share id"),
 		"path":        str("Exact path inside the share, from show_share"),
 		"text":        str("Complete replacement text in UTF-8, up to 4 MiB"),
-		"base_sha256": str(descBase),
+		"base_sha256": str(mcpshare.BaseSHA256),
+		"overwrite":   flag(mcpshare.Overwrite),
 	}
 	if !upload {
 		return obj(props, "id", "path", "text")
@@ -83,7 +85,7 @@ func replaceContentSchema(upload bool) map[string]any {
 
 func replaceContentTool() mcpTool {
 	return mcpTool{name: replaceContentName, title: "Replace one file's contents", destructive: true,
-		description: "Replace the entire contents of an existing stored file (up to 4 MiB). Keep its name, links and sibling files. Supply literal text, or a file if the client supports uploads. If you made the text from read_file, send the sha256 it gave as base_sha256, so a change someone made since is not lost. To change a piece, use edit_file. Use edit_text for notes. Confirm the exact target first.",
+		description: "Replace the entire contents of an existing stored file (up to 4 MiB). Keep its name, links and sibling files. Supply literal text, or a file if the client supports uploads. Send the sha256 read_file or peek_files gave as base_sha256: a file changed since is refused, so nobody's change is lost. To change a piece, use edit_file. Use edit_text for notes. Confirm the exact target first.",
 		schema:      replaceContentSchema(false), run: runReplaceContent}
 }
 
@@ -99,11 +101,12 @@ type fileInput struct {
 }
 
 type contentArgs struct {
-	ID   string     `json:"id"`
-	Path string     `json:"path"`
-	Text *string    `json:"text,omitempty"`
-	File *fileInput `json:"file,omitempty"`
-	Base *string    `json:"base_sha256,omitempty"`
+	ID        string     `json:"id"`
+	Path      string     `json:"path"`
+	Text      *string    `json:"text,omitempty"`
+	File      *fileInput `json:"file,omitempty"`
+	Base      *string    `json:"base_sha256,omitempty"`
+	Overwrite bool       `json:"overwrite,omitempty"`
 }
 
 func (f *fileInput) validate() error {
@@ -193,7 +196,7 @@ func runReplaceContent(c *mcpCall, args []byte) (any, error) {
 			return nil, err
 		}
 	}
-	base, err := givenBase(in.Base)
+	base, err := mcpshare.ReplacedVersion(in.Base, in.Overwrite)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +208,7 @@ func runReplaceContent(c *mcpCall, args []byte) (any, error) {
 		return c.replaceContent(in.ID, target.Path, []byte(*in.Text), base)
 	}
 	if base != "" && base != target.SHA256 {
-		return nil, errBaseStale
+		return nil, mcpshare.ErrStale
 	}
 	if *in.File.Size == 0 {
 		if !in.File.matches(nil) {

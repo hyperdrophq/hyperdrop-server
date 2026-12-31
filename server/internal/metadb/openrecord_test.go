@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -508,69 +510,105 @@ func TestEveryEarlierGenerationNamesWhatItLacks(t *testing.T) {
 	}
 }
 
-// A server that starts while another serves the data directory cannot take
-// the serving lock: it checks and repairs in full, takes the record it
-// finds and leaves none, so whichever of the two stops last, and however,
-// the next start trusts nothing either of them left.
-func TestASecondServerOnTheDirectoryLeavesNothingToTrust(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		stops func(t *testing.T, first, second *DB)
-	}{
-		{"both stop without closing", func(t *testing.T, first, second *DB) {
-			first.StopWithoutClosing()
-			second.StopWithoutClosing()
-		}},
-		{"the second closes, then the first closes cleanly", func(t *testing.T, first, second *DB) {
-			if recorded, err := second.CloseClean(nil); err != nil || recorded {
-				t.Fatalf("the second server's CloseClean = %v, %v, want no record", recorded, err)
-			}
-			if recorded, err := first.CloseClean(nil); err != nil || recorded {
-				t.Fatalf("the first server's CloseClean = %v, %v, want no record: another server wrote the volume", recorded, err)
-			}
-		}},
-		{"the first stops without closing, then the second closes cleanly", func(t *testing.T, first, second *DB) {
-			first.StopWithoutClosing()
-			if err := first.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if recorded, err := second.CloseClean(nil); err != nil || recorded {
-				t.Fatalf("the second server's CloseClean = %v, %v, want no record", recorded, err)
-			}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			v := writeCleanVolume(t)
-			first, err := Open(v.dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { first.Close() })
-			if st := first.OpenStats(); !st.Exclusive {
-				t.Fatalf("the first server's OpenStats = %+v, want the serving lock held", st)
-			}
-			second, err := Open(v.dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { second.Close() })
-			if st := second.OpenStats(); st.Exclusive || !st.Checked || st.Distrust != distrustBusy || st.PriorRun != "" {
-				t.Fatalf("the second server's OpenStats = %+v, want checked for %q", st, distrustBusy)
-			}
-			if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
-				t.Fatalf("a record stands while two servers serve: %v", err)
-			}
-			c.stops(t, first, second)
-			third, err := Open(v.dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer third.Close()
-			if st := third.OpenStats(); !st.Exclusive || !st.Checked || st.Trusted || st.Skipped != "" || st.PriorRun != "" {
-				t.Fatalf("the next start's OpenStats = %+v, want the lock held and the file checked", st)
-			}
-		})
+// shortServingWait makes an open that finds the serving lock held give up
+// after d.
+func shortServingWait(t *testing.T, d time.Duration) {
+	known := servingLockWait
+	t.Cleanup(func() { servingLockWait = known })
+	servingLockWait = d
+}
+
+// A server that starts while another serves the data directory is refused
+// before it touches anything there: the first server's record stands, and
+// its own clean close is still the next start's to trust.
+func TestASecondServerOnTheDirectoryIsRefused(t *testing.T) {
+	shortServingWait(t, 50*time.Millisecond)
+	v := writeCleanVolume(t)
+	first, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { first.Close() })
+	record, err := os.ReadFile(v.record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(v.dir)
+	if err == nil {
+		second.Close()
+	}
+	if !errors.Is(err, ErrServing) {
+		t.Fatalf("a second server's open = %v, want ErrServing", err)
+	}
+	if now, err := os.ReadFile(v.record()); err != nil || !bytes.Equal(now, record) {
+		t.Fatalf("the first server's open record changed: %s, %v", now, err)
+	}
+	if recorded, err := first.CloseClean(nil); err != nil || !recorded {
+		t.Fatalf("the first server's CloseClean = %v, %v, want a record", recorded, err)
+	}
+	next, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if st := next.OpenStats(); !st.Trusted {
+		t.Fatalf("the next start's OpenStats = %+v, want the clean close trusted", st)
+	}
+}
+
+// A server started while the one it replaces is still stopping waits for it.
+func TestAServerWaitsForTheOneItReplacesToStop(t *testing.T) {
+	shortServingWait(t, 10*time.Second)
+	v := writeCleanVolume(t)
+	first, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { _, _ = first.CloseClean(nil) })
+	next, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if st := next.OpenStats(); !st.Exclusive || !st.Trusted {
+		t.Fatalf("OpenStats = %+v, want the lock held and the clean close trusted", st)
+	}
+}
+
+// A lock file that is there and cannot be opened may be held, so the open is
+// refused rather than taken for a system without locks.
+func TestALockFileThatCannotBeOpenedRefusesTheOpen(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("a mode keeps no open out here")
+	}
+	v := writeCleanVolume(t)
+	path := filepath.Join(v.dir, ServingLockFile)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o600) })
+	if db, err := Open(v.dir); !errors.Is(err, os.ErrPermission) {
+		if err == nil {
+			db.Close()
+		}
+		t.Fatalf("Open = %v, want the lock file's error", err)
+	}
+}
+
+// The operator subcommands open the database beside the serving process.
+func TestAnOperatorOpensTheDatabaseBesideTheServer(t *testing.T) {
+	shortServingWait(t, 0)
+	v := writeCleanVolume(t)
+	db, err := Open(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	op, err := OpenAsIs(v.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Close()
 }
 
 // Where the serving lock cannot be had at all, an open leaves no open
@@ -579,7 +617,7 @@ func TestWithoutAServingLockNoOpenRecordIsLeftOrTrusted(t *testing.T) {
 	v, _ := crashedVolume(t)
 	known := lockServing
 	t.Cleanup(func() { lockServing = known })
-	lockServing = func(string) (*os.File, lockState) { return nil, lockUnsupported }
+	lockServing = func(string) (*os.File, lockState, error) { return nil, lockUnsupported, nil }
 	db, err := Open(v.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -637,15 +675,6 @@ func TestTheOpenRecordNamesTheFilesItIsBoundTo(t *testing.T) {
 	if rec.Open.List == nil || rec.Open.List.Name != "stage-shares" || rec.Open.List.Ino != inodeOf(list) || rec.Open.Run != db.OpenStats().Run {
 		t.Fatalf("open record %+v, list %+v: want the list's name and inode beside this open's run", rec.Open, rec.Open.List)
 	}
-	second, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Close()
-	second.NoteStageList(list)
-	if _, err := os.Stat(filepath.Join(dir, CleanCloseFile)); !os.IsNotExist(err) {
-		t.Fatalf("an open without the serving lock left a record: %v", err)
-	}
 }
 
 // On a filesystem another machine can mount, the serving lock proves
@@ -668,13 +697,12 @@ func TestOnANetworkFilesystemNoOpenRecordIsLeftOrTrusted(t *testing.T) {
 	if _, err := os.Stat(v.record()); !os.IsNotExist(err) {
 		t.Fatalf("an open on a network filesystem left a record: %v", err)
 	}
-	second, err := Open(v.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { second.Close() })
-	if st := second.OpenStats(); st.Distrust != distrustBusy {
-		t.Fatalf("a second local server's OpenStats = %+v, want %q", st, distrustBusy)
+	shortServingWait(t, 0)
+	if second, err := Open(v.dir); !errors.Is(err, ErrServing) {
+		if err == nil {
+			second.Close()
+		}
+		t.Fatalf("a second local server's open = %v, want ErrServing", err)
 	}
 }
 

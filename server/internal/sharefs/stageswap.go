@@ -163,7 +163,9 @@ func (f *FS) ReadSwapped(id string, fn func() error) error {
 // publish. The rows are already written, so a failure does not stop the
 // rest; every failure is returned. It takes no lock: it runs in
 // WithSwap's swap step, whose paths name every From, To and removed path. Running it again is safe: a
-// part already renamed into place and a file already removed are done.
+// part already renamed into place and a file already removed are done, and
+// their folders are synced again. A folder that cannot be synced is a
+// failure too: until it is, a power cut could take back what the rows name.
 // Gallery tiles are the caller's (RemoveThumb).
 func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 	if !shareid.ValidPublishID(pid) {
@@ -192,6 +194,14 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 	f.dirsChanged(id)
 	var errs []error
 	dirs := map[string]bool{}
+	placed := func(final string) {
+		dirs[filepath.Dir(final)] = true
+		for _, d := range f.createdParents(f.undurable(id, filepath.Dir(final))) {
+			if d != sharesParent {
+				dirs[d] = true
+			}
+		}
+	}
 	for _, rel := range removes {
 		if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("removing %s: %w", rel, err))
@@ -211,6 +221,8 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 				if _, err := os.Lstat(f.replacingPath(id, rn.To)); errors.Is(err, fs.ErrNotExist) {
 					f.clearUnsettled(id, rn.To)
 				}
+				// The run that renamed it may have stopped before its sync.
+				placed(final)
 				continue
 			}
 			errs = append(errs, fmt.Errorf("%w: %s is neither staged nor stored", ErrNotFound, rn.From))
@@ -229,17 +241,45 @@ func (f *FS) SwapIn(id, pid string, renames []Rename, removes []string) error {
 			continue
 		}
 		f.forgetUnsettled(id, root, rn.To)
-		dirs[filepath.Dir(final)] = true
-		for _, d := range f.createdParents(f.undurable(id, filepath.Dir(final))) {
-			if d != sharesParent {
-				dirs[d] = true
-			}
-		}
+		placed(final)
 	}
 	for d := range dirs {
-		syncDir(root, d)
+		if err := f.syncDir(root, d); err != nil {
+			errs = append(errs, f.mapDiskErr(err))
+		}
 	}
-	syncDir(root, stageRel(pid))
+	if err := f.syncDir(root, stageRel(pid)); err != nil {
+		errs = append(errs, f.mapDiskErr(err))
+	}
+	return errors.Join(errs...)
+}
+
+// syncWays syncs every folder on the way to the stored files at rels, the
+// share's root included. A folder that is gone needs none.
+func (f *FS) syncWays(id string, rels []string) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dirs := map[string]bool{".": true}
+	for _, rel := range rels {
+		if !shareid.ValidRelPath(rel) {
+			return ErrBadPath
+		}
+		for d := filepath.Dir(fileRel(rel)); d != "." && d != "/"; d = filepath.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	var errs []error
+	for d := range dirs {
+		if err := f.syncDir(root, d); err != nil {
+			errs = append(errs, f.mapDiskErr(err))
+		}
+	}
 	return errors.Join(errs...)
 }
 

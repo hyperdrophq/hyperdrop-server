@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -485,34 +487,41 @@ func TestAReplacementCutShortIsSettledBeforeTheListener(t *testing.T) {
 	}
 }
 
-// A second server started on the data directory of one that serves takes
-// neither its record on trust nor its stage list for its own, and leaves
-// none: once both have stopped, the next start visits every share and
-// finds the publish the first one opened after the second one's visit.
-func TestAfterTwoServersOnOneDirectoryTheNextStartVisitsEveryShare(t *testing.T) {
+// A second server started on the data directory of one that serves is
+// refused before it changes anything, and the next start after the first one
+// crashed finds what it left.
+func TestASecondServerOnOneDirectoryIsRefusedAndChangesNothing(t *testing.T) {
 	v := newBootRecordVolume(t)
 	first, _ := v.openBooted(t)
-	list := filepath.Join(v.dir, sharefs.StageListFile)
-	kept, err := os.ReadFile(list)
-	if err != nil {
-		t.Fatal(err)
+	files := func() map[string]string {
+		held := map[string]string{}
+		for _, name := range []string{sharefs.StageListFile, metadb.CleanCloseFile} {
+			data, err := os.ReadFile(filepath.Join(v.dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[name] = string(data)
+		}
+		return held
 	}
-	second, sweep := v.openBooted(t)
-	if st := second.DB.OpenStats(); st.Exclusive || !st.Checked || sweep.listLater {
-		t.Fatalf("the second server's OpenStats = %+v, list later %v: want every share visited without the lock", st, sweep.listLater)
+	kept := files()
+	if second, err := metadb.Open(v.dir); !errors.Is(err, metadb.ErrServing) {
+		if err == nil {
+			second.Close()
+		}
+		t.Fatalf("the second server's open = %v, want metadb.ErrServing", err)
 	}
-	if now, err := os.ReadFile(list); err != nil || string(now) != string(kept) {
-		t.Fatalf("the second server replaced the first one's stage list: %q, %v, was %q", now, err, kept)
+	if now := files(); !maps.Equal(now, kept) {
+		t.Fatalf("the refused server changed the first one's files: %q, were %q", now, kept)
 	}
 	if err := first.FS.OpenStage(v.parted, shareid.NewPublishID(), "alice", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	// Both processes end here: nothing is closed.
+	// The process ends here: nothing is closed.
 	first.DB.StopWithoutClosing()
-	second.DB.StopWithoutClosing()
-	third, sweep := v.openBooted(t)
-	if st := third.DB.OpenStats(); !st.Exclusive || !st.Checked || st.PriorRun != "" || sweep.listLater {
-		t.Fatalf("the next start's OpenStats = %+v, list later %v: want the file checked and every share visited", st, sweep.listLater)
+	third, _ := v.openBooted(t)
+	if st := third.DB.OpenStats(); !st.Exclusive {
+		t.Fatalf("the next start's OpenStats = %+v, want the lock held", st)
 	}
 	if n := third.FS.OpenPublishes("alice"); n != 2 {
 		t.Fatalf("alice has %d open publishes, want the recorded one and the first server's later one", n)

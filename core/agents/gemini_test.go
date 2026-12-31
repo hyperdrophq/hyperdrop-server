@@ -52,8 +52,8 @@ func TestGeminiDisconnect(t *testing.T) {
 
 func TestGeminiCandidatePaths(t *testing.T) {
 	for _, candidate := range []func(e Env) string{
-		func(e Env) string { return filepath.Join(e.sysRoot, "opt", "homebrew", "bin", "gemini") },
-		func(e Env) string { return filepath.Join(e.sysRoot, "usr", "local", "bin", "gemini") },
+		func(e Env) string { return filepath.Join(e.SysRoot, "opt", "homebrew", "bin", "gemini") },
+		func(e Env) string { return filepath.Join(e.SysRoot, "usr", "local", "bin", "gemini") },
 		func(e Env) string { return filepath.Join(e.Home, ".local", "bin", "gemini") },
 	} {
 		e, _ := testEnv(t)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,8 @@ type JournalRows struct {
 }
 
 // WriteJournal writes publish pid's commit journal durably, the file and
-// its directory synced. It takes no lock: it runs inside WithSwap.
+// its directory synced. One without the rows mark that fails leaves no
+// journal. It takes no lock: it runs inside WithSwap.
 // ErrNoStage when the publish is not open.
 func (f *FS) WriteJournal(id, pid string, j Journal) error {
 	if !shareid.ValidPublishID(pid) {
@@ -59,10 +61,71 @@ func (f *FS) WriteJournal(id, pid string, j Journal) error {
 		return err
 	}
 	defer root.Close()
-	if err := replaceFile(root, filepath.Join(stageRel(pid), journalName), data, true); err != nil {
+	if err := f.replaceFile(root, filepath.Join(stageRel(pid), journalName), data, true); err != nil {
+		if j.Rows == nil {
+			// No row is written without its journal, and one left here
+			// would hold the publish.
+			root.Remove(filepath.Join(stageRel(pid), journalName))
+		}
 		return f.mapDiskErr(err)
 	}
 	return nil
+}
+
+// OweJournal keeps, in memory, the marked journal j of a commit whose rows
+// are written and whose mark could not be: WriteOwedJournals writes it.
+func (f *FS) OweJournal(id, pid string, j Journal) {
+	f.owedMu.Lock()
+	defer f.owedMu.Unlock()
+	if f.owed == nil {
+		f.owed = map[owedKey]Journal{}
+	}
+	f.owed[owedKey{id, pid}] = j
+}
+
+// WriteOwedJournals writes every owed mark over its publish's unmarked
+// journal, under the commit's locks. One that fails stays owed; one whose
+// journal is gone or marked is owed no more.
+func (f *FS) WriteOwedJournals() error {
+	f.owedMu.Lock()
+	owed := maps.Clone(f.owed)
+	f.owedMu.Unlock()
+	var errs []error
+	for k, j := range owed {
+		err := f.WithSwap(k.id, j.paths(), func() error { return nil }, func() error {
+			now, held, err := f.ReadJournal(k.id, k.pid)
+			if errors.Is(err, ErrNotFound) || err == nil && (!held || now.Rows != nil) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return f.WriteJournal(k.id, k.pid, j)
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: marking its journal: %w", k.id, k.pid, err))
+			continue
+		}
+		f.owedMu.Lock()
+		delete(f.owed, k)
+		f.owedMu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
+// owedKey names the publish an owed mark is for.
+type owedKey struct{ id, pid string }
+
+// paths is every path the journal names, its Rows' included.
+func (j Journal) paths() []string {
+	paths := append(append([]string{}, j.Files...), j.Delete...)
+	if j.Rows != nil {
+		for _, rn := range j.Rows.Renames {
+			paths = append(paths, rn.From, rn.To)
+		}
+		paths = append(paths, j.Rows.Deleted...)
+	}
+	return paths
 }
 
 // ReadJournal reads publish pid's commit journal, false when it has none.
@@ -104,8 +167,7 @@ func (f *FS) RemoveJournal(id, pid string) error {
 	if err := root.Remove(filepath.Join(stageRel(pid), journalName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	syncDir(root, stageRel(pid))
-	return nil
+	return f.syncDir(root, stageRel(pid))
 }
 
 // JournalOverlaps reports whether a commit journal remaining in an open

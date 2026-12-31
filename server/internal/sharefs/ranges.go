@@ -2,8 +2,12 @@ package sharefs
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Range is one half-open byte range [Start, End) of a ranged upload. On the
@@ -140,20 +144,21 @@ func wellFormed(have []Range, total int64) bool {
 	return true
 }
 
-func writeRanges(r *os.Root, part string, st rangesState) error {
+func (f *FS) writeRanges(r *os.Root, part string, st rangesState) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	return replaceFile(r, part+partRangesExt, data, true)
+	return f.replaceFile(r, part+partRangesExt, data, true)
 }
 
 // replaceFile replaces rel with data through a temporary file renamed over
 // it, so a reader never sees a partial file. durable adds the syncs that
 // keep the new content across a power cut: the temporary file before its
 // rename and the directory after it. A failed write or rename removes the
-// temporary file.
-func replaceFile(r *os.Root, rel string, data []byte, durable bool) error {
+// temporary file; a directory that cannot be synced is an error with rel
+// already holding data.
+func (f *FS) replaceFile(r *os.Root, rel string, data []byte, durable bool) error {
 	tmp := rel + ".tmp"
 	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -174,17 +179,20 @@ func replaceFile(r *os.Root, rel string, data []byte, durable bool) error {
 		return err
 	}
 	if durable {
-		syncDir(r, filepath.Dir(rel))
+		return f.syncDir(r, filepath.Dir(rel))
 	}
 	return nil
 }
 
 // syncDir makes the renames into dir durable: a rename reaches the disk only
-// with its directory. A failed sync leaves a whole file either way, so it is
-// not an error.
-func syncDir(r *os.Root, dir string) {
-	if d, err := r.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
+// with its directory. A directory that is gone holds none, and a system that
+// syncs no directory (dirSyncs) answers nil.
+func (f *FS) syncDir(r *os.Root, dir string) error {
+	if !dirSyncs {
+		return nil
 	}
+	if err := f.syncParent(r, dir, (*os.File).Sync); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return fmt.Errorf("syncing %s: %w", dir, err)
+	}
+	return nil
 }

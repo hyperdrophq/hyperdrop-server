@@ -62,8 +62,8 @@ func FinishPublishes(db *metadb.DB, fs *sharefs.FS) (finished, reopened int, err
 // FinishReplacements settles every commit a stop cut short while it replaced
 // a file (sharefs.FS.FinishReplacements), by the committed row at its path
 // as the share spells it. The boot runs it before the listener starts.
-func FinishReplacements(db *metadb.DB, fs *sharefs.FS, contended bool) (err, fatal error) {
-	return fs.FinishReplacements(db.CommittedSHA, contended)
+func FinishReplacements(db *metadb.DB, fs *sharefs.FS) (err, fatal error) {
+	return fs.FinishReplacements(db.CommittedSHA)
 }
 
 // errPartUnread keeps a journal whose staged part is there and could not be
@@ -78,14 +78,18 @@ var errJournalSettled = errors.New("the journal is settled")
 // written and whose renames failed: each open publish whose journal
 // carries the rows mark is settled as the boot pass settles it
 // (sharefs.FinishPublish, under the commit's own locks, markedVerdict
-// path by path). A journal without the mark is a commit still running, or
+// path by path), a mark the commit could not write among them
+// (sharefs.WriteOwedJournals). A journal without the mark is a commit still running, or
 // one only the boot pass can judge, and is left alone; the mark is read
 // again under the locks, so a commit finished meanwhile is not counted. A
 // rename that fails again leaves the journal for the next pass. It answers
 // how many commits it finished.
 func RetryPublishes(db *metadb.DB, fs *sharefs.FS) (int, error) {
-	journals, _, err := fs.Journals()
 	var errs []error
+	if err := fs.WriteOwedJournals(); err != nil {
+		errs = append(errs, err)
+	}
+	journals, _, err := fs.Journals()
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -178,7 +182,8 @@ func publishVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, j sharefs.Jou
 // pass or a restart finished it).
 // A staged part is renamed to its row's relpath only where that row still
 // carries the part's size and sha256; elsewhere a later write superseded
-// it, and it goes with the stage. A part already renamed needs nothing. A
+// it, and it goes with the stage. A part already renamed, and a file already removed,
+// need only their folders synced (Done). A
 // deleted path's bytes are removed only where no row stands at that path
 // now (looked up under the share's spelling, so a later upload under
 // another case keeps its bytes on a volume that folds case) and a stored
@@ -190,6 +195,7 @@ func markedVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, rows sharefs.J
 	for _, rn := range rows.Renames {
 		s, staged := fs.StagedFile(id, pid, rn.From)
 		if !staged && fs.StagedGone(id, pid, rn.From) {
+			d.Done = append(d.Done, rn.To)
 			continue
 		}
 		row, err := db.File(id, rn.To)
@@ -223,6 +229,7 @@ func markedVerdict(db *metadb.DB, fs *sharefs.FS, id, pid string, rows sharefs.J
 			return sharefs.JournalDecision{}, err
 		}
 		if _, err := fs.Stat(id, p); err != nil {
+			d.Done = append(d.Done, p)
 			continue
 		}
 		d.Removes = append(d.Removes, p)

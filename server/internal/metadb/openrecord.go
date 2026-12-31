@@ -173,14 +173,11 @@ func fullPlan() openPlan { return openPlan{check: true, owed: allRepairs} }
 
 // planOpen decides a serving open from the record it took (found false:
 // none; unreadable: one it could not read or remove) and how it stands to
-// the serving lock: an open another server holds the lock against trusts
-// nothing, and one that holds no lock trusts no open record. It fills what stats
+// the serving lock: an open that holds no lock trusts no open record. It
+// fills what stats
 // says of it: Trusted, Distrust, Skipped, Volume and PriorRun.
 func planOpen(dataDir string, rec cleanClose, found, unreadable bool, locked lockState, stats *OpenStats) openPlan {
 	switch {
-	case locked == lockBusy:
-		stats.Distrust = distrustBusy
-		return fullPlan()
 	case unreadable:
 		stats.Distrust = "record unreadable"
 		return fullPlan()

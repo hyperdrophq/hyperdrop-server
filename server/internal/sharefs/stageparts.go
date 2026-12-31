@@ -210,14 +210,14 @@ func (f *FS) recordStaged(root *os.Root, p partAt, h hash.Hash, size int64) (Sta
 	if err != nil {
 		return Staged{}, err
 	}
-	if err := replaceFile(root, p.path+partHashExt, digest, true); err != nil {
+	if err := f.replaceFile(root, p.path+partHashExt, digest, true); err != nil {
 		return Staged{}, f.mapDiskErr(err)
 	}
 	rec, err := json.Marshal(stagedRecord{Path: p.rel, Mime: mime})
 	if err != nil {
 		return Staged{}, err
 	}
-	if err := replaceFile(root, p.path+partPathExt, rec, true); err != nil {
+	if err := f.replaceFile(root, p.path+partPathExt, rec, true); err != nil {
 		return Staged{}, f.mapDiskErr(err)
 	}
 	return Staged{Path: p.rel, Size: size, SHA256: hex.EncodeToString(h.Sum(nil)), Mime: mime}, nil

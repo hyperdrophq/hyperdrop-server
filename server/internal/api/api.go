@@ -124,6 +124,12 @@ type handler struct {
 	// publishPrepared, when set, runs once a commit's journal is written,
 	// before the commit takes the share's swap lock: the tests' seam.
 	publishPrepared func(id, pid string)
+	// uploadRead, when set, runs once a chunk found its upload not committed
+	// yet, before its version is checked. For tests.
+	uploadRead func()
+	// uploadCommitted, when set, runs between an upload's commit and the
+	// transfer of the link it replaces. For tests.
+	uploadCommitted func()
 	// uploadChecked, when set, runs once an upload held to a version passed
 	// its check, before anything is staged: the tests' seam.
 	uploadChecked func()

@@ -19,7 +19,7 @@ func TestAnAIAppManagesFilesAndExpiry(t *testing.T) {
 	id := page["id"].(string)
 	args := `{"id":"` + id + `"`
 	t.Run("page", func(t *testing.T) {
-		out := call(t, "edit_page", args+`,"html":"<p>new</p>"}`)
+		out := call(t, "edit_page", args+`,"overwrite":true,"html":"<p>new</p>"}`)
 		if out["download_url"] != page["download_url"] || out["file"] != page["file"] {
 			t.Fatal(out)
 		}
@@ -60,7 +60,7 @@ func TestAnAIAppManagesFilesAndExpiry(t *testing.T) {
 	})
 	t.Run("batch", func(t *testing.T) {
 		other := call(t, "share_text", `{"name":"Other","text":"old"}`)
-		if _, refused := callTool(t, h, a, "edit_page", `{"id":"`+other["id"].(string)+`","html":"<p>no</p>"}`); !refused {
+		if _, refused := callTool(t, h, a, "edit_page", `{"id":"`+other["id"].(string)+`","overwrite":true,"html":"<p>no</p>"}`); !refused {
 			t.Fatal("edited a note as HTML")
 		}
 		ids := `{"ids":["` + other["id"].(string) + `","missing"]`
@@ -124,7 +124,7 @@ func TestAnAIAppManagesPeople(t *testing.T) {
 	}
 	note := call(t, "share_text", `{"name":"List","text":"one","links_enabled":false,"with":[{"kind":"user","name":"alice","level":"edit"}],"notify":false}`)
 	args := `{"id":"` + note["id"].(string) + `"`
-	mustTool(t, h, alice, "edit_text", args+`,"text":"two"}`)
+	mustTool(t, h, alice, "edit_text", args+`,"overwrite":true,"text":"two"}`)
 	show := call(t, "show_share_people", args+"}")
 	if show["owner"] != "bob" || len(show["shared_with"].([]any)) != 1 {
 		t.Fatal(show)
@@ -138,7 +138,7 @@ func TestAnAIAppManagesPeople(t *testing.T) {
 	}
 	who := `{"kind":"user","id":"alice"}`
 	call(t, "change_share_person", args+`,"person":`+who+`,"rights":{"edit":false}}`)
-	if _, refused := callTool(t, h, alice, "edit_text", args+`,"text":"three"}`); !refused {
+	if _, refused := callTool(t, h, alice, "edit_text", args+`,"overwrite":true,"text":"three"}`); !refused {
 		t.Fatal("still editable")
 	}
 	call(t, "unshare_with_people", args+`,"people":[`+who+`]}`)
@@ -146,7 +146,7 @@ func TestAnAIAppManagesPeople(t *testing.T) {
 		t.Fatal("still readable")
 	}
 	call(t, "share_with_people", args+`,"people":[`+who+`],"rights":{"edit":true},"notify":false}`)
-	mustTool(t, h, alice, "edit_text", args+`,"text":"four"}`)
+	mustTool(t, h, alice, "edit_text", args+`,"overwrite":true,"text":"four"}`)
 	owner := args + `,"username":"alice"}`
 	for _, other := range []string{chief, alice} {
 		if _, refused := callTool(t, h, other, "change_share_owner", owner); !refused {
@@ -223,7 +223,7 @@ func TestAnAIAppRevisesOnlyTheEntryPage(t *testing.T) {
 	uploadFile(t, h, bob, id, "index.html", "old")
 	uploadFile(t, h, bob, id, "extra.html", "keep")
 	args := `{"id":"` + id + `"`
-	edit := args + `,"html":"new"}`
+	edit := args + `,"overwrite":true,"html":"new"}`
 	if _, refused := callTool(t, h, a, "edit_page", edit); !refused {
 		t.Fatal("picked an arbitrary page")
 	}

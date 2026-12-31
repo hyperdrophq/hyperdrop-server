@@ -180,7 +180,7 @@ func (f *FS) openRangedPart(l *pathLock, id string, p partAt, total int64, sessi
 				return fail(err)
 			}
 		}
-		if err := writeRanges(root, p.path, rangesState{Total: total, Have: []Range{}}); err != nil {
+		if err := f.writeRanges(root, p.path, rangesState{Total: total, Have: []Range{}}); err != nil {
 			return fail(err)
 		}
 	} else if p.stage != "" && stagedDone(root, p) {
@@ -220,7 +220,7 @@ func (f *FS) recordRange(l *pathLock, root *os.Root, part string, ident os.FileI
 		if len(st.Have) > MaxRanges {
 			return RangeState{}, 0, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
 		}
-		if err := writeRanges(root, part, st); err != nil {
+		if err := f.writeRanges(root, part, st); err != nil {
 			return RangeState{}, 0, f.mapDiskErr(err)
 		}
 		fresh = receivedBytes(st.Have) - before

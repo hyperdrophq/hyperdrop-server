@@ -1,9 +1,17 @@
 package metadb
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
+
+// ErrServing is a serving open refused because another process serves the
+// data directory: what keeps two writers of one file apart (sharefs' locks,
+// a replacement's record) lives in the serving process, so two of them
+// would overwrite each other's files.
+var ErrServing = errors.New("another HyperDrop server is already running on this data folder: stop it first")
 
 // ServingLockFile is the file in the data directory a serving open locks
 // for as long as its process serves the volume. It holds nothing and is
@@ -56,7 +64,6 @@ func volumeOnNetworkFS(dataDir string) bool {
 // Why an open that could not hold the serving lock checked the file
 // (OpenStats.Distrust).
 const (
-	distrustBusy   = "another server holds the data directory"
 	distrustNoLock = "no serving lock on this system"
 	distrustShared = "the data directory is on a network filesystem"
 )
@@ -70,5 +77,28 @@ var lockServing = takeServingLock
 func unlock(f *os.File) {
 	if f != nil {
 		f.Close()
+	}
+}
+
+// servingLockWait is how long a serving open waits for another process to
+// let the serving lock go: a server started while the one it replaces is
+// still stopping takes over from it. It is shorter than the time a Synology
+// start is watched for (start-stop-status), so a refusal is reported there.
+var servingLockWait = 3 * time.Second
+
+// awaitServingLock is lockServing, asked again for servingLockWait while
+// another process holds the lock. A lock still held then is ErrServing.
+func awaitServingLock(dataDir string) (*os.File, lockState, error) {
+	for deadline := time.Now().Add(servingLockWait); ; time.Sleep(50 * time.Millisecond) {
+		lock, state, err := lockServing(dataDir)
+		if err != nil {
+			return nil, state, err
+		}
+		if state != lockBusy {
+			return lock, state, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, lockBusy, ErrServing
+		}
 	}
 }

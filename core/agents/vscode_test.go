@@ -60,7 +60,7 @@ func TestVSCodeCandidatePaths(t *testing.T) {
 		"Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
 	} {
 		e, _ := testEnv(t)
-		path := filepath.Join(e.sysRoot, filepath.FromSlash(rel))
+		path := filepath.Join(e.SysRoot, filepath.FromSlash(rel))
 		writeFile(t, path, "")
 		c, err := Plan(e, desktopServer, "vscode", "connect")
 		if err != nil {

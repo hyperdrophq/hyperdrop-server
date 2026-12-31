@@ -109,7 +109,7 @@ func (f *FS) setThumb(id, owner, slug string, data []byte, holds func() (int64, 
 	if err != nil {
 		return err
 	}
-	if err := replaceFile(root, thumbRel(slug), data, false); err != nil {
+	if err := f.replaceFile(root, thumbRel(slug), data, false); err != nil {
 		return err
 	}
 	f.noteSidecar(id, owner, delta)

@@ -67,7 +67,7 @@ func testEnv(t *testing.T) (Env, *recorder) {
 		},
 		OpenURL: func(u string) error { rec.opened = append(rec.opened, u); return nil },
 		Now:     func() time.Time { return time.Date(2026, 9, 28, 14, 3, 5, 0, time.UTC) },
-		sysRoot: t.TempDir(),
+		SysRoot: t.TempDir(),
 	}
 	return e, rec
 }
@@ -218,7 +218,7 @@ func mustJSON(t *testing.T, v any) string {
 
 func TestDefaultEnvFillsEverySeam(t *testing.T) {
 	e := DefaultEnv("/cfg/mcp-clients.json")
-	if e.GOOS != runtime.GOOS || e.UsePath != "/cfg/mcp-clients.json" || e.sysRoot != "" ||
+	if e.GOOS != runtime.GOOS || e.UsePath != "/cfg/mcp-clients.json" || e.SysRoot != "" ||
 		e.LookPath == nil || e.Run == nil || e.OpenURL == nil || e.Now == nil || e.CheckServer == nil {
 		t.Fatalf("env %+v", e)
 	}

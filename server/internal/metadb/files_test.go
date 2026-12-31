@@ -622,14 +622,14 @@ func TestACommitHeldToAVersion(t *testing.T) {
 		if err := over(c[0], c[1]); !errors.As(err, &conflict) || conflict.Conflicts[0] != c[0] {
 			t.Errorf("%s over %s: %v", c[0], c[1], err)
 		}
-		if err := db.CheckBase(d.ID, c[0], c[1]); !errors.As(err, &conflict) {
+		if err := db.CheckBase(d.ID, c[0], "", c[1]); !errors.As(err, &conflict) {
 			t.Errorf("the check of %s: %v", c[0], err)
 		}
 	}
 	if f, _ := db.File(d.ID, "a.txt"); f.SHA256 != first.SHA256 || f.Size != 7 {
 		t.Fatalf("a refused commit wrote the row: %+v", f)
 	}
-	if err := db.CheckBase(d.ID, "a.txt", first.SHA256); err != nil {
+	if err := db.CheckBase(d.ID, "a.txt", "", first.SHA256); err != nil {
 		t.Fatal(err)
 	}
 	if err := over("a.txt", first.SHA256); err != nil {
@@ -637,5 +637,58 @@ func TestACommitHeldToAVersion(t *testing.T) {
 	}
 	if f, _ := db.File(d.ID, "a.txt"); f.SHA256 != "def" || f.Slug != first.Slug {
 		t.Fatalf("committed %+v", f)
+	}
+}
+
+// A commit held to BaseNone lands only where no committed file is, and one
+// that takes another file's place is held to that file's version, at a path
+// no committed file is in.
+func TestACommitHeldToAnEmptyPathOrToTheFileItReplaces(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "pending.txt", Size: 5}, {Path: "slot.txt", Size: 5}}})
+	a, b := commit(t, db, d.ID, "a.txt", 7), commit(t, db, d.ID, "b.txt", 7)
+	over := func(path, replaces, base string) error {
+		_, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: path, Size: 9, SHA256: "def", Mime: "text/plain",
+			UploadSession: "s2", Replaces: replaces, Base: base})
+		return err
+	}
+	for _, c := range []struct{ path, replaces, base, names string }{
+		{"a.txt", "", BaseNone, "a.txt"},
+		{"new.txt", "a.txt", "other", "a.txt"},
+		{"new.txt", "a.txt", BaseNone, "a.txt"},
+		{"new.txt", "gone.txt", a.SHA256, "gone.txt"},
+		{"new.txt", "gone.txt", BaseNone, "gone.txt"},
+		{"b.txt", "a.txt", a.SHA256, "b.txt"},
+		{"a.txt", "a.txt", "other", "a.txt"},
+	} {
+		var conflict *ErrPublishConflict
+		if err := over(c.path, c.replaces, c.base); !errors.As(err, &conflict) || conflict.Conflicts[0] != c.names {
+			t.Errorf("%+v: %v, want a conflict naming %s", c, err, c.names)
+		}
+		if err := db.CheckBase(d.ID, c.path, c.replaces, c.base); !errors.As(err, &conflict) || conflict.Conflicts[0] != c.names {
+			t.Errorf("the check of %+v: %v", c, err)
+		}
+	}
+	if f, _ := db.File(d.ID, "b.txt"); f.SHA256 != b.SHA256 {
+		t.Fatalf("a refused commit wrote b.txt: %+v", f)
+	}
+	for _, c := range [][3]string{{"fresh.txt", "", BaseNone}, {"pending.txt", "", BaseNone}, {"taken.txt", "slot.txt", BaseNone}, {"new.txt", "a.txt", a.SHA256}} {
+		if err := db.CheckBase(d.ID, c[0], c[1], c[2]); err != nil {
+			t.Errorf("the check of %v: %v", c, err)
+		}
+		if err := over(c[0], c[1], c[2]); err != nil {
+			t.Errorf("%v: %v", c, err)
+		}
+	}
+	// The commit moved the link and removed the file it replaced.
+	if _, err := db.File(d.ID, "a.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a.txt after its replacement: %v", err)
+	}
+	if _, err := db.File(d.ID, "slot.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("slot.txt after its replacement: %v", err)
+	}
+	if f, _ := db.File(d.ID, "new.txt"); f.Slug != a.Slug {
+		t.Fatalf("new.txt has slug %s, want a.txt's", f.Slug)
 	}
 }

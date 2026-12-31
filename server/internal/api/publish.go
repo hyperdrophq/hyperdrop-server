@@ -383,6 +383,7 @@ func (h *handler) publishCommit(w http.ResponseWriter, r *http.Request) {
 		marked := sharefs.Journal{Files: files, Delete: deletes, Rows: &sharefs.JournalRows{Renames: renames, Deleted: removes}}
 		if err := h.fs.WriteJournal(v.ID, pid, marked); err != nil {
 			log.Printf("publish %s/%s: marking the journal after its rows: %v", v.ID, pid, err)
+			h.fs.OweJournal(v.ID, pid, marked)
 		}
 		if err := h.fs.SwapIn(v.ID, pid, renames, removes); err != nil {
 			log.Printf("publish %s/%s: rows committed, moving files failed; housekeeping finishes it: %v", v.ID, pid, err)

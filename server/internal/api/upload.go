@@ -7,6 +7,8 @@ import (
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/sharefs"
 	"net/http"
+	"net/url"
+	"regexp"
 )
 
 // commitUpload commits the part WriteOwned staged whole as w describes
@@ -167,6 +169,11 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	pid, staged := publishParam(r)
 	var replaces string
 	var replaceAll bool
+	base, err := baseParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if staged {
 		if err := h.stagingRefusal(v, a.Caller, pid, rel); err != nil {
 			writeRefusal(w, err)
@@ -180,8 +187,8 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if q := r.URL.Query(); q.Has("replaces") || q.Has("replaceAll") {
-			writeError(w, http.StatusBadRequest, "a staged upload takes no replaces or replaceAll: the commit names what it deletes")
+		if q := r.URL.Query(); q.Has("replaces") || q.Has("replaceAll") || base != "" {
+			writeError(w, http.StatusBadRequest, "a staged upload takes no replaces, replaceAll or base: the commit names what it deletes and replaces")
 			return
 		}
 	} else {
@@ -199,6 +206,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		replaceAll = r.URL.Query().Get("replaceAll") == "1"
 		if replaces != "" && replaceAll {
 			writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
+			return
+		}
+		if replaceAll && base != "" {
+			writeError(w, http.StatusBadRequest, "base names one file's version, so replaceAll takes none")
 			return
 		}
 		if err := replaceAllRefusal(a, replaceAll); err != nil {
@@ -231,13 +242,35 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: a.OwnerUser, acc: a, body: body, share: v}
-	p.base, _ = r.Context().Value(agentBaseKey{}).(string)
+		replaceAll: replaceAll, base: base, u: a.OwnerUser, acc: a, body: body, share: v}
 	if staged {
 		h.uploadStaged(w, r, p, pid)
 		return
 	}
 	h.uploadRanged(w, r, p)
+}
+
+var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// baseParam is the ?base= of an upload: the SHA-256 of the version it
+// replaces, metadb.BaseNone for a path that must hold no file yet, and ""
+// when it names none and replaces whatever is there. One given empty,
+// misspelled or twice is refused, or the upload would run without the check
+// it asked for.
+func baseParam(r *http.Request) (string, error) {
+	// Query drops what it cannot decode, which would drop the condition.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", errors.New("the query cannot be decoded")
+	}
+	given, ok := q["base"]
+	if !ok {
+		return "", nil
+	}
+	if len(given) != 1 || given[0] != metadb.BaseNone && !sha256Pattern.MatchString(given[0]) {
+		return "", errors.New("base is the sha256 of the version to replace, 64 lowercase hexadecimal digits, or none for a new file")
+	}
+	return given[0], nil
 }
 
 // replaceAllRefusal is what a grantee's upload is refused for a
@@ -296,7 +329,7 @@ func (a shareAccess) pathDecides() bool {
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
 // whole-share collapse) after a committed upload, returning the entry with
 // its final (inherited) slug and removing the bytes and tiles of what it
-// replaced. A grantee's ?replaces= is held to their switches in the
+// replaced. base is the version replaces must still hold ("" for any). A grantee's ?replaces= is held to their switches in the
 // replace's own transaction (rights, nil for the owner; created, whether
 // the commit created rel: metadb.ReplaceEntryAs); a ?replaceAll=1 over a file
 // the share already held keeps that file's slug, and a grantee's leaves the
@@ -348,9 +381,7 @@ func (h *handler) applyReplaces(r *http.Request, share shareView, id, rel, repla
 		if f.Path == rel || (!replaceAll && f.Path != replaces) {
 			continue
 		}
-		h.removeUnnamed(id, f.Path)
-		h.fs.RemoveThumb(id, f.Slug)
-		h.auditFile(r, auditlog.ActFileRemoved, share, f)
+		h.dropReplaced(r, share, id, f)
 	}
 	if h.auditOn() && d.Name != share.Name {
 		h.auditShare(r, auditlog.ActShareRenamed, share, auditlog.FieldChanged{Field: "name", Old: share.Name, New: d.Name})
@@ -362,6 +393,14 @@ func (h *handler) applyReplaces(r *http.Request, share shareView, id, rel, repla
 		}
 	}
 	return entry, nil
+}
+
+// dropReplaced removes the bytes and the tile of f, whose row a replace took
+// out of share id, and records its removal.
+func (h *handler) dropReplaced(r *http.Request, share shareView, id string, f metadb.File) {
+	h.removeUnnamed(id, f.Path)
+	h.fs.RemoveThumb(id, f.Slug)
+	h.auditFile(r, auditlog.ActFileRemoved, share, f)
 }
 
 // spaceMessage keeps the server-wide detail (how much room is left, how much

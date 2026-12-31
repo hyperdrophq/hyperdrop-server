@@ -45,9 +45,9 @@ type Env struct {
 	// so an entry is never reported verified.
 	CheckServer func(ctx context.Context, command string, args []string) error
 
-	// sysRoot prefixes the fixed system paths detection probes
+	// SysRoot prefixes the fixed system paths detection probes
 	// (/Applications, /opt/homebrew/bin, /usr/local/bin); "" is the real root.
-	sysRoot string
+	SysRoot string
 }
 
 // DefaultEnv is the running user's Env: the real home, PATH, commands and

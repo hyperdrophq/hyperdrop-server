@@ -97,13 +97,14 @@ func batchTool(remove bool) mcpTool {
 
 func editPageTool() mcpTool {
 	return mcpTool{name: "edit_page", title: "Edit an HTML page", destructive: true,
-		description: "Provide the complete revised HTML (up to 4 MiB). Send the sha256 read_file gave as base_sha256, so a change someone made since is not lost. Only the current HTML entry or sole HTML file changes. Other assets and links are preserved. Use edit_text for plain notes. " + mcpshare.Video + mcpshare.Preview,
-		schema:      obj(map[string]any{"id": str("The page share id"), "html": str("Complete HTML document"), "base_sha256": str(descBase)}, "id", "html"),
+		description: "Provide the complete revised HTML (up to 4 MiB). Read the page with read_file first and send its sha256 as base_sha256: a page changed since is refused, so nobody's change is lost. Only the current HTML entry or sole HTML file changes. Other assets and links are preserved. Use edit_text for plain notes. " + mcpshare.Video + mcpshare.Preview,
+		schema:      obj(map[string]any{"id": str("The page share id"), "html": str("Complete HTML document"), "base_sha256": str(mcpshare.BaseSHA256), "overwrite": flag(mcpshare.Overwrite)}, "id", "html"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				ID   string  `json:"id"`
-				HTML string  `json:"html"`
-				Base *string `json:"base_sha256"`
+				ID        string  `json:"id"`
+				HTML      string  `json:"html"`
+				Base      *string `json:"base_sha256"`
+				Overwrite bool    `json:"overwrite"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
@@ -111,7 +112,7 @@ func editPageTool() mcpTool {
 			if strings.TrimSpace(in.HTML) == "" || len(in.HTML) > pageMaxBytes {
 				return nil, errors.New("provide non-empty HTML up to 4 MiB")
 			}
-			base, err := givenBase(in.Base)
+			base, err := mcpshare.ReplacedVersion(in.Base, in.Overwrite)
 			if err != nil {
 				return nil, err
 			}

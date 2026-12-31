@@ -522,11 +522,13 @@ type StageJournal struct {
 // when the commit is to be finished, with the renames (each staged
 // relpath to the relpath its row names) and the removals (each deleted
 // path as the share spells it) that finish it. A staged part no rename
-// names goes with the stage.
+// names goes with the stage. Done are the relpaths an earlier run already
+// moved or removed, whose folders that run may not have synced.
 type JournalDecision struct {
 	Forward bool
 	Renames []Rename
 	Removes []string
+	Done    []string
 }
 
 // Journals answers the commit journal of every open publish holding one,
@@ -576,7 +578,7 @@ func (f *FS) openStages() []StageJournal {
 // commit takes (WithSwap over every path j names, its Rows' included):
 // decide reads the rows in the prepare step, and in the swap step a
 // Forward verdict performs its renames and removals (SwapIn, which skips
-// what is already done) and then retires the stage, with any part the
+// what is already done), syncs the folders of those done before, and then retires the stage, with any part the
 // verdict left out, which is purged once every lock is released; any other
 // verdict removes the journal and leaves the publish open. It answers
 // whether the commit was finished. An error from decide or SwapIn leaves
@@ -586,16 +588,9 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 	if !shareid.ValidPublishID(pid) {
 		return false, ErrNoStage
 	}
-	paths := append(append([]string{}, j.Files...), j.Delete...)
-	if j.Rows != nil {
-		for _, rn := range j.Rows.Renames {
-			paths = append(paths, rn.From, rn.To)
-		}
-		paths = append(paths, j.Rows.Deleted...)
-	}
 	var d JournalDecision
 	forward := false
-	err := f.WithSwap(id, paths, func() error {
+	err := f.WithSwap(id, j.paths(), func() error {
 		var err error
 		d, err = decide(j)
 		return err
@@ -603,7 +598,7 @@ func (f *FS) FinishPublish(id, pid string, j Journal, decide func(Journal) (Jour
 		if !d.Forward {
 			return f.RemoveJournal(id, pid)
 		}
-		if err := f.SwapIn(id, pid, d.Renames, d.Removes); err != nil {
+		if err := errors.Join(f.SwapIn(id, pid, d.Renames, d.Removes), f.syncWays(id, d.Done)); err != nil {
 			return err
 		}
 		forward = true

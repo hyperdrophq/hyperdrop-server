@@ -130,7 +130,7 @@ func TestCodexDetection(t *testing.T) {
 		t.Fatal("~/.local/bin/codex should mark Codex installed")
 	}
 	e2, _ := testEnv(t)
-	writeFile(t, filepath.Join(e2.sysRoot, "opt", "homebrew", "bin", "codex"), "")
+	writeFile(t, filepath.Join(e2.SysRoot, "opt", "homebrew", "bin", "codex"), "")
 	if _, ok := (codex{}).detect(e2); !ok {
 		t.Fatal("/opt/homebrew/bin/codex should mark Codex installed")
 	}

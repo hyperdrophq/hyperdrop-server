@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -183,7 +184,7 @@ func TestAnEditKeepsAnotherWritersChange(t *testing.T) {
 			}
 		},
 		"a whole replacement": func(r *editRig) {
-			if out, refused := r.call(r.other, "replace_file_content", map[string]any{"path": "a.txt", "text": "one\nTWO\nthree\n"}); refused {
+			if out, refused := r.call(r.other, "replace_file_content", map[string]any{"path": "a.txt", "text": "one\nTWO\nthree\n", "overwrite": true}); refused {
 				r.t.Error(out)
 			}
 		},
@@ -449,8 +450,8 @@ func (r *editRig) writeArgs(w wholeWriter, content string, args map[string]any) 
 }
 
 // A whole replacement that names the version it was made from is refused
-// once the file holds another, and one that names none replaces whatever is
-// there.
+// once the file holds another, one that names none is refused too, and one
+// that says to overwrite replaces whatever is there.
 func TestAWholeReplacementHeldToTheVersionItRead(t *testing.T) {
 	r := newEditRig(t)
 	for _, w := range r.wholeWriters() {
@@ -470,8 +471,15 @@ func TestAWholeReplacementHeldToTheVersionItRead(t *testing.T) {
 				out, refused = r.writeArgs(w, "stale", map[string]any{"base_sha256": bad})
 				refusedWith(t, out, refused, "base_sha256")
 			}
-			if out, refused := r.write(w, "third", ""); refused {
-				t.Fatalf("a replacement naming no version: %v", out)
+			out, refused = r.write(w, "stale", "")
+			refusedWith(t, out, refused, "base_sha256")
+			out, refused = r.writeArgs(w, "stale", map[string]any{"overwrite": false})
+			refusedWith(t, out, refused, "base_sha256")
+			out, refused = r.writeArgs(w, "stale", map[string]any{"overwrite": true, "base_sha256": sha("second")})
+			refusedWith(t, out, refused, "not both")
+			r.holds(w.id, w.path, "second")
+			if out, refused := r.writeArgs(w, "third", map[string]any{"overwrite": true}); refused {
+				t.Fatalf("a replacement told to overwrite: %v", out)
 			}
 			r.holds(w.id, w.path, "third")
 		})
@@ -551,7 +559,7 @@ func TestOneOfManyWholeReplacementsLands(t *testing.T) {
 func TestAnUploadedReplacementLosesToAWriteBeforeItsCommit(t *testing.T) {
 	r := newEditRig(t)
 	r.put("a.txt", "first")
-	params := map[string]any{"name": testReplaceFile, "arguments": map[string]any{"id": r.id, "path": "a.txt",
+	params := map[string]any{"name": testReplaceFile, "arguments": map[string]any{"id": r.id, "path": "a.txt", "overwrite": true,
 		"file": map[string]any{"id": "f", "size": 5, "mimeType": "text/plain"}}}
 	send := func() map[string]any {
 		return fileRPC(t, r.h, "/mcp", r.agent, "tools/call", true, params)["result"].(map[string]any)
@@ -574,7 +582,7 @@ func TestAnEmptyUploadedReplacementLosesToAnotherWrite(t *testing.T) {
 	r.put("a.txt", "first")
 	r.before(stepUpload, 1, func() { r.put("a.txt", "other") })
 	out := fileRPC(t, r.h, "/mcp", r.agent, "tools/call", true, map[string]any{"name": testReplaceFile, "arguments": map[string]any{
-		"id": r.id, "path": "a.txt", "file": map[string]any{"id": "f", "size": 0, "mimeType": "text/plain"}}})["result"].(map[string]any)
+		"id": r.id, "path": "a.txt", "overwrite": true, "file": map[string]any{"id": "f", "size": 0, "mimeType": "text/plain"}}})["result"].(map[string]any)
 	if out["isError"] != true {
 		t.Errorf("cleared a version it never saw: %v", out)
 	}
@@ -619,7 +627,7 @@ func TestAReplacementThatLandedIsNeverAnsweredAsAFailure(t *testing.T) {
 	r.at("GET /api/shares/{id}", 2, func(w http.ResponseWriter, _ func(http.ResponseWriter)) {
 		writeError(w, http.StatusInternalServerError, "lost")
 	})
-	out, refused := r.call(r.agent, "replace_file_content", map[string]any{"path": "a.txt", "text": "second"})
+	out, refused := r.call(r.agent, "replace_file_content", map[string]any{"path": "a.txt", "text": "second", "overwrite": true})
 	if refused || out["id"] != r.id || out["file"] != "a.txt" || out["sha256"] != sha("second") {
 		t.Fatal(refused, out)
 	}
@@ -638,8 +646,8 @@ func TestAReplacementWithoutEditIsRefusedForThat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.caller.user, c.replacing = u, sha("older")
-	if err := c.putContent(r.id, "a.txt", []byte("new")); err == nil || !strings.Contains(err.Error(), "not-allowed") {
+	c.caller.user = u
+	if err := c.putContentIn(r.id, "a.txt", []byte("new"), url.Values{"base": {sha("older")}}); err == nil || !strings.Contains(err.Error(), "not-allowed") {
 		t.Fatal(err)
 	}
 }
@@ -807,7 +815,7 @@ func TestAnUnsettledFileIsServedOnlyAsItsRowNames(t *testing.T) {
 	unsettled, fatal := r.b.FS.FinishReplacements(func(id, rel string) (string, error) {
 		f, err := r.b.DB.File(id, rel)
 		return f.SHA256, err
-	}, false)
+	})
 	if unsettled == nil || fatal != nil {
 		t.Fatal(unsettled, fatal)
 	}

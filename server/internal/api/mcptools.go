@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -485,7 +484,7 @@ func (c *mcpCall) putContent(id, file string, data []byte) error {
 }
 
 // putContentIn is putContent with a query, which names the publish the
-// upload is staged into.
+// upload is staged into or the version it replaces.
 func (c *mcpCall) putContentIn(id, file string, data []byte, query url.Values) error {
 	size := strconv.Itoa(len(data))
 	status, answer, err := c.agentCall("PUT /api/shares/{id}/files/{path...}", sharePath(id, "files", escapeRel(file)), query,
@@ -662,13 +661,14 @@ var shareTools = []mcpTool{
 	},
 	{
 		name: "edit_text", title: "Edit a note", destructive: true,
-		description: "Replace a plain note's entire text in place (up to 256 KiB). Read it with read_text first and send its sha256 as base_sha256, so a change someone made since is not lost. Keeps existing links and access settings. For a new note use share_text.",
-		schema:      obj(map[string]any{"id": str("The share's id"), "text": str("The complete new text of the note"), "base_sha256": str(descBase)}, "id", "text"),
+		description: "Replace a plain note's entire text in place (up to 256 KiB). Read it with read_text first and send its sha256 as base_sha256: a note changed since is refused, so nobody's change is lost. Keeps existing links and access settings. For a new note use share_text.",
+		schema:      obj(map[string]any{"id": str("The share's id"), "text": str("The complete new text of the note"), "base_sha256": str(mcpshare.BaseSHA256), "overwrite": flag(mcpshare.Overwrite)}, "id", "text"),
 		run: func(c *mcpCall, args []byte) (any, error) {
 			var in struct {
-				ID   string  `json:"id"`
-				Text string  `json:"text"`
-				Base *string `json:"base_sha256"`
+				ID        string  `json:"id"`
+				Text      string  `json:"text"`
+				Base      *string `json:"base_sha256"`
+				Overwrite bool    `json:"overwrite"`
 			}
 			if err := toolArgs(args, &in); err != nil {
 				return nil, err
@@ -676,7 +676,7 @@ var shareTools = []mcpTool{
 			if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Text) == "" || int64(len(in.Text)) > textReadMaxBytes {
 				return nil, errors.New("provide the note id and non-empty text of at most 256 KiB")
 			}
-			base, err := givenBase(in.Base)
+			base, err := mcpshare.ReplacedVersion(in.Base, in.Overwrite)
 			if err != nil {
 				return nil, err
 			}
@@ -1326,29 +1326,6 @@ var shareTools = []mcpTool{
 	},
 }
 
-// descBase describes base_sha256, the version a whole replacement was made
-// from.
-const descBase = "The sha256 of the version you read. The change is refused if the file holds another by then; without it, whatever is there is replaced"
-
-var (
-	errBadBase    = errors.New("base_sha256 is the sha256 read_file or read_text answered, 64 lowercase hexadecimal digits; leave it out to replace whatever is there")
-	errBaseStale  = errors.New("the file changed since you read it, and nothing was replaced: read it again and make your change to what it holds now")
-	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
-
-// givenBase is a base_sha256 argument as replaceContent takes it: "" when
-// it was left out or null. One given empty or misspelled is refused, or the
-// replacement would run without the check it asked for.
-func givenBase(arg *string) (string, error) {
-	if arg == nil {
-		return "", nil
-	}
-	if !sha256Pattern.MatchString(*arg) {
-		return "", errBadBase
-	}
-	return *arg, nil
-}
-
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -1364,11 +1341,13 @@ func publishConflict(err error) bool {
 // so only while the file is the version of that hash, decided in the
 // transaction that writes the row; with "" it replaces whatever is there.
 func (c *mcpCall) replaceContent(id, file string, data []byte, base string) (any, error) {
-	c.replacing = base
-	err := c.putContent(id, file, data)
-	c.replacing = ""
+	var query url.Values
+	if base != "" {
+		query = url.Values{"base": {base}}
+	}
+	err := c.putContentIn(id, file, data, query)
 	if publishConflict(err) {
-		return nil, errBaseStale
+		return nil, mcpshare.ErrStale
 	}
 	if err != nil {
 		return nil, err

@@ -25,7 +25,7 @@ type uploadPut struct {
 	acc                        shareAccess
 	body                       io.Reader
 	share                      shareView
-	base                       string // the hash of the version it must replace, "" for any (metadb.CommitInput.Base)
+	base                       string // the version it must replace, "" for any (metadb.CommitInput.Base)
 }
 
 // refuse writes err as the caller may read it (quotaFor).
@@ -130,6 +130,54 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	moves := p.replaces != "" && p.replaces != p.rel
+	var source metadb.File // the file p.replaces names, zero when there is none
+	if moves {
+		if source, err = h.db.File(p.id, p.replaces); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+			p.refuse(w, err)
+			return
+		}
+	}
+	// One held to a version moves the link in its commit; any other moves it
+	// after, in a transaction of its own (replaced).
+	movesLater := moves && p.base == ""
+	// replaced runs the replace f's commit carries. A chunk of the same
+	// upload may have run it since the source was read, and then the source's
+	// link is at the path already.
+	replaced := func(f metadb.File, replaces string, created bool) (metadb.File, error) {
+		entry, err := h.applyReplaces(r, p.share, p.id, p.rel, replaces, p.replaceAll, f, p.acc.commitRights(), created)
+		if err != nil && moves && source.Slug != "" {
+			if now, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(now, p.session, total) && now.Slug == source.Slug {
+				return now, nil
+			}
+		}
+		return entry, err
+	}
+	// committedMeanwhile answers a chunk whose upload a sibling committed
+	// since this one looked, and reports whether it did. One that moves a
+	// link after its commit is not done until the link moved, which may still
+	// be refused, so the client is told to ask again: uncoded, as for a part
+	// that changed.
+	committedMeanwhile := func() bool {
+		f, err := h.db.File(p.id, p.rel)
+		if err != nil || !committedBy(f, p.session, total) {
+			return false
+		}
+		if movesLater {
+			writeError(w, http.StatusConflict, "the upload is being committed; ask where it stands")
+		} else {
+			h.writeUploadDone(w, f)
+		}
+		return true
+	}
+	// refuseUpload refuses with err, unless the version it names is gone
+	// because this very upload replaced it.
+	refuseUpload := func(err error) {
+		var conflict *metadb.ErrPublishConflict
+		if !errors.As(err, &conflict) || !committedMeanwhile() {
+			p.refuse(w, err)
+		}
+	}
 	// A chunk of an upload this session already committed (a retry, one
 	// re-sent because the commit's answer was lost, or an unchanged file
 	// sent again, whose derived session is the same) is answered with that
@@ -137,15 +185,20 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 	// once: an unchanged file re-sent as a replace must still collapse.
 	if f, err := h.db.File(p.id, p.rel); err == nil && committedBy(f, p.session, total) {
 		replaces := p.replaces
-		if replaces != "" && replaces != p.rel {
+		if moves && !movesLater {
+			replaces = "" // the commit moved the link; a file there now is another
+		} else if moves {
 			if _, err := h.db.File(p.id, replaces); errors.Is(err, metadb.ErrNotFound) {
 				replaces = "" // applied by the commit or an earlier retry
+				if now, err := h.db.File(p.id, p.rel); err == nil {
+					f = now // with the link it took
+				}
 			}
 		}
 		// Whether the first commit created the path is not known here, so a
 		// grantee's replace that still runs is held to a path that held a
 		// committed file (Edit).
-		entry, err := h.applyReplaces(r, p.share, p.id, p.rel, replaces, p.replaceAll, f, p.acc.commitRights(), false)
+		entry, err := replaced(f, replaces, false)
 		if err != nil {
 			p.refuse(w, err)
 			return
@@ -166,20 +219,28 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.
-			if f, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(f, p.session, total) {
-				h.writeUploadDone(w, f)
+			if committedMeanwhile() {
 				return
 			}
 			writeError(w, http.StatusConflict, "the upload is no longer staged; ask for the missing ranges")
 			return
 		}
 		if err != nil {
-			p.refuse(w, err)
+			// An empty upload has no part a sibling's commit would have
+			// taken, so it is refused here for what the sibling did.
+			if total != 0 || !committedMeanwhile() {
+				refuseUpload(err)
+			}
 			return
 		}
 		h.noteGranteeEvent(p.acc, p.id, metadb.ShareEventUpload, entry.Path)
-		entry, err = h.applyReplaces(r, p.share, p.id, p.rel, p.replaces, p.replaceAll, entry, p.acc.commitRights(), created)
-		if err != nil {
+		if h.uploadCommitted != nil {
+			h.uploadCommitted()
+		}
+		if moves && !movesLater {
+			source.Slug = entry.Slug // the link the commit moved, whichever file held it by then
+			h.dropReplaced(r, p.share, p.id, source)
+		} else if entry, err = replaced(entry, p.replaces, created); err != nil {
 			p.refuse(w, err)
 			return
 		}
@@ -190,13 +251,16 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		h.auditFile(r, action, p.share, entry)
 		h.writeUploadDone(w, entry)
 	}
+	if h.uploadRead != nil {
+		h.uploadRead()
+	}
 	if err := h.uploadRefusal(p.acc, p.id, p.rel, p.replaces); err != nil {
 		p.refuse(w, err)
 		return
 	}
 	if p.base != "" {
-		if err := h.db.CheckBase(p.id, p.rel, p.base); err != nil {
-			p.refuse(w, err)
+		if err := h.db.CheckBase(p.id, p.rel, p.replaces, p.base); err != nil {
+			refuseUpload(err)
 			return
 		}
 		if h.uploadChecked != nil {
@@ -260,9 +324,9 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		var f metadb.File
 		var inserted bool
 		var err error
-		if p.base != "" {
+		if p.base != "" && p.base != metadb.BaseNone && (p.replaces == "" || p.replaces == p.rel) {
 			// It replaces a committed file or nothing, so it declares no row.
-			err = h.db.CheckBase(p.id, p.rel, p.base)
+			err = h.db.CheckBase(p.id, p.rel, p.replaces, p.base)
 		} else {
 			f, inserted, err = h.db.DeclareFileOwned(p.id, p.rel, total, p.acc.commitRights())
 		}
@@ -280,11 +344,9 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {
 	case errors.Is(err, errCommittedBySession):
-		if f, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(f, p.session, total) {
-			h.writeUploadDone(w, f)
-			return
+		if !committedMeanwhile() {
+			writeError(w, http.StatusConflict, "the upload is being committed; ask where it stands")
 		}
-		writeError(w, http.StatusConflict, "the upload is being committed; ask where it stands")
 	case errors.Is(err, sharefs.ErrPartChanged):
 		// No code: the reference client reads an uncoded 409 as "ask where
 		// the upload stands and send again".
@@ -295,7 +357,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// chunk may be landing beside them, and the client resumes from
 		// what the status route reports once there is room. An upload
 		// nobody resumes is the stalled sweep's, part and pending row.
-		p.refuse(w, err)
+		refuseUpload(err)
 	case st.Complete:
 		finish(func(record sharefs.Record) (sharefs.Committed, error) {
 			// A path the filesystem refuses takes the part and the row this

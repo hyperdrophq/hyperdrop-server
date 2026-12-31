@@ -68,7 +68,7 @@ func TestMCPFileTextReplacement(t *testing.T) {
 	uploadFile(t, h, token, id, "b.txt", "keep")
 	link := mustTool(t, h, a, "file_link", `{"share_id":"`+id+`","paths":["data/a.csv"]}`)["links"].([]any)[0].(map[string]any)["download_url"].(string)
 	text := "  名,price\r\nTea,2\r\n"
-	args := map[string]any{"id": id, "path": "data/a.csv", "text": text}
+	args := map[string]any{"id": id, "path": "data/a.csv", "text": text, "overwrite": true}
 	got := mustTool(t, h, a, testReplaceFile, string(toolJSON(args)))
 	if got["file_count"] != float64(2) || got["file"] != "data/a.csv" {
 		t.Fatal(got)
@@ -104,7 +104,7 @@ func TestMCPFileBinaryReplacement(t *testing.T) {
 	endpoint := "/mcp/" + strings.Repeat("a", 32)
 	data := string([]byte{0xff, 0, 0x1a, 0x80, '\n', '+'})
 	file := map[string]any{"id": "f", "size": len(data), "mimeType": "application/octet-stream", "name": "different.bin"}
-	args := map[string]any{"id": id, "path": "raw.bin", "file": file}
+	args := map[string]any{"id": id, "path": "raw.bin", "overwrite": true, "file": file}
 	params := map[string]any{"name": testReplaceFile, "arguments": args}
 	send := func(agent string, support bool) map[string]any {
 		return fileRPC(t, h, endpoint, agent, "tools/call", support, params)
@@ -176,7 +176,7 @@ func TestMCPFileLimits(t *testing.T) {
 	id := createShareAs(t, h, token, `{"name":"limits"}`)
 	uploadFile(t, h, token, id, "x", "old")
 	file := map[string]any{"id": "f", "mimeType": "application/octet-stream", "size": 3}
-	args := map[string]any{"id": id, "path": "x", "file": file}
+	args := map[string]any{"id": id, "path": "x", "overwrite": true, "file": file}
 	send := func(state string) map[string]any {
 		t.Helper()
 		p := map[string]any{"name": testReplaceFile, "arguments": args}
@@ -285,7 +285,7 @@ func TestMCPFileRechecksEdit(t *testing.T) {
 	share := `{"id":"` + id + `"`
 	who := `{"kind":"user","id":"alice"}`
 	mustTool(t, h, owner, "share_with_people", share+`,"people":[`+who+`],"rights":{"edit":true},"notify":false}`)
-	args := map[string]any{"id": id, "path": "raw.bin", "file": map[string]any{"id": "a", "mimeType": "application/octet-stream", "size": 3}}
+	args := map[string]any{"id": id, "path": "raw.bin", "overwrite": true, "file": map[string]any{"id": "a", "mimeType": "application/octet-stream", "size": 3}}
 	params := map[string]any{"name": testReplaceFile, "arguments": args}
 	send := func() map[string]any {
 		return fileRPC(t, h, "/mcp", editor, "tools/call", true, params)["result"].(map[string]any)

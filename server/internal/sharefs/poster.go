@@ -49,10 +49,10 @@ func (f *FS) SetPoster(id, owner, sourceSlug string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := writePosterSource(root, sourceSlug); err != nil {
+	if err := f.writePosterSource(root, sourceSlug); err != nil {
 		return err
 	}
-	if err := replaceFile(root, posterFileName, data, false); err != nil {
+	if err := f.replaceFile(root, posterFileName, data, false); err != nil {
 		return err
 	}
 	f.noteSidecar(id, owner, delta)
@@ -154,5 +154,5 @@ func (f *FS) RemovePoster(id string) error {
 	}
 	f.noteSidecar(id, "", -size)
 	f.notePoster(id, false)
-	return writePosterSource(root, "")
+	return f.writePosterSource(root, "")
 }

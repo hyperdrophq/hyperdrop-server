@@ -103,7 +103,7 @@ func TestAReplacementCutShortLeavesTheBytesItsRowNames(t *testing.T) {
 					}
 					// A start that cannot read the rows settles nothing and
 					// leaves it to the next one.
-					if err, _ := g.FinishReplacements(func(string, string) (string, error) { return "", errors.New("unreadable") }, false); err == nil {
+					if err, _ := g.FinishReplacements(func(string, string) (string, error) { return "", errors.New("unreadable") }); err == nil {
 						t.Error("a row that could not be read was not told")
 					}
 					if data, _ := os.ReadFile(filepath.Join(shareDir(g, testID), fileRel("d/a.txt"))); g.Settled(testID, "d/a.txt", row) != (sha256Hex(string(data)) == row) {
@@ -196,7 +196,7 @@ func TestAReplaceRecordWithNothingToSettleGoes(t *testing.T) {
 // finish is FinishReplacements by a start that must settle every record.
 func finish(t *testing.T, f *FS, row func(id, rel string) (string, error)) {
 	t.Helper()
-	if err, fatal := f.FinishReplacements(row, false); err != nil || fatal != nil {
+	if err, fatal := f.FinishReplacements(row); err != nil || fatal != nil {
 		t.Fatal(err, fatal)
 	}
 }
@@ -337,31 +337,6 @@ func TestAnOutlivedRecordNeverCostsTheGoodCopy(t *testing.T) {
 	holdsFile(t, f, "third")
 }
 
-// With another server live on the volume a start touches nothing, serves a
-// recorded path only when its bytes are the row's, and sweeps none of it.
-func TestAStartBesideALiveServerLeavesItsCommitAlone(t *testing.T) {
-	f := openTest(t)
-	store(t, f, "a.txt", "first")
-	cutAt(t, f, "placed", "other")
-	g, err := Open(f.DataDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err, fatal := g.FinishReplacements(rowNaming("first"), true); err != nil || fatal != nil {
-		t.Fatal(err, fatal)
-	}
-	if _, err := g.Orphans(func(string) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
-	holdsFile(t, g, "other")
-	if g.Settled(testID, "a.txt", sha256Hex("first")) || !g.Settled(testID, "a.txt", sha256Hex("other")) {
-		t.Error("what is served does not follow the row")
-	}
-	if len(replaceRecords(t, g)) != 1 || !exists(filepath.Join(shareDir(g, testID), partRel("a.txt")+partPrevExt)) {
-		t.Error("the live commit lost its record or its kept copy")
-	}
-}
-
 // Bytes no row names, with no good copy left, are not served and stay so
 // across a refused upload; a new upload replaces them.
 func TestAPathWithNoGoodCopyWaitsForANewUpload(t *testing.T) {
@@ -371,7 +346,7 @@ func TestAPathWithNoGoodCopyWaitsForANewUpload(t *testing.T) {
 	row := "first"
 	rowOf := func(string, string) (string, error) { return sha256Hex(row), nil }
 	for range 2 { // and a start later
-		if err, fatal := f.FinishReplacements(rowOf, false); !errors.Is(err, errNeitherCopy) || fatal != nil {
+		if err, fatal := f.FinishReplacements(rowOf); !errors.Is(err, errNeitherCopy) || fatal != nil {
 			t.Fatal(err, fatal)
 		}
 		if f.Settled(testID, "a.txt", sha256Hex(row)) {
@@ -410,7 +385,7 @@ func TestUnreadableRecordsAreNotPassedOver(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.unsettled = nil
-		if err, fatal := f.FinishReplacements(rowNaming("first"), false); err == nil || fatal != nil {
+		if err, fatal := f.FinishReplacements(rowNaming("first")); err == nil || fatal != nil {
 			t.Fatal(body, err, fatal)
 		}
 		if f.Settled(testID, "a.txt", sha256Hex("first")) || !exists(name) {
@@ -422,7 +397,7 @@ func TestUnreadableRecordsAreNotPassedOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.unsettled = nil
-	if err, fatal := f.FinishReplacements(rowNaming("first"), false); err == nil || fatal != nil {
+	if err, fatal := f.FinishReplacements(rowNaming("first")); err == nil || fatal != nil {
 		t.Fatal(err, fatal)
 	}
 	if f.Settled(testID, "a.txt", sha256Hex("first")) || !f.Settled(testID, "a.txt", sha256Hex("wrong")) {
@@ -434,7 +409,7 @@ func TestUnreadableRecordsAreNotPassedOver(t *testing.T) {
 	if err := os.WriteFile(dir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, fatal := f.FinishReplacements(rowNaming("first"), false); fatal == nil {
+	if _, fatal := f.FinishReplacements(rowNaming("first")); fatal == nil {
 		t.Error("passed over")
 	}
 }
@@ -452,7 +427,7 @@ func TestACommitSettlesThePathFirst(t *testing.T) {
 			return "", errors.New("unreadable")
 		}
 		return sha256Hex("first"), nil
-	}, false); err == nil || fatal != nil {
+	}); err == nil || fatal != nil {
 		t.Fatal(err, fatal)
 	}
 	refuse(t, f, "third")
@@ -534,7 +509,7 @@ func TestAFailedPlacementKeepsAnUnsettledRecord(t *testing.T) {
 	f := openTest(t)
 	store(t, f, "a.txt", "wrong")
 	cutAt(t, f, "recorded", "other")
-	if err, _ := f.FinishReplacements(rowNaming("first"), false); !errors.Is(err, errNeitherCopy) {
+	if err, _ := f.FinishReplacements(rowNaming("first")); !errors.Is(err, errNeitherCopy) {
 		t.Fatal(err)
 	}
 	stage(t, f, testID, "a.txt", "newer")
@@ -646,7 +621,7 @@ func TestAMissingFilesReplacementIsHeldToItsRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err, _ := g.FinishReplacements(rowNaming("first"), false); !errors.Is(err, errNeitherCopy) {
+		if err, _ := g.FinishReplacements(rowNaming("first")); !errors.Is(err, errNeitherCopy) {
 			t.Error(err)
 		}
 		unserved(t, g)
@@ -703,7 +678,7 @@ func TestSettlingAPrunedFolderAndAStuckCopy(t *testing.T) {
 	}
 	record()
 	for _, row := range []func(string, string) (string, error){rowNaming("first"), func(string, string) (string, error) { return "", nil }} {
-		if err, _ := f.FinishReplacements(row, false); err == nil || len(replaceRecords(t, f)) != 1 {
+		if err, _ := f.FinishReplacements(row); err == nil || len(replaceRecords(t, f)) != 1 {
 			t.Errorf("settled beside a copy that stays: %v", err)
 		}
 	}

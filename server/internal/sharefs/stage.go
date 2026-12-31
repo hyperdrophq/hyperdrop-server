@@ -134,16 +134,23 @@ func (f *FS) OpenStage(id, pid, owner, opener string) error {
 	}
 	data, err := json.Marshal(o)
 	if err == nil {
-		err = replaceFile(root, filepath.Join(dir, stageOwnerName), data, true)
+		err = f.replaceFile(root, filepath.Join(dir, stageOwnerName), data, true)
 	}
 	if err != nil {
 		root.RemoveAll(dir)
 		return f.mapDiskErr(err)
 	}
-	syncDir(root, stageDirName)
+	// The share's folder and stage/ may be this publish's own, and a commit
+	// journal is only as durable as the folders above it.
+	for _, d := range []string{stageDirName, ".", sharesParent} {
+		if err := f.syncDir(root, d); err != nil {
+			root.RemoveAll(dir)
+			return f.mapDiskErr(err)
+		}
+	}
 	if err := f.admitStage(id, pid, &stageState{owner: owner, opener: o.opener(), created: time.Now(), declared: map[string]int64{}}); err != nil {
 		root.RemoveAll(dir)
-		syncDir(root, stageDirName)
+		_ = f.syncDir(root, stageDirName) // a stage a crash brings back is swept
 		return err
 	}
 	return nil
@@ -319,7 +326,8 @@ func (f *FS) retireStage(id, pid string) error {
 		}
 		return err
 	}
-	syncDir(root, stageDirName)
+	// One a crash brings back is settled again by its journal and its rows.
+	_ = f.syncDir(root, stageDirName)
 	f.stagesMu.Lock()
 	if f.stageRetired[id] == nil {
 		f.stageRetired[id] = map[string]bool{}

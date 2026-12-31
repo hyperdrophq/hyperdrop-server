@@ -382,7 +382,7 @@ func TestAnAIAppEditsANoteWithoutChangingItsLinks(t *testing.T) {
 	note := mustTool(t, h, agent, "share_text", `{"name":"Shopping","text":"milk","links_enabled":false,"expires":"2d"}`)
 	id := note["id"].(string)
 	for _, text := range []string{"eggs", "rice", "  café\n"} {
-		args, _ := json.Marshal(map[string]string{"id": id, "text": text})
+		args, _ := json.Marshal(map[string]any{"id": id, "text": text, "overwrite": true})
 		got := mustTool(t, h, agent, "edit_text", string(args))
 		for _, k := range []string{"id", "file", "view_url", "download_url", "links_enabled", "expires_at"} {
 			if got[k] != note[k] {
@@ -394,7 +394,7 @@ func TestAnAIAppEditsANoteWithoutChangingItsLinks(t *testing.T) {
 		}
 	}
 	page := mustTool(t, h, agent, "share_text", `{"name":"Site","text":"<p>page</p>","html":true}`)
-	for _, args := range []string{`{"id":"` + id + `","text":" "}`, `{"id":"` + id + `","text":"` + strings.Repeat("x", 262145) + `"}`, `{"id":"` + page["id"].(string) + `","text":"oops"}`} {
+	for _, args := range []string{`{"id":"` + id + `","overwrite":true,"text":" "}`, `{"id":"` + id + `","overwrite":true,"text":"` + strings.Repeat("x", 262145) + `"}`, `{"id":"` + page["id"].(string) + `","overwrite":true,"text":"oops"}`} {
 		if out, refused := callTool(t, h, agent, "edit_text", args); !refused {
 			t.Fatalf("accepted: %v", out)
 		}
@@ -419,7 +419,7 @@ func TestAnAIAppFindsAndEditsANoteSharedWithItOnlyWithEdit(t *testing.T) {
 	note := mustTool(t, h, owner, "share_text", `{"name":"First","text":"old"}`)
 	id := note["id"].(string)
 	grant(id, metadb.Rights{Add: true})
-	args := `{"id":"` + id + `","text":"new"}`
+	args := `{"id":"` + id + `","overwrite":true,"text":"new"}`
 	if _, refused := callTool(t, h, reader, "edit_text", args); !refused {
 		t.Fatal("Add replaced a note")
 	}
@@ -470,7 +470,7 @@ func TestMCPSharingGuidance(t *testing.T) {
 		}
 	}
 	page := mustTool(t, h, a, "share_text", `{"name":"Clips","text":"<script>document.body.textContent='clips'</script>","html":true}`)
-	edit := mustTool(t, h, a, "edit_page", `{"id":"`+page["id"].(string)+`","html":"<p>Clips</p>"}`)
+	edit := mustTool(t, h, a, "edit_page", `{"id":"`+page["id"].(string)+`","overwrite":true,"html":"<p>Clips</p>"}`)
 	for _, out := range []map[string]any{page, edit} {
 		viewNote, _ := out["view_note"].(string)
 		if !strings.Contains(viewNote, "Quick Look") {

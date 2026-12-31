@@ -9,7 +9,7 @@ import (
 // sysPath is a fixed system path (written with forward slashes) under the
 // Env's system root.
 func sysPath(e Env, p string) string {
-	return filepath.Join(e.sysRoot, filepath.FromSlash(p))
+	return filepath.Join(e.SysRoot, filepath.FromSlash(p))
 }
 
 func isFile(p string) bool {

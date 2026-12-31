@@ -499,10 +499,8 @@ func (f *FS) settle(id string, root *os.Root, rel string, row func(id, rel strin
 // committed row at a path names, "" when there is none; the store keeps it
 // for the paths a later commit settles. Each path that cannot be settled is
 // unsettled, its record kept for the next start, and is named in the error.
-// With another server live on the data directory (contended) a record may be
-// its commit under way: nothing is touched and every recorded path is
-// unsettled. fatal is an error that leaves the paths unknown.
-func (f *FS) FinishReplacements(row func(id, rel string) (string, error), contended bool) (err, fatal error) {
+// fatal is an error that leaves the paths unknown.
+func (f *FS) FinishReplacements(row func(id, rel string) (string, error)) (err, fatal error) {
 	f.committedSHA = row
 	dir := filepath.Join(f.dataDir, replacingDirName)
 	entries, err := os.ReadDir(dir)
@@ -516,7 +514,7 @@ func (f *FS) FinishReplacements(row func(id, rel string) (string, error), conten
 	for _, e := range entries {
 		id, part, _ := strings.Cut(e.Name(), ".")
 		name := filepath.Join(dir, e.Name())
-		if whole, ok := strings.CutSuffix(part, ".tmp"); ok && !contended && shareid.ValidID(id) && isPartName(whole) {
+		if whole, ok := strings.CutSuffix(part, ".tmp"); ok && shareid.ValidID(id) && isPartName(whole) {
 			os.Remove(name) // of a commit that had not changed its path
 			continue
 		}
@@ -525,9 +523,6 @@ func (f *FS) FinishReplacements(row func(id, rel string) (string, error), conten
 		}
 		data, err := os.ReadFile(name)
 		if err != nil {
-			if contended && errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
 			f.setUnsettled(id, "")
 			errs = append(errs, err)
 			continue
@@ -536,10 +531,6 @@ func (f *FS) FinishReplacements(row func(id, rel string) (string, error), conten
 		if json.Unmarshal(data, &rec) != nil || rec.Share != id || !shareid.ValidRelPath(rec.Path) || partName(rec.Path) != part {
 			f.setUnsettled(id, "")
 			errs = append(errs, fmt.Errorf("%s: not a replace record", e.Name()))
-			continue
-		}
-		if contended {
-			f.setUnsettled(id, rec.Path)
 			continue
 		}
 		if err := f.settleAlone(id, rec.Path); err != nil {

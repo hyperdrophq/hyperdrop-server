@@ -54,7 +54,7 @@ func TestCursorLinkEscapesTheName(t *testing.T) {
 
 func TestCursorDetectedByApp(t *testing.T) {
 	e, _ := testEnv(t)
-	mkdir(t, filepath.Join(e.sysRoot, "Applications", "Cursor.app"))
+	mkdir(t, filepath.Join(e.SysRoot, "Applications", "Cursor.app"))
 	if _, ok := (cursor{}).detect(e); !ok {
 		t.Fatal("/Applications/Cursor.app should mark Cursor installed")
 	}

@@ -105,6 +105,9 @@ type FS struct {
 	// directory itself), and an error it returns stands for that sync's
 	// failure. Tests set it; it is nil otherwise.
 	DirSyncFault func(dir string) error
+
+	owedMu sync.Mutex
+	owed   map[owedKey]Journal // marks a full or failing disk refused (OweJournal)
 	// InodeSpace probes free and total inodes of that filesystem. Open sets the
 	// real Statfs probe; tests replace it.
 	InodeSpace func(dir string) (free, total int64, err error)

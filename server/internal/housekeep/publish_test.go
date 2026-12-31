@@ -3,6 +3,7 @@ package housekeep
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -536,5 +537,140 @@ func TestABootThatCannotReadAPublishKeepsIt(t *testing.T) {
 			}
 			x.everyRowHoldsItsBytes(t)
 		})
+	}
+}
+
+// A commit whose folders cannot be made durable is not finished: its error
+// is answered, its journal stays, and the next pass syncs the folders again
+// though every file is in place already.
+func TestACommitWaitsForItsFoldersToBeDurable(t *testing.T) {
+	for _, folder := range []string{"files", "files/d"} {
+		t.Run(folder, func(t *testing.T) {
+			x := setupPublish(t)
+			x.commitMarked(t)
+			failed := errors.New("the disk refused")
+			synced := map[string]bool{}
+			failing := true
+			x.fs.DirSyncFault = func(dir string) error {
+				if failing && filepath.ToSlash(dir) == folder {
+					return failed
+				}
+				synced[filepath.ToSlash(dir)] = true
+				return nil
+			}
+			if n, err := RetryPublishes(x.db, x.fs); n != 0 || !errors.Is(err, failed) {
+				t.Fatalf("RetryPublishes = %d, %v, want the sync's error", n, err)
+			}
+			if _, held, err := x.fs.ReadJournal(x.id, x.pid); err != nil || !held {
+				t.Fatalf("the journal of a commit not durable yet is gone (%v)", err)
+			}
+			x.everyRowHoldsItsBytes(t)
+			if n, err := RetryPublishes(x.db, x.fs); n != 0 || !errors.Is(err, failed) {
+				t.Fatalf("a second failing pass = %d, %v, want the sync's error", n, err)
+			}
+			failing = false
+			clear(synced)
+			if n, err := RetryPublishes(x.db, x.fs); n != 1 || err != nil {
+				t.Fatalf("RetryPublishes = %d, %v, want the commit finished", n, err)
+			}
+			for _, dir := range []string{"files", "files/d"} {
+				if !synced[dir] {
+					t.Errorf("%s was not synced again", dir)
+				}
+			}
+			x.everyRowHoldsItsBytes(t)
+		})
+	}
+}
+
+// A publish that turns a folder into a file is finished by a later pass too,
+// though the removed file's folder is a file by then.
+func TestAFolderTurnedIntoAFileIsFinishedLater(t *testing.T) {
+	x := setupPublish(t)
+	x.upload(t, x.id, "e/f/old.txt", "old")
+	s, err := x.fs.WriteStaged(x.id, x.pid, "e", strings.NewReader("now a file"), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.staged["e"] = s
+	x.journal = sharefs.Journal{Files: []string{"a.txt", "d/c.txt", "e"}, Delete: []string{"b.txt", "e/f/old.txt"}}
+	x.commitMarked(t)
+	failed := errors.New("the disk refused")
+	x.fs.DirSyncFault = func(dir string) error {
+		if filepath.ToSlash(dir) == "files/d" {
+			return failed
+		}
+		return nil
+	}
+	if n, err := RetryPublishes(x.db, x.fs); n != 0 || !errors.Is(err, failed) {
+		t.Fatalf("RetryPublishes = %d, %v, want the sync's error", n, err)
+	}
+	x.fs.DirSyncFault = nil
+	if n, err := RetryPublishes(x.db, x.fs); n != 1 || err != nil {
+		t.Fatalf("RetryPublishes = %d, %v, want the commit finished", n, err)
+	}
+	x.everyRowHoldsItsBytes(t)
+}
+
+// A commit whose mark could not be written is marked, and finished, by the
+// pass once the disk takes the mark.
+func TestACommitWhoseMarkFailedIsFinished(t *testing.T) {
+	x := setupPublish(t)
+	x.commitMarked(t)
+	marked, _, err := x.fs.ReadJournal(x.id, x.pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.fs.WriteJournal(x.id, x.pid, x.journal); err != nil {
+		t.Fatal(err)
+	}
+	x.fs.OweJournal(x.id, x.pid, marked)
+	failed := errors.New("the disk refused")
+	x.fs.DirSyncFault = func(string) error { return failed }
+	if n, err := RetryPublishes(x.db, x.fs); n != 0 || !errors.Is(err, failed) {
+		t.Fatalf("RetryPublishes = %d, %v, want the write's error", n, err)
+	}
+	x.fs.DirSyncFault = nil
+	if n, err := RetryPublishes(x.db, x.fs); n != 1 || err != nil {
+		t.Fatalf("RetryPublishes = %d, %v, want the commit finished", n, err)
+	}
+	x.everyRowHoldsItsBytes(t)
+	if n, err := RetryPublishes(x.db, x.fs); n != 0 || err != nil {
+		t.Fatalf("a second pass = %d, %v, want nothing to do", n, err)
+	}
+}
+
+// The folders a new publish stages in are durable before it is answered
+// open, the share's own among them.
+func TestAnOpenPublishIsDurable(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	synced := map[string]bool{}
+	x.fs.DirSyncFault = func(dir string) error { synced[filepath.ToSlash(dir)] = true; return nil }
+	if err := x.fs.OpenStage(d.ID, shareid.NewPublishID(), "alice", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"shares", ".", "stage"} {
+		if !synced[dir] {
+			t.Errorf("%s was not synced (%v)", dir, synced)
+		}
+	}
+}
+
+// A journal that may not be durable is refused before any row is written,
+// and leaves the publish open with none.
+func TestAJournalThatIsNotDurableIsRefused(t *testing.T) {
+	x := setupPublish(t)
+	failed := errors.New("the disk refused")
+	x.fs.DirSyncFault = func(string) error { return failed }
+	if err := x.fs.WriteJournal(x.id, x.pid, x.journal); !errors.Is(err, failed) {
+		t.Fatalf("WriteJournal = %v, want the sync's error", err)
+	}
+	if _, held, err := x.fs.ReadJournal(x.id, x.pid); err != nil || held {
+		t.Fatalf("a refused journal is still there (%v)", err)
+	}
+	x.fs.DirSyncFault = nil
+	if err := x.fs.WriteJournal(x.id, x.pid, x.journal); err != nil {
+		t.Fatal(err)
 	}
 }

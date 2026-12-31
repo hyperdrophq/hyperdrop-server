@@ -51,7 +51,7 @@ func TestClaudeDesktopWindowsMSIXPath(t *testing.T) {
 
 func TestClaudeDesktopDetectedByApp(t *testing.T) {
 	e, _ := testEnv(t)
-	mkdir(t, filepath.Join(e.sysRoot, "Applications", "Claude.app"))
+	mkdir(t, filepath.Join(e.SysRoot, "Applications", "Claude.app"))
 	if _, ok := (claudeDesktop{}).detect(e); !ok {
 		t.Fatal("/Applications/Claude.app should mark Claude Desktop installed")
 	}

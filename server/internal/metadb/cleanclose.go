@@ -148,16 +148,12 @@ func (db *DB) CloseClean(volume json.RawMessage) (recorded bool, err error) {
 	return true, nil
 }
 
-// stillSole reports whether a serving open's close may leave a record: no
-// other server held the serving lock against it, and the database still
-// holds its run token, which every later serving open replaces. An open
+// stillSole reports whether a serving open's close may leave a record: the
+// database still holds its run token, which every later serving open replaces. An open
 // that is not a serving one has no token to compare.
 func (db *DB) stillSole() bool {
 	if db.stats.Run == "" {
 		return true
-	}
-	if db.stats.Distrust == distrustBusy {
-		return false
 	}
 	var held string
 	if err := db.r.QueryRow(`SELECT value FROM meta WHERE key = ?`, openRunKey).Scan(&held); err != nil {

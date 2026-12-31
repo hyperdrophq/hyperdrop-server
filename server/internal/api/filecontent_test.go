@@ -139,6 +139,9 @@ func TestAnAIAppPeeksSearchesAndReads(t *testing.T) {
 		first["next_offset"] == nil || second["binary"] != true || peek["next_after"] != "photo.jpg" || peek["remaining"] != float64(1) {
 		t.Fatalf("peek %v", peek)
 	}
+	if first["sha256"] != sha(chat+"[10:05] Мама: купи ХЛЕБ\n") || second["sha256"] != sha(string(aJPEG(t, 8, 6))) {
+		t.Fatalf("the versions %v and %v", first["sha256"], second["sha256"])
+	}
 	rest := mustTool(t, h, agent, "peek_files", `{"id":"`+id+`","after":"photo.jpg"}`)
 	if rows := rest["files"].([]any); len(rows) != 1 || rows[0].(map[string]any)["text"] != "package main\n\nfunc main() {}\n" || rest["next_after"] != nil {
 		t.Fatalf("the rest %v", rest)

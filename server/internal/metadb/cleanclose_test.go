@@ -242,6 +242,7 @@ func TestACrashLeavesOnlyTheOpenRecord(t *testing.T) {
 		t.Fatalf("record %+v while the database is open, want the open record alone", rec)
 	}
 
+	abandoned.StopWithoutClosing()
 	db, err := Open(v.dir)
 	if err != nil {
 		t.Fatal(err)
