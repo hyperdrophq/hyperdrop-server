@@ -26,8 +26,8 @@ Go 1.27.5 or newer (the `go` line of `server/go.mod`), shellcheck 0.9.0. Every c
 test that fails without it.
 
 This repository is published from HyperDrop's main repository, and that project's own CI runs
-these checks on the published tree before every publish; this repository carries no CI of its
-own.
+these checks on the published tree before every publish. GitHub Actions runs them again here, in the
+open, after each one ([`checks.yml`](.github/workflows/checks.yml)).
 
 ## Rules a change must keep
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/hyperdrophq/hyperdrop-server/security/advisories/new
+    about: Privately, never in a public issue. SECURITY.md says what to include.
+  - name: Troubleshooting
+    url: https://gethyperdrop.com/docs/troubleshooting/
+    about: Certificates, routers, Synology packages and sign-in.
