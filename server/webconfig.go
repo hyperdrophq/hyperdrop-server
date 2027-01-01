@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"hyperdrop/core/webbundle"
@@ -20,9 +19,9 @@ type webConfig struct {
 	// place of any install; "" serves the installed bundle.
 	DevDir string
 	// Keys are the web release keys a bundle must be signed by:
-	// webbundle.TrustedKeys plus any development keys
+	// webbundle.ReleaseKeys plus any development keys
 	// (HYPERDROP_WEB_DEV_KEYS, comma-separated base64 Ed25519 public keys).
-	Keys []string
+	Keys webbundle.Keys
 	// Base is the directory of the web release manifest (webapp.ResolveBase
 	// over HYPERDROP_WEB_RELEASES and HYPERDROP_SERVER_RELEASES); "" never
 	// fetches. BaseErr says why a malformed value turned fetching off.
@@ -42,7 +41,7 @@ func resolveWeb(lookup func(string) (string, bool), allowPrivate bool) (webConfi
 		v, _ := lookup(k)
 		return v
 	}
-	wc := webConfig{Keys: slices.Clone(webbundle.TrustedKeys)}
+	wc := webConfig{Keys: webbundle.ReleaseKeys()}
 	dir, keys := get("HYPERDROP_WEB_DEV_DIR"), get("HYPERDROP_WEB_DEV_KEYS")
 	if (dir != "" || keys != "") && !allowPrivate {
 		return wc, errors.New("HYPERDROP_WEB_DEV_DIR and HYPERDROP_WEB_DEV_KEYS serve a web client no release key signed, " +
@@ -63,7 +62,7 @@ func resolveWeb(lookup func(string) (string, bool), allowPrivate bool) (webConfi
 			if pub, err := base64.StdEncoding.DecodeString(k); err != nil || len(pub) != ed25519.PublicKeySize {
 				return wc, fmt.Errorf("HYPERDROP_WEB_DEV_KEYS: %q is not a base64 Ed25519 public key", k)
 			}
-			wc.Keys = append(wc.Keys, k)
+			wc.Keys.Ed25519 = append(wc.Keys.Ed25519, k)
 		}
 	}
 	web, webSet := lookup("HYPERDROP_WEB_RELEASES")

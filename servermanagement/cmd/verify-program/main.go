@@ -11,9 +11,11 @@
 //	    can be compared byte for byte with one built from the source
 //
 // SIGFILE is server-management-<version>-<build>-<target>.program.sig from the
-// download page. Exit status 0 and one line on standard output when the
+// download page. The ML-DSA signature of the same program, published as
+// server-management-<version>-<build>-<target>.program.mldsa.sig, is checked too
+// when it is beside SIGFILE, and the line says so. Exit status 0 and one line on standard output when the
 // signature verifies under the Server Management release keys
-// (serversig.ManagementKeys); 1 and the reason on standard error when it does
+// (serversig.ManagementKeys and ManagementKeysMLDSA); 1 and the reason on standard error when it does
 // not; 2 for a wrong command line.
 package main
 
@@ -24,18 +26,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"hyperdrop/core/serversig"
 	"hyperdrop/servermanagement/programfile"
 )
 
-var trustedKeys = serversig.ManagementKeys
+var trustedKeys, trustedKeysMLDSA = serversig.ManagementKeys, serversig.ManagementKeysMLDSA
 
 func main() {
-	os.Exit(run(os.Args[1:], trustedKeys, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], trustedKeys, trustedKeysMLDSA, os.Stdout, os.Stderr))
 }
 
-func run(args, keys []string, stdout, stderr io.Writer) int {
+func run(args, keys, keysMLDSA []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify-program", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	archive := fs.Bool("archive", false, "the first argument is a download; check the program inside it")
@@ -75,7 +78,19 @@ func run(args, keys []string, stdout, stderr io.Writer) int {
 	if err := serversig.VerifyManagementProgram(keys, sig, program); err != nil {
 		return fail(err)
 	}
+	mldsa, err := serversig.ReadMLDSA(strings.TrimSuffix(sigPath, ".sig"))
+	if err != nil {
+		return fail(err)
+	}
+	present, err := serversig.CheckManagementProgramMLDSA(keysMLDSA, mldsa, program)
+	if err != nil {
+		return fail(err)
+	}
+	valid := "signature valid"
+	if present {
+		valid = "both signatures valid"
+	}
 	sum := sha256.Sum256(program)
-	fmt.Fprintf(stdout, "%s: signature valid (sha256 %s)\n", what, hex.EncodeToString(sum[:]))
+	fmt.Fprintf(stdout, "%s: %s (sha256 %s)\n", what, valid, hex.EncodeToString(sum[:]))
 	return 0
 }

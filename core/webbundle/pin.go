@@ -6,6 +6,9 @@ type Pin struct {
 	Build     int    `json:"build"`
 	Contract  string `json:"contract"`
 	Signature string `json:"signature"`
+	// SignatureMLDSA is the text of the bundle's ML-DSA signature file
+	// (pqsig.File), absent for a bundle without one.
+	SignatureMLDSA string `json:"signatureMldsa,omitempty"`
 }
 
 // ArchiveName limits release pins to the server's major and minor. Never

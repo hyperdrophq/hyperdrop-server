@@ -129,7 +129,7 @@ func TestConcurrentStagingsDoNotInterleave(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			body := elfBody(1<<20 + i)
-			errs[i] = h.stageRelease(bytes.NewReader(body), testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body))
+			errs[i] = h.stageRelease(bytes.NewReader(body), testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body), nil)
 		}()
 	}
 	wg.Wait()
@@ -142,7 +142,7 @@ func TestConcurrentStagingsDoNotInterleave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyStaged(filepath.Join(dir, stagedName), sig, "9.9.9"); err != nil {
+	if err := verifyStaged(filepath.Join(dir, stagedName), sig, nil, "9.9.9"); err != nil {
 		t.Fatalf("the staged pair does not verify: %v", err)
 	}
 }

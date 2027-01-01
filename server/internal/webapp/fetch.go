@@ -2,6 +2,7 @@ package webapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/webbundle"
 	"hyperdrop/server/internal/fetchloop"
 	"hyperdrop/server/internal/selfupdate"
@@ -249,11 +251,36 @@ func (f *Fetcher) install(ctx context.Context, r webbundle.Release) error {
 	if err != nil {
 		return err
 	}
-	if err := f.st.Install(archive, sig, r.Version, r.Build, r.Contract); err != nil {
+	sigs := webbundle.Signatures{File: sig}
+	if sigs.MLDSA, err = f.secondSignature(ctx, archiveURL); err != nil {
+		return err
+	}
+	if err := f.st.Install(archive, sigs, r.Version, r.Build, r.Contract); err != nil {
 		return fmt.Errorf("installing the web version %s build %d: %w", r.Version, r.Build, err)
 	}
 	log.Printf("web client: installed the web version %s build %d", r.Version, r.Build)
 	return nil
+}
+
+// secondSignature downloads the raw ML-DSA signature published beside the
+// archive at archiveURL, nil when it cannot be had: a missing one, which
+// webbundle.Check judges. What came and is not a signature is refused.
+func (f *Fetcher) secondSignature(ctx context.Context, archiveURL string) ([]byte, error) {
+	file, err := f.get(ctx, archiveURL+pqsig.Suffix, pqsig.MaxFile)
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, fetchloop.ErrTooLarge):
+		return nil, fmt.Errorf("%s%s: %w", archiveURL, pqsig.Suffix, pqsig.ErrMalformed)
+	case err != nil:
+		log.Printf("web client: no ML-DSA signature: %v", err)
+		return nil, nil
+	}
+	raw, err := pqsig.ParseFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s%s: %w", archiveURL, pqsig.Suffix, err)
+	}
+	return raw, nil
 }
 
 // resolve reads a manifest URL relative to the base, refusing one on another

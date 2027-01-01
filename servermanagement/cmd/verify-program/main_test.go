@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/serversig"
 	"hyperdrop/servermanagement/programfile/fixture"
 )
@@ -22,6 +24,10 @@ func TestVerifyProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := []string{base64.StdEncoding.EncodeToString(pub)}
+	second, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	write := func(name string, b []byte) string {
 		p := filepath.Join(dir, name)
@@ -36,13 +42,33 @@ func TestVerifyProgram(t *testing.T) {
 	sig := write("program.sig", serversig.SignManagementProgram(priv, program))
 	call := func(args ...string) (int, string, string) {
 		var out, errs bytes.Buffer
-		status := run(args, keys, &out, &errs)
+		status := run(args, keys, []string{pqsig.PublicKey(second)}, &out, &errs)
 		return status, out.String(), errs.String()
 	}
 
 	status, out, errs := call(good, sig)
 	if want := good + ": signature valid (sha256 " + hex.EncodeToString(sum[:]) + ")\n"; status != 0 || out != want {
 		t.Fatalf("a signed program: status %d, stdout %q, stderr %q; want %q", status, out, errs, want)
+	}
+
+	// The ML-DSA signature beside the signature file is checked too.
+	both := write("both.sig", serversig.SignManagementProgram(priv, program))
+	for _, c := range []struct {
+		context pqsig.Context
+		status  int
+		out     string
+	}{
+		{pqsig.ManagementProgram, 0, good + ": both signatures valid (sha256 " + hex.EncodeToString(sum[:]) + ")\n"},
+		{pqsig.ManagementArchive, 1, ""},
+	} {
+		raw, err := pqsig.Sign(second, c.context, []byte(serversig.ManagementProgramStatement(program)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("both"+pqsig.Suffix, pqsig.File(raw))
+		if status, out, errs := call(good, both); status != c.status || out != c.out {
+			t.Fatalf("an ML-DSA signature for %s: status %d, stdout %q, stderr %q", c.context, status, out, errs)
+		}
 	}
 
 	tampered := write("tampered", []byte("the program!"))

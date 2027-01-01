@@ -14,7 +14,8 @@ needed: the check compares SHA-256 sums.
 - **The release signature names that binary.** Each download has a `.sig` beside it, the release
   signature a server checks before it installs an update (see
   [`docs/security.md`](security.md#updates)). It names the SHA-256 of the uncompressed binary, so
-  the three sums (built, downloaded, signed) must be the same.
+  the three sums (built, downloaded, signed) must be the same. From 1.20 a second, post-quantum
+  signature of the same statement sits beside it in `.mldsa.sig`.
 - **Your server runs it.** Every Linux install (Server Management, the one-line installer, Update
   Server in the apps and the server's own automatic update) installs that published binary at
   `/usr/local/bin/hyperdrop-server`, so its SHA-256 is the release's.
@@ -125,7 +126,8 @@ copy the package manager owns from replacing itself.
 Each tagged release publishes, beside the downloads, a signature of each of the seven programs:
 `server-management-<version>-<build>-<target>.program.sig`, an Ed25519 signature over the
 program's SHA-256 under the Server Management release keys in `core/serversig`
-(`ManagementKeys`). The three things compared are the program built from the tag, the program
+(`ManagementKeys`), and a `.program.mldsa.sig` beside it with the ML-DSA-65 one
+(`ManagementKeysMLDSA`) once a release has them. The three things compared are the program built from the tag, the program
 taken out of the download, and the program that signature names.
 
 Nothing else in a download is compared: not the README, not a package's control data. The

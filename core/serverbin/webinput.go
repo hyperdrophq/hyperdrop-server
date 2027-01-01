@@ -47,7 +47,11 @@ func prepareWebInput(dir, sourceDir, tmp string) error {
 	if err != nil {
 		return err
 	}
-	if err := webbundle.Verify(webbundle.TrustedKeys, []byte(pin.Signature), pin.Version, pin.Build, pin.Contract, data); err != nil {
+	sigs, err := pin.Signatures()
+	if err != nil {
+		return err
+	}
+	if _, err := webbundle.Check(webbundle.ReleaseKeys(), sigs, pin.Version, pin.Build, pin.Contract, data); err != nil {
 		return err
 	}
 	target, err := filepath.Abs(filepath.Join(tmp, "web.archive"))

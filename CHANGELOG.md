@@ -4,6 +4,12 @@ Every release of the HyperDrop server, newest first, with the notes it was publi
 [releases](https://github.com/hyperdrophq/hyperdrop-server/releases) hold the builds. Server Management
 has [its own release notes](https://gethyperdrop.com/downloads/server-management/).
 
+## 1.20.0 (2027-01-01)
+
+- Updates are now signed twice: with the signature used so far, and with ML-DSA, a newer kind made to hold against quantum computers. The server checks the second signature on every update that carries one and refuses the update if it is wrong.
+- Nothing to do on your side. Updates without the second signature still install for now; a later version will require it.
+- The server keeps working with apps back to version 1.11.
+
 ## 1.19.2 (2027-01-01)
 
 - A server set up with a free hyperdrop.link name, for example in Docker, now writes the link that approves the name to its log.

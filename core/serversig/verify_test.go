@@ -76,15 +76,17 @@ func TestTrustedKeysMatchTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := regexp.MustCompile(`(?s)var TrustedKeys = \[\]string\{(.*?)\}`).FindSubmatch(src)
-	if block == nil {
-		t.Fatal("no TrustedKeys in server/internal/updatesig/updatesig.go")
-	}
-	var server []string
-	for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(block[1], -1) {
-		server = append(server, string(m[1]))
-	}
-	if !slices.Equal(server, TrustedKeys) {
-		t.Fatalf("serversig.TrustedKeys = %v, the server trusts %v", TrustedKeys, server)
+	for name, ours := range map[string][]string{"TrustedKeys": TrustedKeys, "TrustedKeysMLDSA": TrustedKeysMLDSA} {
+		block := regexp.MustCompile(`(?s)var ` + name + ` = \[\]string\{(.*?)\}`).FindSubmatch(src)
+		if block == nil {
+			t.Fatalf("no %s in server/internal/updatesig/updatesig.go", name)
+		}
+		var server []string
+		for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(block[1], -1) {
+			server = append(server, string(m[1]))
+		}
+		if len(ours) == 0 || !slices.Equal(server, ours) {
+			t.Errorf("serversig.%s = %v, the server trusts %v", name, ours, server)
+		}
 	}
 }

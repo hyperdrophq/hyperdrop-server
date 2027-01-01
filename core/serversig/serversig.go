@@ -100,14 +100,18 @@ func Raw(data []byte) ([]byte, error) {
 // LoadKey reads the private key from KeyEnv's path, else DefaultKeyPath.
 // ErrNoKey when neither holds a file.
 func LoadKey(getenv func(string) string) (ed25519.PrivateKey, error) {
+	return loadKeyFile(KeyPath(getenv), ErrNoKey)
+}
+
+// KeyPath is where LoadKey reads the key: KeyEnv's path, else DefaultKeyPath.
+func KeyPath(getenv func(string) string) string {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	path := getenv(KeyEnv)
-	if path == "" {
-		path = DefaultKeyPath()
+	if path := getenv(KeyEnv); path != "" {
+		return path
 	}
-	return loadKeyFile(path, ErrNoKey)
+	return DefaultKeyPath()
 }
 
 // loadKeyFile reads the PEM private key at path; missing when no file is

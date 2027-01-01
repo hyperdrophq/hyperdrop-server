@@ -69,7 +69,7 @@ type meta struct {
 // Store is the web client's installs under one data directory.
 type Store struct {
 	root     string
-	keys     []string
+	keys     webbundle.Keys
 	contract string
 
 	install sync.Mutex // one install at a time
@@ -82,10 +82,10 @@ type Store struct {
 }
 
 // Open reads <dataDir>/web, creating it, and removes what an interrupted
-// extraction left. keys are the trusted web release keys (base64 Ed25519) and
-// serverContract this server's own version. A pointer that does not name a
+// extraction left. keys are the trusted web release keys and serverContract
+// this server's own version. A pointer that does not name a
 // complete install reads as nothing installed.
-func Open(dataDir string, keys []string, serverContract string) (*Store, error) {
+func Open(dataDir string, keys webbundle.Keys, serverContract string) (*Store, error) {
 	root := filepath.Join(dataDir, "web")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("web client: %w", err)
@@ -188,10 +188,10 @@ func (s *Store) installed() (Installed, bool) {
 }
 
 // Check runs the refusals Install makes before it touches the disk: archive
-// must verify against sig for this version, build and contract, and the
-// contract must be one this server serves. It changes nothing.
-func (s *Store) Check(archive, sig []byte, version string, build int, contract string) error {
-	if err := webbundle.Verify(s.keys, sig, version, build, contract, archive); err != nil {
+// must verify against sigs (webbundle.Check) for this version, build and
+// contract, and the contract must be one this server serves. It changes nothing.
+func (s *Store) Check(archive []byte, sigs webbundle.Signatures, version string, build int, contract string) error {
+	if _, err := webbundle.Check(s.keys, sigs, version, build, contract, archive); err != nil {
 		return err
 	}
 	if !webbundle.Serves(contract, s.contract) {
@@ -200,13 +200,13 @@ func (s *Store) Check(archive, sig []byte, version string, build int, contract s
 	return nil
 }
 
-// Install verifies archive against sig for this version, build and contract,
+// Install verifies archive against sigs for this version, build and contract,
 // refuses a contract this server does not serve, extracts it and makes it
 // current, keeping the install it replaces. Any error leaves the current
 // install as it was. Installing the current version and build again does
 // nothing.
-func (s *Store) Install(archive, sig []byte, version string, build int, contract string) error {
-	if err := s.Check(archive, sig, version, build, contract); err != nil {
+func (s *Store) Install(archive []byte, sigs webbundle.Signatures, version string, build int, contract string) error {
+	if err := s.Check(archive, sigs, version, build, contract); err != nil {
 		return err
 	}
 	s.install.Lock()

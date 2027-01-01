@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/releasemanifest"
 	"hyperdrop/core/serversig"
 )
@@ -47,6 +48,8 @@ type Source struct {
 	HTTP *http.Client
 	Base string // ends in "/"
 	Keys []string
+	// KeysMLDSA are the keys of a release's ML-DSA signature.
+	KeysMLDSA []string
 }
 
 // Name is a release binary's file name on the website.
@@ -87,32 +90,53 @@ func (s Source) Release(ctx context.Context, version string) (Release, error) {
 	return Release{}, fmt.Errorf("HyperDrop Server %s is %w at %s yet", version, ErrUnpublished, s.Base)
 }
 
-// Binary downloads r's gzipped binary for arch and its signature file, and
-// answers them only when both checks hold.
-func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, []byte, error) {
+// Binary downloads r's gzipped binary for arch and its signatures, and
+// answers them only when every check holds.
+func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, serversig.Signatures, error) {
+	var none serversig.Signatures
 	f, ok := r.Linux[arch]
 	if !ok || f.Length <= 0 {
-		return nil, nil, fmt.Errorf("HyperDrop Server %s has no %s build", r.Version, arch)
+		return nil, none, fmt.Errorf("HyperDrop Server %s has no %s build", r.Version, arch)
 	}
 	if f.Length > MaxBinary {
-		return nil, nil, fmt.Errorf("HyperDrop Server %s for %s is %d bytes, over the %d byte limit", r.Version, arch, f.Length, MaxBinary)
+		return nil, none, fmt.Errorf("HyperDrop Server %s for %s is %d bytes, over the %d byte limit", r.Version, arch, f.Length, MaxBinary)
 	}
 	name := Name(r.Version, arch)
 	z, err := s.get(ctx, s.Base+name, f.Length+1)
 	if err != nil {
-		return nil, nil, fmt.Errorf("downloading %s: %w", name, err)
+		return nil, none, fmt.Errorf("downloading %s: %w", name, err)
 	}
 	if err := CheckDigest(name, z, f); err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
 	sig, err := s.get(ctx, s.Base+name+".sig", maxSignature)
 	if err != nil {
-		return nil, nil, fmt.Errorf("downloading the signature of %s: %w", name, err)
+		return nil, none, fmt.Errorf("downloading the signature of %s: %w", name, err)
 	}
 	if err := CheckSignature(name, z, sig, r.Version, arch, s.Keys, MaxRaw); err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
-	return z, sig, nil
+	second, err := s.SecondSignature(ctx, name, sig)
+	if err != nil {
+		return nil, none, err
+	}
+	return z, serversig.Signatures{File: sig, MLDSA: second}, nil
+}
+
+// SecondSignature downloads name's raw ML-DSA signature and holds it to the
+// statement of sig, the signature file already checked. It answers nil for
+// one that is missing and accepted.
+func (s Source) SecondSignature(ctx context.Context, name string, sig []byte) ([]byte, error) {
+	raw, err := serversig.FetchMLDSA(ctx, name, func(ctx context.Context) ([]byte, error) {
+		return s.get(ctx, s.Base+name+pqsig.Suffix, pqsig.MaxFile+1)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := (serversig.Signatures{File: sig, MLDSA: raw}).Check(s.KeysMLDSA); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return raw, nil
 }
 
 // CheckDigest holds gz to the manifest's length and SHA-256.

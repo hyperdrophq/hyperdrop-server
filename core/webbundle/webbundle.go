@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"hyperdrop/core/pqsig"
 )
 
 // Header is the first line of the statement.
@@ -43,6 +45,12 @@ const DevKeysEnv = "HYPERDROP_WEB_DEV_KEYS"
 // never belongs here; it is trusted only through DevKeysEnv.
 var TrustedKeys = []string{
 	"ZhR4KDPlsTTmc8VqgFOcB13EsJOcfW9YSE1X9ptSqqg=",
+}
+
+// TrustedKeysMLDSA are the ML-DSA-65 halves of the web release keys
+// (core/pqsig), base64, rotated as TrustedKeys is.
+var TrustedKeysMLDSA = []string{
+	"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",
 }
 
 var (
@@ -150,4 +158,18 @@ func Verify(keys []string, sig []byte, version string, build int, contract strin
 		}
 	}
 	return fmt.Errorf("%w (%s build %d, contract %s)", ErrUntrusted, version, build, contract)
+}
+
+// mldsaMode is what a bundle with no ML-DSA signature means.
+const mldsaMode = pqsig.Checked
+
+// CheckMLDSA holds raw, the bundle's raw ML-DSA signature or nothing, to the
+// statement Verify checks. present is false for a missing one that is
+// accepted (pqsig.Check).
+func CheckMLDSA(keys []string, raw []byte, version string, build int, contract string, archive []byte) (present bool, err error) {
+	st, err := statementFor(version, build, contract, archive)
+	if err != nil {
+		return false, err
+	}
+	return pqsig.Check(mldsaMode, keys, pqsig.WebBundle, []byte(st), raw)
 }

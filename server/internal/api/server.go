@@ -294,7 +294,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		CanStage: func() bool { return h.dep.UpdateDir != "" },
 		Store:    b.DB,
 		Stage:    h.stageRelease,
-		Keys:     updatesig.TrustedKeys,
+		Keys:     updatesig.TrustedKeys, KeysMLDSA: updatesig.TrustedKeysMLDSA,
 	})
 	h.loadWebPolicy()
 	if dep.PushRelay != "" {

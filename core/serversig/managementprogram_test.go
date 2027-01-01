@@ -1,13 +1,17 @@
 package serversig
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/core/pqsig"
 )
 
 // managementProgramVectorSig is the shared Windows Server Management program
@@ -77,6 +81,10 @@ func TestVerifyManagementProgram(t *testing.T) {
 func TestTheManagementProgramFixturesAreCurrent(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(vectorSeed)
 	sig := SignManagementProgram(key, managementProgramVector)
+	second, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), bytes.Repeat([]byte{7}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := map[string][]byte{
 		"key.pub":               []byte(vectorPublicKey() + "\n"),
 		"program":               managementProgramVector,
@@ -85,6 +93,7 @@ func TestTheManagementProgramFixturesAreCurrent(t *testing.T) {
 		"refused/changed.sig":   sig,
 		"refused/empty-sig":     managementProgramVector,
 		"refused/empty-sig.sig": nil,
+		"key.mldsa.pub":         []byte(pqsig.PublicKey(second) + "\n"),
 	}
 	dir := filepath.Join("testdata", "management-program")
 	if os.Getenv("HYPERDROP_WRITE_MANAGEMENT_PROGRAM_FIXTURES") == "1" {
@@ -97,6 +106,22 @@ func TestTheManagementProgramFixturesAreCurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		raw, err := pqsig.Sign(second, pqsig.ManagementProgram, []byte(ManagementProgramStatement(managementProgramVector)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteMLDSA(filepath.Join(dir, "program"), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An ML-DSA signature differs each time it is made, so the file is checked
+	// rather than compared.
+	raw, err := ReadMLDSA(filepath.Join(dir, "program"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, err := CheckManagementProgramMLDSA([]string{pqsig.PublicKey(second)}, raw, managementProgramVector); !present || err != nil {
+		t.Errorf("program.mldsa.sig is not current: %v", err)
 	}
 	for name, want := range files {
 		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))

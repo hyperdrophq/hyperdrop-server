@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hyperdrop/core/compatwindow"
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/webbundle"
 	"hyperdrop/server/internal/webapp"
 )
@@ -55,7 +56,11 @@ func run(record bool, out string) error {
 	if err != nil {
 		return err
 	}
-	if err = webbundle.Verify(webbundle.TrustedKeys, []byte(pin.Signature), pin.Version, pin.Build, pin.Contract, archive); err != nil {
+	sigs, err := pin.Signatures()
+	if err != nil {
+		return err
+	}
+	if _, err := webbundle.Check(webbundle.ReleaseKeys(), sigs, pin.Version, pin.Build, pin.Contract, archive); err != nil {
 		return err
 	}
 	// Supply the checked bytes themselves, even if the original path changes.
@@ -128,10 +133,24 @@ func recordPin(version string) error {
 		if err != nil {
 			return err
 		}
-		if err = webbundle.Verify(webbundle.TrustedKeys, sig, r.Version, r.Build, r.Contract, archive); err != nil {
+		pin.Signature = string(sig)
+		second, err := os.ReadFile(filepath.Join(downloads, r.URL+pqsig.Suffix))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		pin.Signature = string(sig)
+		if err == nil {
+			if _, err := pqsig.ParseFile(second); err != nil {
+				return fmt.Errorf("%s%s: %w", r.URL, pqsig.Suffix, err)
+			}
+		}
+		pin.SignatureMLDSA = string(second)
+		sigs, err := pin.Signatures()
+		if err != nil {
+			return err
+		}
+		if _, err = webbundle.Check(webbundle.ReleaseKeys(), sigs, r.Version, r.Build, r.Contract, archive); err != nil {
+			return err
+		}
 		contents, err := json.MarshalIndent(pin, "", "  ")
 		if err != nil {
 			return err

@@ -799,8 +799,12 @@ func runVerifyUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: hyperdrop-server verify-update <binary> <signature>")
 		return 2
 	}
-	sig, err := readSignature(args[1])
+	file, err := readSignature(args[1])
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return failed("verify-update", err)
+	}
+	sig, raw, err := updatesig.Open(file)
+	if err != nil {
 		return failed("verify-update", err)
 	}
 	bin, err := os.Open(args[0])
@@ -811,6 +815,13 @@ func runVerifyUpdate(args []string) int {
 	st, err := updatesig.Verify(updatesig.TrustedKeys, sig, bin, runtime.GOARCH, version)
 	if err != nil {
 		return failed("verify-update", err)
+	}
+	present, err := updatesig.CheckMLDSA(updatesig.TrustedKeysMLDSA, raw, sig)
+	if err != nil {
+		return failed("verify-update", err)
+	}
+	if !present {
+		fmt.Fprintln(os.Stderr, "hyperdrop-server: this update has no ML-DSA signature; its Ed25519 signature verifies")
 	}
 	fmt.Println("verified", st.Version, st.Arch)
 	return 0

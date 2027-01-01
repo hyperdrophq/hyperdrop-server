@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/webbundle"
 	"hyperdrop/server/internal/auditlog"
 	"hyperdrop/server/internal/webapp"
@@ -179,7 +180,8 @@ func (h *handler) webAppSettings() webAppOut {
 
 // installWebBundle is PUT /api/server/web?version=&build=&contract=: an
 // admin installs a bundle archive (the body, at most webBundleMax) with its
-// signature file's base64 in X-HyperDrop-Signature, for a box that cannot
+// signature files' base64 in X-HyperDrop-Signature and, when the bundle has
+// one, X-HyperDrop-Signature-MLDSA, for a box that cannot
 // reach the web manifest. It is verified and installed exactly as a fetched
 // bundle is. The caller's own step-up is required: X-HyperDrop-Password
 // (and X-HyperDrop-TOTP when the account has a second factor) must verify,
@@ -209,10 +211,17 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", "build must be a number")
 		return
 	}
-	sig := []byte(r.Header.Get("X-HyperDrop-Signature"))
+	sigs := webbundle.Signatures{File: []byte(r.Header.Get("X-HyperDrop-Signature"))}
+	if sent := r.Header.Values("X-HyperDrop-Signature-MLDSA"); len(sent) > 0 {
+		// A header value holds the file's text without its newline.
+		if sigs.MLDSA, err = pqsig.ParseFile([]byte(sent[0] + "\n")); err != nil {
+			writeWebBundleRefusal(w, err)
+			return
+		}
+	}
 	// The bundle's signature and window are checked before the step-up, so
 	// a bundle that would be refused anyway spends no code.
-	if err := h.dep.Web.Check(archive, sig, version, build, contract); err != nil {
+	if err := h.dep.Web.Check(archive, sigs, version, build, contract); err != nil {
 		writeWebBundleRefusal(w, err)
 		return
 	}
@@ -224,7 +233,7 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	was := h.auditWebVersion()
-	if err := h.dep.Web.Install(archive, sig, version, build, contract); err != nil {
+	if err := h.dep.Web.Install(archive, sigs, version, build, contract); err != nil {
 		writeWebBundleRefusal(w, err)
 		return
 	}
@@ -239,7 +248,8 @@ func (h *handler) installWebBundle(w http.ResponseWriter, r *http.Request) {
 // sent.
 func writeWebBundleRefusal(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, webbundle.ErrMalformed), errors.Is(err, webbundle.ErrUntrusted), errors.Is(err, webapp.ErrBadArchive):
+	case errors.Is(err, webbundle.ErrMalformed), errors.Is(err, webbundle.ErrUntrusted), errors.Is(err, webapp.ErrBadArchive),
+		errors.Is(err, pqsig.ErrMissing), errors.Is(err, pqsig.ErrMalformed), errors.Is(err, pqsig.ErrUntrusted):
 		writeErrorCode(w, http.StatusBadRequest, "web-bundle-invalid", err.Error())
 	case errors.Is(err, webapp.ErrPinned):
 		writeErrorCode(w, http.StatusConflict, "web-bundle-pinned", err.Error())

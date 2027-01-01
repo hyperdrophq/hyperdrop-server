@@ -39,7 +39,9 @@ what they gained. When that could not be established, the notes say so.
 Every official server binary carries an Ed25519 signature over its version, architecture and
 SHA-256. A server installs an update only when the binary already installed verifies that
 signature against the public keys in `server/internal/updatesig`, and it refuses a version older
-than its own. The root-owned installer copies the staged file out of the service account's reach
+than its own. From 1.20 a post-quantum ML-DSA-65 signature is published beside it: one that does not
+verify is refused, a missing one is accepted for now
+([`docs/security.md`](docs/security.md#updates)). The root-owned installer copies the staged file out of the service account's reach
 before that check runs, so staging a file never equals running it.
 
 Server Management installs an update of itself only when the archive's Ed25519 signature verifies

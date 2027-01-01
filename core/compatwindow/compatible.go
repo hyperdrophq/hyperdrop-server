@@ -89,12 +89,16 @@ func ForwardOf(contract string) int {
 }
 
 // ServeBackOf is how many minors older a client a server of contract serves:
-// ServeBackMinors from OpenAt, WidthOf below it.
+// ServeBackMinors from ServeBackRaisedAt, EarlierServeBackMinors from OpenAt,
+// WidthOf below it.
 func ServeBackOf(contract string) int {
-	if Opens(contract) {
-		return ServeBackMinors
+	if !Opens(contract) {
+		return WidthOf(contract)
 	}
-	return WidthOf(contract)
+	if major, minor, _ := majorMinor(contract); !atLeast(major, minor, ServeBackRaisedAt) {
+		return EarlierServeBackMinors
+	}
+	return ServeBackMinors
 }
 
 // Compatible says whether a client of contract client and a server of

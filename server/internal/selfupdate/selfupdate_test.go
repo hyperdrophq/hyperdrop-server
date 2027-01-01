@@ -127,16 +127,20 @@ func (s *site) setDown(name string) {
 }
 
 type rig struct {
-	t        *testing.T
-	site     *site
-	srv      *httptest.Server
-	store    *memStore
-	staged   [][]byte
-	stageErr error
-	now      time.Time
-	canStage bool
-	channel  string
-	running  string
+	t      *testing.T
+	site   *site
+	srv    *httptest.Server
+	store  *memStore
+	staged [][]byte
+	// stagedMLDSA are the raw ML-DSA signatures staged, and keysMLDSA the
+	// keys the checker holds them to.
+	stagedMLDSA [][]byte
+	keysMLDSA   []string
+	stageErr    error
+	now         time.Time
+	canStage    bool
+	channel     string
+	running     string
 	// unofficial builds the checker of a binary HyperDrop's build scripts
 	// did not make.
 	unofficial bool
@@ -155,10 +159,12 @@ func (r *rig) checker() *Checker {
 	return New(Config{Base: r.srv.URL + "/", HTTP: r.srv.Client(), Version: r.running, Arch: "amd64",
 		Channel: r.channel, Official: !r.unofficial, CanStage: func() bool { return r.canStage },
 		Store: r.store, Keys: []string{base64.StdEncoding.EncodeToString(releaseKey.Public().(ed25519.PublicKey))},
-		Stage: func(body io.Reader, sig []byte) error {
+		KeysMLDSA: r.keysMLDSA,
+		Stage: func(body io.Reader, sig, mldsa []byte) error {
 			if r.stageErr != nil {
 				return r.stageErr
 			}
+			r.stagedMLDSA = append(r.stagedMLDSA, mldsa)
 			raw, err := io.ReadAll(body)
 			r.staged = append(r.staged, raw)
 			return err
@@ -705,7 +711,7 @@ func TestARedirectOffTheBaseIsRefused(t *testing.T) {
 	t.Cleanup(origin.Close)
 	c := New(Config{Base: origin.URL + "/", HTTP: origin.Client(), Version: "1.1.0", Arch: "amd64",
 		CanStage: func() bool { return true }, Store: r.store,
-		Stage: func(body io.Reader, sig []byte) error {
+		Stage: func(body io.Reader, _, _ []byte) error {
 			raw, err := io.ReadAll(body)
 			r.staged = append(r.staged, raw)
 			return err
@@ -813,7 +819,7 @@ func TestTheStagedStreamIsTheSignedBinary(t *testing.T) {
 	raw := r.publish("1.1.1", "2026-11-02", releaseKey)
 	var got []byte
 	c := r.checker()
-	c.cfg.Stage = func(body io.Reader, sig []byte) error {
+	c.cfg.Stage = func(body io.Reader, _, _ []byte) error {
 		b, err := io.ReadAll(body)
 		got = b
 		return err

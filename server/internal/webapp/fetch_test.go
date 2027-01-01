@@ -275,7 +275,7 @@ func TestFetcherRefusesADowngrade(t *testing.T) {
 			t.Fatalf("latest %q, want the current %q, which outranks the pick", got, cur.version)
 		}
 		// The admin's install of the older bundle goes through.
-		if err := st.Install(oldA, oldS, old.Version, old.Build, old.Contract); err != nil {
+		if err := st.Install(oldA, webbundle.Signatures{File: oldS}, old.Version, old.Build, old.Contract); err != nil {
 			t.Fatalf("installing the older bundle by hand: %v", err)
 		}
 		if inst, _ := st.Current(); inst.Version != "1.0.1" || inst.Build != 2 {
@@ -289,12 +289,12 @@ func TestFetcherRefusesADowngrade(t *testing.T) {
 func TestFetcherMovesToAnOlderBundleThatServes(t *testing.T) {
 	s := newSigner(t)
 	dir := t.TempDir()
-	newerServer, err := Open(dir, []string{s.pub}, "1.3.0")
+	newerServer, err := Open(dir, webbundle.Keys{Ed25519: []string{s.pub}}, "1.3.0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	archive := buildArchive(t, map[string]string{"index.html": "for 1.3"})
-	if err := newerServer.Install(archive, s.sign(t, "1.1.0", 1, "1.3.0", archive), "1.1.0", 1, "1.3.0"); err != nil {
+	if err := newerServer.Install(archive, webbundle.Signatures{File: s.sign(t, "1.1.0", 1, "1.3.0", archive)}, "1.1.0", 1, "1.3.0"); err != nil {
 		t.Fatal(err)
 	}
 	old, oldA, oldS := release(t, s, "1.0.1", 2, testContract, map[string]string{"index.html": "for 1.2"})
@@ -318,7 +318,7 @@ func TestEmbeddedWebClient(t *testing.T) {
 	if len(archiveBytes) == 0 {
 		t.Skip("source build without a release overlay")
 	}
-	st, err := Open(t.TempDir(), webbundle.TrustedKeys, compatwindow.Contract)
+	st, err := Open(t.TempDir(), webbundle.ReleaseKeys(), compatwindow.Contract)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestBundledClientIsTheDefaultEvenOnAnExistingVolume(t *testing.T) {
 	}
 	expect("1.2.1")
 	next, raw, signature := release(t, s, "1.2.3", 4, testContract, map[string]string{"index.html": "newer"})
-	if err := st.Install(raw, signature, next.Version, next.Build, next.Contract); err != ErrPinned {
+	if err := st.Install(raw, webbundle.Signatures{File: signature}, next.Version, next.Build, next.Contract); err != ErrPinned {
 		t.Fatalf("manual replacement: %v", err)
 	}
 	site := newReleaseSite(t, []webbundle.Release{next}, map[string][]byte{next.URL: raw, next.Sig: signature})

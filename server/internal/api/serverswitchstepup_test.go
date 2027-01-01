@@ -14,7 +14,7 @@ import (
 
 func TestAWebBundleInstallVerifiesTheStepUpHeaders(t *testing.T) {
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	webNoErr(t, err)
 	b := testBackendAt(t, dir)
 	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()
@@ -47,7 +47,7 @@ func TestAWebBundleInstallVerifiesTheStepUpHeaders(t *testing.T) {
 
 func TestAWebBundleInstallWithoutHeadersIsStepUpRequired(t *testing.T) {
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	webNoErr(t, err)
 	b := testBackendAt(t, dir)
 	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()
@@ -129,7 +129,7 @@ func TestASettingsBodyNamingNoSwitchIsInvalidEvenWithAStepUp(t *testing.T) {
 
 func TestABadWebBundleSpendsNoCode(t *testing.T) {
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	webNoErr(t, err)
 	b := testBackendAt(t, dir)
 	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()

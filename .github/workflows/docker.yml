@@ -55,7 +55,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           for _ in $(seq 60); do
-            curl -fsSL -o /dev/null "$RELEASES/hyperdrop-server-$VERSION-linux-arm64.gz.sig" && exit 0
+            found=yes
+            for file in amd64.gz.sig arm64.gz.sig; do
+              curl -fsSL -o /dev/null "$RELEASES/hyperdrop-server-$VERSION-linux-$file" || found=no
+            done
+            [ "$found" = no ] || exit 0
             sleep 60
           done
           echo "release $VERSION is not on the website" >&2

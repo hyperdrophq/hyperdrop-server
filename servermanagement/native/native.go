@@ -66,7 +66,7 @@ func New(configDir, home string, build int) *Actions {
 	a := &Actions{
 		ConfigDir: configDir, Home: home, Getenv: os.Getenv,
 		Dial:       func(hk *provision.HostKeys) provision.Dialer { return provision.SSHDialer{HostKeys: hk} },
-		Downloads:  serverdl.Source{HTTP: &http.Client{Timeout: 5 * time.Minute}, Base: serverdl.DefaultBase, Build: build, Keys: serversig.TrustedKeys, Floor: compatwindow.Contract},
+		Downloads:  serverdl.Source{HTTP: &http.Client{Timeout: 5 * time.Minute}, Base: serverdl.DefaultBase, Build: build, Keys: serversig.TrustedKeys, KeysMLDSA: serversig.TrustedKeysMLDSA, Floor: compatwindow.Contract},
 		NamesBase:  apibase.NamesBaseURL,
 		Waiter:     &dnssetup.Waiter{},
 		Servers:    servers.Store{Path: filepath.Join(configDir, "servers.json")},

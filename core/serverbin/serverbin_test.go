@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/webbundle"
 )
 
@@ -219,8 +220,17 @@ func TestLocateServerSignatureReadsTheOverridesSibling(t *testing.T) {
 		t.Fatalf("no signature: %v", err)
 	}
 	os.WriteFile(bin+".sig", []byte("sig"), 0o644)
-	if sig, err := LocateServerSignature(env, "amd64", nil); err != nil || string(sig) != "sig" {
+	if sig, err := LocateServerSignature(env, "amd64", nil); err != nil || string(sig.File) != "sig" || sig.MLDSA != nil {
 		t.Fatalf("signature = %q, %v", sig, err)
+	}
+	want := bytes.Repeat([]byte{7}, pqsig.SignatureSize)
+	os.WriteFile(bin+pqsig.Suffix, pqsig.File(want), 0o644)
+	if sig, err := LocateServerSignature(env, "amd64", nil); err != nil || string(sig.File) != "sig" || !bytes.Equal(sig.MLDSA, want) {
+		t.Fatalf("both signatures: %v", err)
+	}
+	os.WriteFile(bin+pqsig.Suffix, []byte("<html>\n"), 0o644)
+	if _, err := LocateServerSignature(env, "amd64", nil); !errors.Is(err, pqsig.ErrMalformed) {
+		t.Fatalf("a file that is no signature: %v", err)
 	}
 }
 

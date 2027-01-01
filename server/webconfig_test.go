@@ -52,8 +52,8 @@ func TestDevDirNeedsAllowPrivate(t *testing.T) {
 	if wc.DevDir != dir {
 		t.Fatalf("DevDir = %q", wc.DevDir)
 	}
-	if want := append(slices.Clone(webbundle.TrustedKeys), key, other); !slices.Equal(wc.Keys, want) {
-		t.Fatalf("Keys = %v, want %v", wc.Keys, want)
+	if want := append(slices.Clone(webbundle.TrustedKeys), key, other); !slices.Equal(wc.Keys.Ed25519, want) {
+		t.Fatalf("Keys = %v, want %v", wc.Keys.Ed25519, want)
 	}
 
 	// The variable the server reads is the one webbundle names.
@@ -87,7 +87,7 @@ func TestResolveWebKeepsTheReleaseKeysAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wc.DevDir != "" || !slices.Equal(wc.Keys, webbundle.TrustedKeys) {
+	if wc.DevDir != "" || !slices.Equal(wc.Keys.Ed25519, webbundle.TrustedKeys) {
 		t.Fatalf("no development options: %+v", wc)
 	}
 	if wc.Base != webapp.DefaultBase || wc.BaseErr != nil {

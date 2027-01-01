@@ -419,6 +419,12 @@ verified against the public keys compiled into the server (`server/internal/upda
 signature verifies only for the exact bytes, this host's architecture, and a version not older than
 the one running, so an old signed binary cannot be replayed to downgrade a server.
 
+From 1.20 a second signature sits beside it in `<binary>.gz.mldsa.sig`: ML-DSA-65 (FIPS 204), a
+post-quantum scheme, over the same four lines under the context `hyperdrop-server-binary`. A server
+refuses an update whose second signature does not verify. It accepts one that has none, so today
+the Ed25519 signature is still the one that decides; a later release can require both. Web client
+bundles, Server Management and its programs carry a second signature the same way.
+
 **Staging is not installing.** The server process runs as an unprivileged user under a strict
 systemd sandbox and cannot replace its own binary. It runs as that user on every host: where the
 capability bounding set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers), the unit
@@ -484,8 +490,8 @@ for newer compatible signed web clients between server releases.
 
 ## The release keys
 
-Two Ed25519 keys sign what a server installs, and each server trusts the public halves compiled
-into the binary it runs:
+Two Ed25519 keys sign what a server installs, each with an ML-DSA-65 key beside it that makes the
+second signature, and each server trusts the public halves compiled into the binary it runs:
 
 | Key | Signs | Trusted from | Installed without an administrator |
 |---|---|---|---|

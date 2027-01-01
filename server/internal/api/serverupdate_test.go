@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/updatesig"
 )
@@ -72,6 +74,68 @@ func postUpdateSigned(t *testing.T, h http.Handler, token, password, code string
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+// The ML-DSA signature rides its own header: a good one is staged in the same
+// file as the other, a bad one refuses the upload, and none is accepted.
+func TestUpdateStagesBothSignatures(t *testing.T) {
+	pq, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := updatesig.TrustedKeysMLDSA
+	updatesig.TrustedKeysMLDSA = []string{pqsig.PublicKey(pq)}
+	t.Cleanup(func() { updatesig.TrustedKeysMLDSA = trusted })
+	body := elfBody(4096)
+	sig := testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)
+	statement := sig[:bytes.LastIndex(sig, []byte("signature "))]
+	good, err := pqsig.Sign(pq, pqsig.ServerBinary, statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := pqsig.Sign(pq, pqsig.Extension, statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, header string
+		staged       []byte // nil: refused
+	}{
+		{"not base64", "%%%", nil},
+		{"not a signature", "AAAA", nil},
+		{"another product's", base64.StdEncoding.EncodeToString(wrong), nil},
+		{"good", base64.StdEncoding.EncodeToString(good), updatesig.Seal(sig, good)},
+		{"none", "no header", sig},
+		{"empty", "", nil},
+	} {
+		// A server of its own each time: an authenticator code works once.
+		h, dir := updateAPI(t)
+		secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+		req := httptest.NewRequest("POST", "/api/server/update", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Header.Set("X-HyperDrop-Password", testAdminPassword)
+		req.Header.Set("X-HyperDrop-TOTP", nextCode(t, secret))
+		req.Header.Set("X-HyperDrop-Signature", base64.StdEncoding.EncodeToString(sig))
+		if c.header != "no header" {
+			req.Header.Set("X-HyperDrop-Signature-MLDSA", c.header)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if c.staged == nil {
+			if rec.Code != 400 || errCode(t, rec.Body.String()) != "bad-signature" {
+				t.Errorf("%s = %d %s, want 400 bad-signature", c.name, rec.Code, rec.Body)
+			}
+			assertNothingStaged(t, dir)
+			continue
+		}
+		if rec.Code != 202 {
+			t.Fatalf("%s = %d %s, want 202", c.name, rec.Code, rec.Body)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, stagedSigName))
+		if err != nil || !bytes.Equal(got, c.staged) {
+			t.Errorf("%s: staged.sig holds %d bytes, %v; want %d", c.name, len(got), err, len(c.staged))
+		}
+	}
 }
 
 func elfBody(size int) []byte {
@@ -334,7 +398,7 @@ func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {
 	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{})
 	h.dep.UpdateDir = dir
 	body := elfBody(64)
-	if err := h.stageRelease(bytes.NewReader(body), testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)); err != nil {
+	if err := h.stageRelease(bytes.NewReader(body), testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, stagedName)); err != nil {
@@ -344,7 +408,7 @@ func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {
 		t.Fatalf("no signature staged: %v", err)
 	}
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
-	if err := h.stageRelease(bytes.NewReader(body), testSignature(other, "9.9.9", runtime.GOARCH, body)); err == nil {
+	if err := h.stageRelease(bytes.NewReader(body), testSignature(other, "9.9.9", runtime.GOARCH, body), nil); err == nil {
 		t.Fatal("a foreign signature staged")
 	}
 }

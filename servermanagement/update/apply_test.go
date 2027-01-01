@@ -400,7 +400,8 @@ func TestApplyRefusesBeforeAnythingOnDiskChanges(t *testing.T) {
 		plan  func(f *fixture) Plan
 		apple error
 		code  string
-		// hits is the number of requests the refusal may make.
+		// hits is the number of requests the refusal may make: the archive,
+		// then its ML-DSA signature once the Ed25519 one verifies.
 		hits int32
 	}{
 		{"a wrong hash", func(f *fixture) Plan {
@@ -469,7 +470,7 @@ func TestApplyRefusesBeforeAnythingOnDiskChanges(t *testing.T) {
 			w.Write([]byte("readme"))
 			zw.Close()
 			return f.publish("s-11.zip", 11, buf.Bytes())
-		}, nil, "bad-archive", 1},
+		}, nil, "bad-archive", 2},
 		{"an archive escaping its directory", func(f *fixture) Plan {
 			var buf bytes.Buffer
 			zw := zip.NewWriter(&buf)
@@ -477,7 +478,7 @@ func TestApplyRefusesBeforeAnythingOnDiskChanges(t *testing.T) {
 			w.Write([]byte("x"))
 			zw.Close()
 			return f.publish("s-11.zip", 11, buf.Bytes())
-		}, nil, "bad-archive", 1},
+		}, nil, "bad-archive", 2},
 	}
 	if runtime.GOOS == "darwin" {
 		cases = append(cases, struct {
@@ -488,7 +489,7 @@ func TestApplyRefusesBeforeAnythingOnDiskChanges(t *testing.T) {
 			hits  int32
 		}{"a bundle signed by another team", func(f *fixture) Plan {
 			return f.publish("s-11.zip", 11, archive(t, "new"))
-		}, errors.New("code failed to satisfy specified code requirement(s)"), "bad-apple-signature", 1})
+		}, errors.New("code failed to satisfy specified code requirement(s)"), "bad-apple-signature", 2})
 	}
 	for _, c := range cases {
 		t.Run(c.label, func(t *testing.T) {

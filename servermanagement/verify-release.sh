@@ -143,6 +143,22 @@ for target in $targets; do
   esac
 done
 
+# The ML-DSA signatures of the same statements, which verify-program checks
+# when they are beside the others. An older release publishes none.
+for target in $targets; do
+  name="server-management-$version-$build-$target.program.mldsa.sig"
+  got=0
+  fetch "$base/$name" "$work/$target.program.mldsa.sig" || got=$?
+  case "$got" in
+    0) ;;
+    4) rm -f "$work/$target.program.mldsa.sig" ;;
+    *)
+      echo "verify-release.sh: could not fetch $base/$name ($why): nothing was checked" >&2
+      exit 3
+      ;;
+  esac
+done
+
 # shellcheck disable=SC2086 # the targets are words
 "$here/build-program.sh" "$work/built" $targets
 (cd "$here" && GOWORK=off CGO_ENABLED=0 go build -o "$work/verify-program" ./cmd/verify-program)
@@ -183,7 +199,11 @@ $target: DIFFERENT"
 $target: SIGNATURE INVALID"
     failed=1
   else
-    echo "  the release's program signature verifies over it"
+    if [ -f "$work/$target.program.mldsa.sig" ]; then
+      echo "  the release's program signatures (Ed25519 and ML-DSA) verify over it"
+    else
+      echo "  the release's program signature verifies over it"
+    fi
     summary="$summary
 $target: same bytes"
   fi

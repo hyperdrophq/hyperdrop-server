@@ -225,7 +225,7 @@ func TestResolveBootParsesTheACMECACertificate(t *testing.T) {
 // The web client's variables are resolveBoot's to refuse, after the domain's.
 func TestResolveBootResolvesTheWebClient(t *testing.T) {
 	bc := resolveDev(t, map[string]string{"HYPERDROP_WEB_RELEASES": "https://web.example.com/web/"})
-	if len(bc.Web.Keys) == 0 || bc.Web.Base != "https://web.example.com/web/" {
+	if len(bc.Web.Keys.Ed25519) == 0 || bc.Web.Base != "https://web.example.com/web/" {
 		t.Fatalf("Web = %+v", bc.Web)
 	}
 	_, err := resolveBoot(lookupIn(map[string]string{

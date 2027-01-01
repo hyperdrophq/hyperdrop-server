@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/serversig"
 )
 
@@ -99,61 +100,76 @@ func SignatureName(goarch string) string {
 	return BundledBinaryName(goarch) + ".sig"
 }
 
-// LocateServerSignature returns the release signature of the binary
+// LocateServerSignature returns the release signatures of the binary
 // LocateServerBinary returned (gz), found in the same order:
 //
 //  1. $HYPERDROP_SERVER_BIN_<ARCH> plus ".sig".
 //  2. a repo checkout: signed here, with the release key (SignServerBinary).
 //  3. next to the executable: SignatureName.
 //
-// A binary without one cannot be installed over the API: the route refuses
-// it and so does the box's root installer.
-func LocateServerSignature(getenv func(string) string, goarch string, gz []byte) ([]byte, error) {
+// The ML-DSA signature is beside the other (pqsig.Suffix) and may be missing.
+// A binary without the first cannot be installed over the API: the route
+// refuses it and so does the box's root installer.
+func LocateServerSignature(getenv func(string) string, goarch string, gz []byte) (serversig.Signatures, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	if p := getenv(envBinKey(goarch)); p != "" {
-		return readSignature(p + ".sig")
+		return readSignatures(p)
 	}
 	if looksLikeCheckout("server") {
 		return SignServerBinary(getenv, "server", goarch, gz)
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return serversig.Signatures{}, err
 	}
-	return readSignature(filepath.Join(filepath.Dir(exe), SignatureName(goarch)))
+	return readSignatures(filepath.Join(filepath.Dir(exe), BundledBinaryName(goarch)))
 }
 
-// SignServerBinary signs a binary built from serverDir with the release key,
+// SignServerBinary signs a binary built from serverDir with the release keys,
 // naming the version serverDir's main.go declares. Only the release Mac holds
-// the key, so anywhere else a server built from source cannot be installed
+// them, so anywhere else a server built from source cannot be installed
 // over the API.
-func SignServerBinary(getenv func(string) string, serverDir, goarch string, gz []byte) ([]byte, error) {
+func SignServerBinary(getenv func(string) string, serverDir, goarch string, gz []byte) (serversig.Signatures, error) {
+	var none serversig.Signatures
 	key, err := serversig.LoadKey(getenv)
 	if errors.Is(err, serversig.ErrNoKey) {
-		return nil, fmt.Errorf("a server built from source is unsigned: the release signing key (%s) is not on this machine", serversig.DefaultKeyPath())
+		return none, fmt.Errorf("a server built from source is unsigned: the release signing key (%s) is not on this machine", serversig.DefaultKeyPath())
 	}
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	version, err := serversig.SourceVersion(serverDir)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	raw, err := serversig.Raw(gz)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
-	return serversig.Sign(key, version, goarch, raw)
+	file, err := serversig.Sign(key, version, goarch, raw)
+	if err != nil {
+		return none, err
+	}
+	mldsa, err := serversig.SignMLDSA(serversig.KeyPath(getenv), key, serversig.TrustedKeys, serversig.TrustedKeysMLDSA, pqsig.ServerBinary, serversig.SignedStatement(file))
+	if err != nil {
+		return none, err
+	}
+	return serversig.Signatures{File: file, MLDSA: mldsa}, nil
 }
 
-func readSignature(path string) ([]byte, error) {
-	sig, err := os.ReadFile(path)
+// readSignatures reads the signatures beside the binary at path.
+func readSignatures(path string) (serversig.Signatures, error) {
+	file, err := os.ReadFile(path + ".sig")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("the server binary has no release signature beside it (%s)", path)
+		return serversig.Signatures{}, fmt.Errorf("the server binary has no release signature beside it (%s.sig)", path)
 	}
-	return sig, err
+	if err != nil {
+		return serversig.Signatures{}, err
+	}
+	mldsa, err := serversig.ReadMLDSA(path)
+	return serversig.Signatures{File: file, MLDSA: mldsa}, err
 }
 
 // ServerBinaryLoader adapts LocateServerBinary to Provisioner.ServerBinary,

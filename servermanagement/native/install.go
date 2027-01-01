@@ -308,7 +308,10 @@ func (a *Actions) serverBinary(ctx context.Context, rel serverdl.Release, arch s
 	if err != nil {
 		return nil, "", fmt.Errorf("%s names %s, which cannot be read: %w", env, path, err)
 	}
-	v, err := serversig.Verify(a.Downloads.Keys, sig, raw, arch)
+	v, err := serversig.Verify(a.Downloads.Keys, sig.File, raw, arch)
+	if err == nil {
+		err = sig.Check(a.Downloads.KeysMLDSA)
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("%s names %s, which is refused: %w", env, path, err)
 	}

@@ -99,7 +99,7 @@ func TestBinaryVerifiesAndAnswersTheSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum(z) != r.Linux["amd64"].SHA256 || len(sig) == 0 {
+	if sum(z) != r.Linux["amd64"].SHA256 || len(sig.File) == 0 || sig.MLDSA != nil {
 		t.Fatal("wrong bytes back")
 	}
 }

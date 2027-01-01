@@ -41,7 +41,7 @@ if [ "$have_version" != "$version" ]; then
   echo "verify-release.sh: this checkout is server $have_version, not $version; check out the release first: git checkout v$version" >&2
   exit 2
 fi
-for tool in curl gzip; do
+for tool in curl gzip openssl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "verify-release.sh: needs $tool" >&2; exit 2; }
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -74,6 +74,15 @@ for arch in amd64 arm64; do
   name="hyperdrop-server-$version-linux-$arch.gz"
   curl -fsSL "$base/$name" -o "$work/$name" || { echo "verify-release.sh: could not download $base/$name" >&2; exit 1; }
   curl -fsSL "$base/$name.sig" -o "$work/$name.sig" || { echo "verify-release.sh: could not download $base/$name.sig" >&2; exit 1; }
+  # The ML-DSA signature of the same statement, which an older release may not have.
+  # curl's 22 is the server's refusal, a file that is not there.
+  got=0
+  curl -fsSL "$base/$name.mldsa.sig" -o "$work/$name.mldsa.sig" 2>/dev/null || got=$?
+  case "$got" in
+    0) ;;
+    22) rm -f "$work/$name.mldsa.sig" ;;
+    *) echo "verify-release.sh: could not download $base/$name.mldsa.sig" >&2; exit 1 ;;
+  esac
   gzip -dc "$work/$name" >"$work/published-$arch"
   built=$(sum "$work/built/hyperdrop-server-linux-$arch")
   published=$(sum "$work/published-$arch")
@@ -90,8 +99,17 @@ for arch in amd64 arm64; do
     failed=1
   fi
   if [ "$arch" = "$host_arch" ]; then
-    if verify_signature "$work/published-$arch" "$work/$name.sig"; then
-      echo "  release signature valid under the release keys"
+    signature="$work/$name.sig"
+    if [ -s "$work/$name.mldsa.sig" ]; then
+      # verify-update reads both from one file, as a box stages them.
+      signature="$work/$name.staged.sig"
+      { cat "$work/$name.sig" && echo "mldsa65 3309" && openssl base64 -d -in "$work/$name.mldsa.sig" -A; } >"$signature"
+      names="both release signatures (Ed25519 and ML-DSA)"
+    else
+      names="Ed25519 release signature (this release publishes no ML-DSA one)"
+    fi
+    if verify_signature "$work/published-$arch" "$signature" >/dev/null 2>&1; then
+      echo "  $names valid under the release keys"
     else
       echo "  release signature INVALID"
       failed=1

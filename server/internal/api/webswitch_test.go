@@ -80,7 +80,7 @@ func installWebBundle(t *testing.T, st *webapp.Store, contract, index string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Install(archive, sig, "1.0.0", 1, contract); err != nil {
+	if err := st.Install(archive, webbundle.Signatures{File: sig}, "1.0.0", 1, contract); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -145,7 +145,7 @@ func TestAppStates(t *testing.T) {
 	// A bundle of contract 2.0.0 installed, then the server updated to 3.0.0:
 	// the install is kept but no longer served.
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestWebSwitchOnNudgesAnOptedInFetch(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, nil, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{}, "2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func manualInstall(t *testing.T, h http.Handler, token, query string, archive, s
 
 func TestManualInstall(t *testing.T) {
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestJoinPageLinksTheWebApp(t *testing.T) {
 // being too large.
 func TestManualInstallBodyThatBrokeOff(t *testing.T) {
 	dir := t.TempDir()
-	st, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	webNoErr(t, err)
 	h := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{Web: st}).routes()
 	r := httptest.NewRequest("PUT", "/api/server/web?version=1.0.0&build=1&contract=2.0.0",

@@ -24,6 +24,7 @@ var publicCore = map[string]bool{
 	"hyperdrop/core/joincode":        true,
 	"hyperdrop/core/loginnotice":     true,
 	"hyperdrop/core/loopbackpeer":    true,
+	"hyperdrop/core/pqsig":           true,
 	"hyperdrop/core/provision":       true,
 	"hyperdrop/core/randpass":        true,
 	"hyperdrop/core/releasemanifest": true,

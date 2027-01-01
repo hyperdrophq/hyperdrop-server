@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/core/webbundle"
 	"hyperdrop/server/internal/webapp"
 )
 
@@ -33,7 +34,7 @@ func waitHits(hits *atomic.Int32, within time.Duration) bool {
 
 func TestWebUpdatePolicyOnExistingNAS(t *testing.T) {
 	base, hits := countingManifestSite(t)
-	st, err := webapp.Open(t.TempDir(), []string{webTestPub()}, "2.0.0")
+	st, err := webapp.Open(t.TempDir(), webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	webNoErr(t, err)
 	b := testBackend(t)
 	webNoErr(t, b.DB.SetSetting("webapp.fetchedFor", "1.14.1"))
@@ -89,7 +90,7 @@ func TestWebUpdatePolicyOnExistingNAS(t *testing.T) {
 }
 
 func TestNoManifestSourceCannotEnableAutomaticWebUpdates(t *testing.T) {
-	st, err := webapp.Open(t.TempDir(), nil, "2.0.0")
+	st, err := webapp.Open(t.TempDir(), webbundle.Keys{}, "2.0.0")
 	webNoErr(t, err)
 	h, _ := settingsHandler(t, Deployment{Web: st, WebFetcher: webapp.NewFetcher(st, "", nil)}, false)
 	if rec := doReq(t, h.routes(), "PATCH", "/api/server/settings", testToken, `{"webUpdatePolicy":"automatic"}`); rec.Code != 409 {

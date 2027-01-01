@@ -17,6 +17,10 @@ import (
 // binaries' key.
 var TrustedKeys = serversig.ManagementKeys
 
+// TrustedKeysMLDSA are the keys an archive's ML-DSA signature is held to
+// (serversig.ManagementKeysMLDSA).
+var TrustedKeysMLDSA = serversig.ManagementKeysMLDSA
+
 // ErrSignature is every refusal Verify answers.
 var ErrSignature = errors.New("the Server Management archive's signature does not verify")
 

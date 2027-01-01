@@ -106,7 +106,7 @@ func (s signer) sign(t *testing.T, version string, build int, contract string, a
 
 func openStore(t *testing.T, dir string, s signer) *Store {
 	t.Helper()
-	st, err := Open(dir, []string{s.pub}, testContract)
+	st, err := Open(dir, webbundle.Keys{Ed25519: []string{s.pub}}, testContract)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func openStore(t *testing.T, dir string, s signer) *Store {
 func install(t *testing.T, st *Store, s signer, version string, build int, files map[string]string) {
 	t.Helper()
 	archive := buildArchive(t, files)
-	if err := st.Install(archive, s.sign(t, version, build, testContract, archive), version, build, testContract); err != nil {
+	if err := st.Install(archive, webbundle.Signatures{File: s.sign(t, version, build, testContract, archive)}, version, build, testContract); err != nil {
 		t.Fatalf("install %s-%d: %v", version, build, err)
 	}
 }
@@ -224,7 +224,7 @@ func TestInstallRefusesHostileArchives(t *testing.T) {
 				over = c.sigOver
 			}
 			sig := by.sign(t, "1.1.0", 1, contract, over)
-			err := st.Install(archive, sig, "1.1.0", 1, contract)
+			err := st.Install(archive, webbundle.Signatures{File: sig}, "1.1.0", 1, contract)
 			if !errors.Is(err, c.want) {
 				t.Fatalf("err %v, want %v", err, c.want)
 			}
@@ -264,7 +264,7 @@ func TestInstallAcceptsTheCapsExactly(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st := openStore(t, t.TempDir(), s)
 			archive := buildEntries(t, es)
-			if err := st.Install(archive, s.sign(t, "1.0.0", 1, testContract, archive), "1.0.0", 1, testContract); err != nil {
+			if err := st.Install(archive, webbundle.Signatures{File: s.sign(t, "1.0.0", 1, testContract, archive)}, "1.0.0", 1, testContract); err != nil {
 				t.Fatalf("an archive exactly at the caps was refused: %v", err)
 			}
 			if _, ok := st.Current(); !ok {
@@ -308,7 +308,7 @@ func TestCrashBetweenExtractAndSwitchKeepsOld(t *testing.T) {
 	writePointer = func(string, []byte) error { return errors.New("disk full") }
 	t.Cleanup(func() { writePointer = fsatomic.Write })
 	archive := buildArchive(t, map[string]string{"index.html": "new"})
-	if err := st.Install(archive, s.sign(t, "1.1.0", 1, testContract, archive), "1.1.0", 1, testContract); err == nil {
+	if err := st.Install(archive, webbundle.Signatures{File: s.sign(t, "1.1.0", 1, testContract, archive)}, "1.1.0", 1, testContract); err == nil {
 		t.Fatal("an install whose pointer write failed succeeded")
 	}
 	if inst, _ := st.Current(); inst.Version != "1.0.0" {

@@ -50,7 +50,9 @@ type Source struct {
 	Base  string // ends in "/"
 	Build int    // the running Server Management's build
 	Keys  []string
-	Floor string // the oldest server version accepted, "X.Y.Z"; empty means no floor
+	// KeysMLDSA are the keys of a release's ML-DSA signature.
+	KeysMLDSA []string
+	Floor     string // the oldest server version accepted, "X.Y.Z"; empty means no floor
 }
 
 var semverRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -116,7 +118,7 @@ func (s Source) Latest(ctx context.Context) (Release, error) {
 }
 
 // Binary downloads r's gzipped Linux binary for arch and answers it only
-// when its length, checksum and release signature all hold.
+// when its length, checksum and release signatures all hold.
 func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, error) {
 	f, ok := r.Linux[arch]
 	if !ok || f.Length <= 0 {
@@ -138,6 +140,10 @@ func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, err
 		return nil, fmt.Errorf("downloading the signature of %s: %w", name, err)
 	}
 	if err := serverrelease.CheckSignature(name, gz, sig, r.Version, arch, s.Keys, maxRawBytes); err != nil {
+		return nil, err
+	}
+	second := serverrelease.Source{HTTP: s.HTTP, Base: s.Base, KeysMLDSA: s.KeysMLDSA}
+	if _, err := second.SecondSignature(ctx, name, sig); err != nil {
 		return nil, err
 	}
 	return gz, nil

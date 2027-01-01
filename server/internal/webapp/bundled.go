@@ -34,7 +34,11 @@ func (s *Store) LoadBundled() error {
 }
 
 func (s *Store) loadBundled(pin webbundle.Pin, archive []byte) error {
-	if err := s.Check(archive, []byte(pin.Signature), pin.Version, pin.Build, pin.Contract); err != nil {
+	sigs, err := pin.Signatures()
+	if err != nil {
+		return err
+	}
+	if err := s.Check(archive, sigs, pin.Version, pin.Build, pin.Contract); err != nil {
 		return err
 	}
 	// A second server can open this volume before it binds its port.

@@ -16,8 +16,14 @@ import (
 	"hyperdrop/server/internal/pushrelay"
 )
 
-// settle waits for every delivery sendSoon started.
-func (p *pusher) settle() { p.sends.Wait() }
+// settle waits for every delivery sendSoon started. It holds off new ones
+// meanwhile: a started pusher's sweep starts deliveries on its own goroutine,
+// and a WaitGroup at zero takes no Add beside a Wait.
+func (p *pusher) settle() {
+	p.sendsMu.Lock()
+	defer p.sendsMu.Unlock()
+	p.sends.Wait()
+}
 
 // signedInComputer mints alice a computer her phone (the rig's token)
 // approved, and answers the account, the computer's raw token and the

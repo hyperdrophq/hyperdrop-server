@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/core/pqsig"
 	"hyperdrop/core/releasemanifest"
 	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/fetchloop"
@@ -92,9 +93,12 @@ type Config struct {
 	// Stage writes the binary it reads from raw into the staging directory
 	// and verifies the file it wrote; raw is a stream, never the binary held
 	// in memory.
-	Stage func(raw io.Reader, sig []byte) error
+	Stage func(raw io.Reader, sig, mldsa []byte) error
 	Keys  []string
-	Now   func() time.Time
+	// KeysMLDSA are the ML-DSA release keys a release's second signature is
+	// checked with.
+	KeysMLDSA []string
+	Now       func() time.Time
 
 	// Official is true in a binary HyperDrop's build scripts made. Any
 	// other build reads the manifest and reports what it finds, as a box
@@ -528,13 +532,21 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	if st.Version != r.Version {
 		return permanent{fmt.Errorf("%s is signed as %s", name, st.Version)}
 	}
+	mldsa, err := c.secondSignature(ctx, name, sig)
+	if ctx.Err() != nil {
+		// The server is stopping: nothing is wrong with the release.
+		return ctx.Err()
+	}
+	if err != nil {
+		return permanent{err}
+	}
 	// Recorded BEFORE staging: a crash between the two leaves an attempt
 	// that Settle resolves, never a staged binary nobody accounts for.
 	if err := c.save(keyAttempt, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()}); err != nil {
 		return err
 	}
 	if zr, err = gunzip(gz); err == nil {
-		err = c.cfg.Stage(zr, sig)
+		err = c.cfg.Stage(zr, sig, mldsa)
 	}
 	if err != nil {
 		c.forget(keyAttempt)
@@ -543,6 +555,31 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	c.forget(keyRetrying)
 	log.Printf("self-update: staged HyperDrop Server %s; the root installer swaps it in", r.Version)
 	return nil
+}
+
+// secondSignature downloads name's raw ML-DSA signature and holds it to the
+// statement of sig. One that cannot be downloaded is a missing one, which
+// updatesig.CheckMLDSA judges; what was downloaded and is not a signature, or
+// does not verify, is refused.
+func (c *Checker) secondSignature(ctx context.Context, name string, sig []byte) ([]byte, error) {
+	var raw []byte
+	file, err := c.get(ctx, c.cfg.Base+name+pqsig.Suffix, pqsig.MaxFile)
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, fetchloop.ErrTooLarge):
+		return nil, fmt.Errorf("%s%s: %w", name, pqsig.Suffix, pqsig.ErrMalformed)
+	case err != nil:
+		log.Printf("self-update: no ML-DSA signature for %s: %v", name, err)
+	default:
+		if raw, err = pqsig.ParseFile(file); err != nil {
+			return nil, fmt.Errorf("%s%s: %w", name, pqsig.Suffix, err)
+		}
+	}
+	if _, err := updatesig.CheckMLDSA(c.cfg.KeysMLDSA, raw, sig); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return raw, nil
 }
 
 // Facts answers what an admin is shown now.

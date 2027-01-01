@@ -22,6 +22,7 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/domainconn":      true,
 	"hyperdrop/core/releasemanifest": true,
 	"hyperdrop/core/updatenotice":    true,
+	"hyperdrop/core/pqsig":           true,
 	"hyperdrop/core/pushseal":        true,
 	"hyperdrop/core/uniquename":      true,
 	"hyperdrop/core/sharenamerule":   true,
@@ -42,7 +43,7 @@ var pureCore = map[string]bool{
 // text apart and put it together: neither dials nor opens anything. regexp
 // matches text against a pattern and opens nothing.
 var pureStd = map[string]bool{
-	"bytes": true, "io": true, "crypto/ecdh": true, "crypto/ed25519": true, "crypto/hpke": true, "crypto/rand": true, "encoding/base64": true,
+	"bytes": true, "io": true, "crypto/ecdh": true, "crypto/ed25519": true, "crypto/hpke": true, "crypto/mldsa": true, "crypto/rand": true, "encoding/base64": true,
 	"crypto/sha256": true, "encoding/hex": true, "encoding/json": true, "errors": true, "fmt": true,
 	"slices": true, "sort": true, "strconv": true, "strings": true, "time": true, "unicode": true,
 	"unicode/utf8": true, "net/url": true, "path": true, "regexp": true,

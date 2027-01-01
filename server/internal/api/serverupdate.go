@@ -43,7 +43,7 @@ type stageError struct {
 
 func (e *stageError) Error() string { return e.msg }
 
-// stage puts a release binary and its signature where the root installer
+// stage puts a release binary and its signatures (mldsa raw, or nothing) where the root installer
 // watches: the bytes land in a part file, anything that is not a signed Linux
 // executable for this host, no older than the version running, is refused,
 // the database is backed up, the signature is written beside the binary, and
@@ -51,7 +51,7 @@ func (e *stageError) Error() string { return e.msg }
 // upload never rotates a good restore point out of backups/. The update route and the self-updater
 // both stage through it, so both meet the same checks before the installed
 // binary's own verify-update decides.
-func (h *handler) stage(ctx context.Context, body io.Reader, sig []byte) (int64, error) {
+func (h *handler) stage(ctx context.Context, body io.Reader, sig, mldsa []byte) (int64, error) {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
@@ -80,7 +80,7 @@ func (h *handler) stage(ctx context.Context, body io.Reader, sig []byte) (int64,
 		os.Remove(part)
 		return 0, &stageError{http.StatusBadRequest, "not-a-server-binary", "that file is not a Linux executable"}
 	}
-	if err := verifyStaged(part, sig, h.version); err != nil {
+	if err := verifyStaged(part, sig, mldsa, h.version); err != nil {
 		os.Remove(part)
 		code := "bad-signature"
 		if errors.Is(err, updatesig.ErrUnsigned) {
@@ -101,7 +101,7 @@ func (h *handler) stage(ctx context.Context, body io.Reader, sig []byte) (int64,
 				"the database could not be backed up before the update; the server log has the cause"}
 		}
 	}
-	if err := writeStagedSig(h.dep.UpdateDir, sig); err != nil {
+	if err := writeStagedSig(h.dep.UpdateDir, updatesig.Seal(sig, mldsa)); err != nil {
 		os.Remove(part)
 		return 0, stagingFailed("writing the staged signature", err)
 	}
@@ -125,8 +125,8 @@ func stagingFailed(step string, err error) error {
 // stageRelease is stage for the self-updater's verified download, read as
 // a decompressing stream straight into the part file and staged under the
 // same lock as the route's.
-func (h *handler) stageRelease(raw io.Reader, sig []byte) error {
-	_, err := h.stage(context.Background(), raw, sig)
+func (h *handler) stageRelease(raw io.Reader, sig, mldsa []byte) error {
+	_, err := h.stage(context.Background(), raw, sig, mldsa)
 	return err
 }
 
@@ -192,7 +192,14 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-signature", "the signature header is not base64")
 		return
 	}
-	n, err := h.stage(r.Context(), r.Body, sig)
+	// The raw ML-DSA signature of the same statement. A client that has none
+	// sends no header, and the server never looks for one elsewhere.
+	mldsa, err := base64.StdEncoding.Strict().DecodeString(r.Header.Get("X-HyperDrop-Signature-MLDSA"))
+	if err != nil || len(mldsa) == 0 && len(r.Header.Values("X-HyperDrop-Signature-MLDSA")) > 0 {
+		writeErrorCode(w, http.StatusBadRequest, "bad-signature", "the ML-DSA signature header is not a signature in base64")
+		return
+	}
+	n, err := h.stage(r.Context(), r.Body, sig, mldsa)
 	var refused *stageError
 	switch {
 	case errors.As(err, &refused) && refused.code == "":
@@ -215,14 +222,22 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 }
 
 // verifyStaged checks the release signature of the binary at path, for this
-// host's arch and no older than the version running.
-func verifyStaged(path string, sig []byte, running string) error {
+// host's arch and no older than the version running, and mldsa, its raw ML-DSA
+// signature when it came with one.
+func verifyStaged(path string, sig, mldsa []byte, running string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, err = updatesig.Verify(updatesig.TrustedKeys, sig, f, runtime.GOARCH, running)
+	st, err := updatesig.Verify(updatesig.TrustedKeys, sig, f, runtime.GOARCH, running)
+	if err != nil {
+		return err
+	}
+	present, err := updatesig.CheckMLDSA(updatesig.TrustedKeysMLDSA, mldsa, sig)
+	if err == nil && !present {
+		log.Printf("server update: HyperDrop Server %s came with no ML-DSA signature; its Ed25519 signature verifies", st.Version)
+	}
 	return err
 }
 

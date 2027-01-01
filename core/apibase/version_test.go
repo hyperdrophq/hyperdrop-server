@@ -4,8 +4,8 @@ import "testing"
 
 // The window is the servers compatwindow.Compatible accepts: one minor
 // either side of a contract up to 1.5, two from 1.6 on but only one toward a
-// server below 1.6, and from 1.10 two below and the eight newer minors the
-// servers this tree knows serve, clamped at the first public contract and
+// server below 1.6, and from 1.10 two below and as many newer minors as the
+// servers this tree knows serve, eight and from 1.20 nine, clamped at the first public contract and
 // confined to the contract's own major.
 func TestWindowOf(t *testing.T) {
 	cases := []struct {
@@ -19,8 +19,9 @@ func TestWindowOf(t *testing.T) {
 		{"1.8.0", "1.0", 1, 6, 10},
 		{"1.9.0", "1.0", 1, 7, 11},
 		{"1.10.0", "1.0", 1, 8, 18},
-		{"2.0.0", "1.2", 2, 0, 8},  // a major never reaches into the last one
-		{"2.3.0", "2.2", 2, 2, 11}, // a floor raised to drop a server line
+		{"1.19.0", "1.0", 1, 17, 28},
+		{"2.0.0", "1.2", 2, 0, 9},  // a major never reaches into the last one
+		{"2.3.0", "2.2", 2, 2, 12}, // a floor raised to drop a server line
 	}
 	for _, tc := range cases {
 		major, lo, hi := windowOf(tc.expected, tc.oldest)

@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 
+	"hyperdrop/core/pqsig"
+	"hyperdrop/core/serversig"
 	"hyperdrop/servermanagement"
 )
 
@@ -167,7 +169,8 @@ func plainName(name string) bool {
 // and a copy whose build cannot be read is refused installed-unknown; a
 // directory that cannot be written is refused before any download, then the archive is downloaded beside the
 // target (at most Length plus one byte, never past maxArchive), its length,
-// SHA-256 and signature (TrustedKeys over its name and build) are checked,
+// SHA-256 and signature (TrustedKeys over its name and build) are checked, and
+// so is the ML-DSA signature published beside it when there is one,
 // it is unpacked beside the target, and on macOS the unpacked bundle must
 // carry the release team's Apple signature. Every refusal leaves the disk
 // as it was. The swap then puts the new copy in place (swap_<os>.go); a
@@ -217,6 +220,13 @@ func Apply(ctx context.Context, client *http.Client, p Plan, exe string, progres
 	}
 	if err := Verify(TrustedKeys, []byte(p.Signature), data, p.Archive, p.Build); err != nil {
 		return refuse("bad-signature", err, "%v", err)
+	}
+	mldsa, err := secondSignature(ctx, client, p)
+	if err == nil {
+		_, err = serversig.CheckManagementMLDSA(TrustedKeysMLDSA, mldsa, p.Archive, p.Build, data)
+	}
+	if err != nil {
+		return refuse("bad-signature", err, "%s: %v", p.Archive, err)
 	}
 	stage, err := os.MkdirTemp(dir, stagingPrefix+"*")
 	if err != nil {
@@ -325,6 +335,27 @@ func download(ctx context.Context, client *http.Client, p Plan, dir string) (str
 		return fail(refuse("bad-hash", nil, "the SHA-256 of %s does not match the manifest", p.Archive))
 	}
 	return name, nil
+}
+
+// secondSignature reads the raw ML-DSA signature published beside p's archive,
+// nil when it cannot be had: a missing one, which CheckManagementMLDSA judges.
+// What came and is not a signature is refused.
+func secondSignature(ctx context.Context, client *http.Client, p Plan) ([]byte, error) {
+	return serversig.FetchMLDSA(ctx, p.Archive, func(ctx context.Context) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+pqsig.Suffix, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, errors.New(resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, pqsig.MaxFile))
+	})
 }
 
 // unzip writes the archive data under dest. Entries under __MACOSX/ and

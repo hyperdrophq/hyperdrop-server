@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/core/webbundle"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
@@ -70,7 +71,7 @@ func newWebFixtureWith(t *testing.T, appHost string, upd *ddns.Updater, relay st
 			t.Fatal(err)
 		}
 	}
-	web, err := webapp.Open(dir, []string{webTestPub()}, "2.0.0")
+	web, err := webapp.Open(dir, webbundle.Keys{Ed25519: []string{webTestPub()}}, "2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
