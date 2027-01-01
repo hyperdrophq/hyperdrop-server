@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<EntityDescriptor ID="_5c8d7c4e-6f2b-4a8e-9d3c-1b2a3c4d5e6f" entityID="https://sts.windows.net/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/" xmlns="urn:oasis:names:tc:SAML:2.0:metadata">
+  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+    <SignedInfo>
+      <CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <Reference URI="#_5c8d7c4e-6f2b-4a8e-9d3c-1b2a3c4d5e6f">
+        <Transforms>
+          <Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
+          <Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+        </Transforms>
+        <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+        <DigestValue>c2FtcGxlIGRpZ2VzdCwgbm90IHZlcmlmaWVk</DigestValue>
+      </Reference>
+    </SignedInfo>
+    <SignatureValue>c2FtcGxlIHNpZ25hdHVyZSwgbm90IHZlcmlmaWVk</SignatureValue>
+    <KeyInfo>
+      <X509Data>
+        <X509Certificate>MIIC9jCCAd6gAwIBAgICA+kwDQYJKoZIhvcNAQELBQAwNDEyMDAGA1UEAxMpTWljcm9zb2Z0IEF6dXJlIEZlZGVyYXRlZCBTU08gQ2VydGlmaWNhdGUwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjA0MTIwMAYDVQQDEylNaWNyb3NvZnQgQXp1cmUgRmVkZXJhdGVkIFNTTyBDZXJ0aWZpY2F0ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALu/z03j9bpgk7AYc3MrUQNsbaY79b6vJsla5BoT6NTZ+x+C9WdJHvUoc7r02NOnQeRVbFEji9wcbqCrnxvtMfNcRVw2H8RwqWco/B9erN8Ccj6lN1ZkaW+WoYZkr57dyiyOGsnKpNsD475TI8GUt2NZqKAasHeliV1pYNqpDM8jQDlqzsuM4OXIYS9AYZGlIQyCICzdny8n1wcWDO/OUOoy5ByKSZQFNZd0YWpMt1T4qMzOKku4X9e0RlgUsCeFdGJEOWRv76NyTyVB+nqM3kb48BKFGDgE8U2w+7eQ6DvdamTnfrH2SRUgKW0yknPlfz/bNEk2YnRiDETDArdhDRECAwEAAaMSMBAwDgYDVR0PAQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQBHqJHF+te5Ly/PvQ1hl1HobWU5uYkeBoqOTt9z7HmY1/9/YwWlNFhjtWtbw3Sad7PKDHKPR1rGqkYQaPW/XPNE6Y8gInCX/X6DP/mvyyO2W+SbnIEoPCMfkLtAUI19cN0He6VyheUCTIbNmAGrLg1hugEbZpo2LpRsxnoIPI60kw1CXXg5+aiCoJ9ETYUMmWYoCyyESqcs+4cj2cHnHdmnOrJEoQygW58JM2Ts6Ylaq8C0Rmq72WOLT2G2VQrtUvppRWHL+CJSRfOyjjOq+etvC5EEuxHwDsICJqrQoIQfW1rAsqVmjDtexqOM+q78adIKInsi6y9BN5CkxGzHifa/</X509Certificate>
+      </X509Data>
+    </KeyInfo>
+  </Signature>
+  <RoleDescriptor xsi:type="fed:SecurityTokenServiceType" protocolSupportEnumeration="http://docs.oasis-open.org/wsfed/federation/200706" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:fed="http://docs.oasis-open.org/wsfed/federation/200706">
+    <KeyDescriptor use="signing">
+      <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <X509Data>
+          <X509Certificate>MIIC9jCCAd6gAwIBAgICA+kwDQYJKoZIhvcNAQELBQAwNDEyMDAGA1UEAxMpTWljcm9zb2Z0IEF6dXJlIEZlZGVyYXRlZCBTU08gQ2VydGlmaWNhdGUwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjA0MTIwMAYDVQQDEylNaWNyb3NvZnQgQXp1cmUgRmVkZXJhdGVkIFNTTyBDZXJ0aWZpY2F0ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALu/z03j9bpgk7AYc3MrUQNsbaY79b6vJsla5BoT6NTZ+x+C9WdJHvUoc7r02NOnQeRVbFEji9wcbqCrnxvtMfNcRVw2H8RwqWco/B9erN8Ccj6lN1ZkaW+WoYZkr57dyiyOGsnKpNsD475TI8GUt2NZqKAasHeliV1pYNqpDM8jQDlqzsuM4OXIYS9AYZGlIQyCICzdny8n1wcWDO/OUOoy5ByKSZQFNZd0YWpMt1T4qMzOKku4X9e0RlgUsCeFdGJEOWRv76NyTyVB+nqM3kb48BKFGDgE8U2w+7eQ6DvdamTnfrH2SRUgKW0yknPlfz/bNEk2YnRiDETDArdhDRECAwEAAaMSMBAwDgYDVR0PAQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQBHqJHF+te5Ly/PvQ1hl1HobWU5uYkeBoqOTt9z7HmY1/9/YwWlNFhjtWtbw3Sad7PKDHKPR1rGqkYQaPW/XPNE6Y8gInCX/X6DP/mvyyO2W+SbnIEoPCMfkLtAUI19cN0He6VyheUCTIbNmAGrLg1hugEbZpo2LpRsxnoIPI60kw1CXXg5+aiCoJ9ETYUMmWYoCyyESqcs+4cj2cHnHdmnOrJEoQygW58JM2Ts6Ylaq8C0Rmq72WOLT2G2VQrtUvppRWHL+CJSRfOyjjOq+etvC5EEuxHwDsICJqrQoIQfW1rAsqVmjDtexqOM+q78adIKInsi6y9BN5CkxGzHifa/</X509Certificate>
+        </X509Data>
+      </KeyInfo>
+    </KeyDescriptor>
+    <KeyDescriptor use="signing">
+      <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <X509Data>
+          <X509Certificate>MIIC9jCCAd6gAwIBAgICA+owDQYJKoZIhvcNAQELBQAwNDEyMDAGA1UEAxMpTWljcm9zb2Z0IEF6dXJlIEZlZGVyYXRlZCBTU08gQ2VydGlmaWNhdGUwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjA0MTIwMAYDVQQDEylNaWNyb3NvZnQgQXp1cmUgRmVkZXJhdGVkIFNTTyBDZXJ0aWZpY2F0ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALKXHM0Vwf1L5oXdMt7X/lvjllNh+5l40Sen4SZFbof/rpE0rMTpN/yIcg+DYvSF9ilpnQnwa9fBirbt6KLWblCinUhyfwUTyRBQujg0dEtt4Xk7eXK8OvEiWqUSaYGQW3Djkav/bznr5h74+ahwD9Feux0UQYLGV7OTxZmNcoasHNnN3miWFNDHTr6cuIfv6DfkQoDOjqSLmUcvjw9gKyy6PM6VKHsOLfPX+b8alPfvalpErOY9EGcEbgqESfkDMuO/miugE/kxP/dqcC0m+RErqLZd+OSJu7DeOUipDpm1gBHqX9nRd/gt1arrrsTpqF8nI7NbtzqYcoT+stHm/AECAwEAAaMSMBAwDgYDVR0PAQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQA7SyhqtHyOIvPlYG6MHCd5Yw/pyjNtRuDFF4kObYoZ6xp/cKts1YC/cRyPDWp/ZtOwbVVT75U4CEUaQmlzhevqJyiUYZ/EbZc25vHmctuoylfCLD34K/hTfjcwyxxwNH0jtbmWGBaRrGfaiN+IcPgjb8dP+6BExRqbi6GvSv5ayRxw5gLaazoTUMBhgNIBbBy0nu6+hKkv5hAN/7W+yVWDbTMtwW241zOhKndwnL0cfUNQ5THVM2yM+dZACe1Z+W2l1VT3mrHSwVEG/9G8MDtl7aBzKHm39LcvmyIpK9fTB9LIh8csFbK+4Ff+F06ItBwOzt9FLwFSsI/bHeHq0oKH</X509Certificate>
+        </X509Data>
+      </KeyInfo>
+    </KeyDescriptor>
+    <fed:ClaimTypesOffered>
+      <auth:ClaimType Uri="http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name" xmlns:auth="http://docs.oasis-open.org/wsfed/authorization/200706">
+        <auth:DisplayName>Name</auth:DisplayName>
+      </auth:ClaimType>
+    </fed:ClaimTypesOffered>
+    <fed:PassiveRequestorEndpoint>
+      <wsa:EndpointReference xmlns:wsa="http://www.w3.org/2005/08/addressing">
+        <wsa:Address>https://login.microsoftonline.com/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/wsfed</wsa:Address>
+      </wsa:EndpointReference>
+    </fed:PassiveRequestorEndpoint>
+  </RoleDescriptor>
+  <RoleDescriptor xsi:type="fed:ApplicationServiceType" protocolSupportEnumeration="http://docs.oasis-open.org/wsfed/federation/200706" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:fed="http://docs.oasis-open.org/wsfed/federation/200706">
+    <fed:TargetScopes>
+      <wsa:EndpointReference xmlns:wsa="http://www.w3.org/2005/08/addressing">
+        <wsa:Address>https://sts.windows.net/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/</wsa:Address>
+      </wsa:EndpointReference>
+    </fed:TargetScopes>
+    <fed:ApplicationServiceEndpoint>
+      <wsa:EndpointReference xmlns:wsa="http://www.w3.org/2005/08/addressing">
+        <wsa:Address>https://login.microsoftonline.com/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/wsfed</wsa:Address>
+      </wsa:EndpointReference>
+    </fed:ApplicationServiceEndpoint>
+  </RoleDescriptor>
+  <IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <KeyDescriptor use="signing">
+      <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <X509Data>
+          <X509Certificate>MIIC9jCCAd6gAwIBAgICA+kwDQYJKoZIhvcNAQELBQAwNDEyMDAGA1UEAxMpTWljcm9zb2Z0IEF6dXJlIEZlZGVyYXRlZCBTU08gQ2VydGlmaWNhdGUwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjA0MTIwMAYDVQQDEylNaWNyb3NvZnQgQXp1cmUgRmVkZXJhdGVkIFNTTyBDZXJ0aWZpY2F0ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALu/z03j9bpgk7AYc3MrUQNsbaY79b6vJsla5BoT6NTZ+x+C9WdJHvUoc7r02NOnQeRVbFEji9wcbqCrnxvtMfNcRVw2H8RwqWco/B9erN8Ccj6lN1ZkaW+WoYZkr57dyiyOGsnKpNsD475TI8GUt2NZqKAasHeliV1pYNqpDM8jQDlqzsuM4OXIYS9AYZGlIQyCICzdny8n1wcWDO/OUOoy5ByKSZQFNZd0YWpMt1T4qMzOKku4X9e0RlgUsCeFdGJEOWRv76NyTyVB+nqM3kb48BKFGDgE8U2w+7eQ6DvdamTnfrH2SRUgKW0yknPlfz/bNEk2YnRiDETDArdhDRECAwEAAaMSMBAwDgYDVR0PAQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQBHqJHF+te5Ly/PvQ1hl1HobWU5uYkeBoqOTt9z7HmY1/9/YwWlNFhjtWtbw3Sad7PKDHKPR1rGqkYQaPW/XPNE6Y8gInCX/X6DP/mvyyO2W+SbnIEoPCMfkLtAUI19cN0He6VyheUCTIbNmAGrLg1hugEbZpo2LpRsxnoIPI60kw1CXXg5+aiCoJ9ETYUMmWYoCyyESqcs+4cj2cHnHdmnOrJEoQygW58JM2Ts6Ylaq8C0Rmq72WOLT2G2VQrtUvppRWHL+CJSRfOyjjOq+etvC5EEuxHwDsICJqrQoIQfW1rAsqVmjDtexqOM+q78adIKInsi6y9BN5CkxGzHifa/</X509Certificate>
+        </X509Data>
+      </KeyInfo>
+    </KeyDescriptor>
+    <KeyDescriptor use="signing">
+      <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <X509Data>
+          <X509Certificate>MIIC9jCCAd6gAwIBAgICA+owDQYJKoZIhvcNAQELBQAwNDEyMDAGA1UEAxMpTWljcm9zb2Z0IEF6dXJlIEZlZGVyYXRlZCBTU08gQ2VydGlmaWNhdGUwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjA0MTIwMAYDVQQDEylNaWNyb3NvZnQgQXp1cmUgRmVkZXJhdGVkIFNTTyBDZXJ0aWZpY2F0ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALKXHM0Vwf1L5oXdMt7X/lvjllNh+5l40Sen4SZFbof/rpE0rMTpN/yIcg+DYvSF9ilpnQnwa9fBirbt6KLWblCinUhyfwUTyRBQujg0dEtt4Xk7eXK8OvEiWqUSaYGQW3Djkav/bznr5h74+ahwD9Feux0UQYLGV7OTxZmNcoasHNnN3miWFNDHTr6cuIfv6DfkQoDOjqSLmUcvjw9gKyy6PM6VKHsOLfPX+b8alPfvalpErOY9EGcEbgqESfkDMuO/miugE/kxP/dqcC0m+RErqLZd+OSJu7DeOUipDpm1gBHqX9nRd/gt1arrrsTpqF8nI7NbtzqYcoT+stHm/AECAwEAAaMSMBAwDgYDVR0PAQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQA7SyhqtHyOIvPlYG6MHCd5Yw/pyjNtRuDFF4kObYoZ6xp/cKts1YC/cRyPDWp/ZtOwbVVT75U4CEUaQmlzhevqJyiUYZ/EbZc25vHmctuoylfCLD34K/hTfjcwyxxwNH0jtbmWGBaRrGfaiN+IcPgjb8dP+6BExRqbi6GvSv5ayRxw5gLaazoTUMBhgNIBbBy0nu6+hKkv5hAN/7W+yVWDbTMtwW241zOhKndwnL0cfUNQ5THVM2yM+dZACe1Z+W2l1VT3mrHSwVEG/9G8MDtl7aBzKHm39LcvmyIpK9fTB9LIh8csFbK+4Ff+F06ItBwOzt9FLwFSsI/bHeHq0oKH</X509Certificate>
+        </X509Data>
+      </KeyInfo>
+    </KeyDescriptor>
+    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://login.microsoftonline.com/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/saml2"/>
+    <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://login.microsoftonline.com/00aa00aa-bb11-cc22-dd33-44ee44ee44ee/saml2"/>
+  </IDPSSODescriptor>
+</EntityDescriptor>

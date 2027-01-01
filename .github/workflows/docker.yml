@@ -1,0 +1,89 @@
+# Publishes the Docker image of a server release when its tag appears. The
+# image holds the binary built from the tag, and only when that binary is the
+# one the release signed. To run it again, start it by hand on the tag.
+name: Docker
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/hyperdrophq/hyperdrop-server
+  RELEASES: https://gethyperdrop.com/downloads/server
+
+jobs:
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Read the version
+        id: version
+        run: |
+          set -eu
+          version=$(sed -n 's/^const version = "\(.*\)"$/\1/p' server/main.go)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "$GITHUB_REF_NAME holds server $version" >&2; exit 1; }
+          tags="$IMAGE:$version"
+          # The moving tags follow the newest release only.
+          newest=$(git tag -l 'v[0-9]*' | sort -V | tail -1)
+          if [ "$newest" = "$GITHUB_REF_NAME" ]; then
+            tags="$tags,$IMAGE:${version%.*},$IMAGE:${version%%.*},$IMAGE:latest"
+          fi
+          { echo "version=$version"; echo "tags=$tags"; echo "created=$(git log -1 --format=%cI)"; } >>"$GITHUB_OUTPUT"
+      # The tag can appear before the website holds the release.
+      - name: Wait for the release's signatures
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for _ in $(seq 60); do
+            found=yes
+            for file in amd64.gz.sig arm64.gz.sig; do
+              curl -fsSL -o /dev/null "$RELEASES/hyperdrop-server-$VERSION-linux-$file" || found=no
+            done
+            [ "$found" = no ] || exit 0
+            sleep 60
+          done
+          echo "release $VERSION is not on the website" >&2
+          exit 1
+      - run: docker/context.sh --release "$RELEASES" "$RUNNER_TEMP/image"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/image
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=HyperDrop Server
+            org.opencontainers.image.description=Share files and folders by link, from your own server
+            org.opencontainers.image.source=https://github.com/hyperdrophq/hyperdrop-server
+            org.opencontainers.image.url=https://gethyperdrop.com
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.version.outputs.created }}

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{template "favicon"}}
+<title>Address not ready yet — HyperDrop</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+  :root {
+    color-scheme: light dark;
+    {{template "brandTokens"}}
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; {{template "brandTokensDark"}} }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+    max-width: 560px; margin: 0 auto; padding: 4rem 1.2rem 1rem;
+    color: var(--ink); background: var(--paper); text-align: center;
+  }
+  h1 { font-size: 1.25rem; margin: 1.2rem 0 .3rem; letter-spacing: -.01em; }
+  .note { color: var(--muted); font-size: .95rem; line-height: 1.5; margin: 0 auto 1.6rem; max-width: 26rem; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
+  .addr { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  {{template "mark" 44}}
+  {{$d := .Domain}}{{with .Status}}{{if eq . "not-held"}}<h1>This address isn’t connected</h1>
+  <p class="note">This server doesn’t hold <span class="addr">{{$d}}</span>.</p>
+  <p class="note">If you run it, its log says why a name was refused. You can also check the server’s Domain row in the HyperDrop app, or run <code>hyperdrop ddns status</code>.</p>
+  {{else}}<h1>This address isn’t ready yet</h1>
+  {{if eq . "connecting"}}<p class="note"><span class="addr">{{$d}}</span> is being connected. Try again in a minute.</p>
+  {{else if eq . "waiting"}}<p class="note"><span class="addr">{{$d}}</span> is approved and waits to be published.</p>
+  <p class="note">The server tries again by itself. If you run it, its log says what it waits for.</p>
+  {{else if eq . "unreachable"}}<p class="note"><span class="addr">{{$d}}</span> is approved, but HyperDrop could not reach this server from the internet.</p>
+  <p class="note">If you run this server, make sure port 80 is open to the internet and reaches it. The server tries again by itself.</p>
+  {{else if eq . "needs-approval"}}<p class="note"><span class="addr">{{$d}}</span> works after its owner approves it in a HyperDrop account.</p>
+  <p class="note">If you run this server, the approval link is in its log. You can also choose Open Account on the server’s Domain row in the HyperDrop app, or run <code>hyperdrop ddns status</code>.</p>
+  {{else}}<p class="note">This server is asking for <span class="addr">{{$d}}</span> and has no answer yet.</p>
+  <p class="note">Try again in a minute. If you run this server and this page stays, its log says why.</p>
+  {{end}}{{end}}{{end}}
+</main>
+</body>
+</html>
