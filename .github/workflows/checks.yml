@@ -1,0 +1,131 @@
+# The checks CONTRIBUTING.md lists, on every publish, on every pull request
+# and once a week (a new advisory can turn govulncheck red with no change here).
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TZ: UTC
+
+jobs:
+  core:
+    name: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: "*/go.sum"
+      - run: go vet ./... && go test ./...
+        working-directory: core
+
+  lint:
+    name: lint (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [server, servermanagement]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: "*/go.sum"
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go vet -tags acme ./...
+        if: matrix.module == 'server'
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  test:
+    name: test (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: server
+            packages: go list ./... | grep -vx -e hyperdrop/server/internal/api -e hyperdrop/server/internal/metadb
+          - module: servermanagement
+            packages: go list ./...
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: "*/go.sum"
+      - run: ${{ matrix.packages }} | xargs go test -race -timeout 80m
+        shell: bash
+        working-directory: ${{ matrix.module }}
+
+  # The server's two largest packages, each split over several machines.
+  test-large:
+    name: test (${{ matrix.package }} ${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [api, metadb]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "*/go.sum"
+      - run: .github/race-shard.sh server/internal/${{ matrix.package }} ${{ matrix.shard }} 4
+
+  scripts:
+    name: shell scripts and Synology packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "*/go.sum"
+      - name: shellcheck 0.9.0
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sc.tar.xz" https://github.com/koalaman/shellcheck/releases/download/v0.9.0/shellcheck-v0.9.0.linux.x86_64.tar.xz
+          echo "700324c6dd0ebea0117591c6cc9d7350d9c7c5c287acbad7630fa17b1d4d9e2f  $RUNNER_TEMP/sc.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/sc.tar.xz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/shellcheck-v0.9.0/shellcheck" .github/race-shard.sh \
+            platforms/synology/build-spk.sh platforms/synology/scripts/* \
+            core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh \
+            platforms/linux/build-server.sh platforms/linux/verify-release.sh docker/context.sh \
+            servermanagement/build-program.sh servermanagement/verify-release.sh
+      - run: platforms/synology/build-spk.sh "$RUNNER_TEMP/spk"
