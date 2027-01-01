@@ -56,6 +56,10 @@ type State struct {
 	CustomLastProbe string       `json:"customLastProbe,omitempty"`
 	LastProbe       string       `json:"lastProbe,omitempty"`
 	LastError       string       `json:"lastError,omitempty"`
+	// Refused is set once the registry refuses the token on file, and stays
+	// through later failures of any other kind: only a successful update or
+	// a new token ends it.
+	Refused bool `json:"refused,omitempty"`
 	// VerifiedIP is the last address where both hosts answered custom
 	// DDNS's check with this server's own certificate, and the address a
 	// rollback restores.
@@ -72,8 +76,12 @@ type State struct {
 // A refused token names no connection: the name has to be claimed again
 // rather than heartbeat, or the server reports a name live while the
 // registry holds no server for it.
-func (st State) tokenRefused() bool {
-	return st.LastError == ErrUnknownToken.Error() || st.LastError == ErrReleased.Error()
+func (st State) tokenRefused() bool { return st.Refused || refusal(st.LastError) }
+
+// refusal reports whether an update's failure is the registry refusing the
+// token.
+func refusal(failure string) bool {
+	return failure == ErrUnknownToken.Error() || failure == ErrReleased.Error()
 }
 
 // recipeProbe is the address the custom recipe last published: while a free
@@ -237,8 +245,10 @@ func (s *Store) Record(ip, probe string, at int64, failure string) error {
 	}
 	next := s.st
 	if failure != "" {
+		next.Refused = s.st.tokenRefused() || refusal(failure)
 		next.LastError = failure
 	} else {
+		next.Refused = false
 		next.LastError = ""
 		next.RetryAt = 0
 		next.ManagedFailures = 0

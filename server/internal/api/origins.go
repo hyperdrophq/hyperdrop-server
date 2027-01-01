@@ -283,7 +283,12 @@ func (h *handler) oldFileOriginDownload(r *http.Request) bool {
 // another origin, so a 307 would break them until the entry follows the
 // move. A navigation carries no Authorization header, so no uploaded byte
 // renders on the old host through this path.
-func originRouter(origins func() Origins, servedInPlace func(*http.Request) bool, next http.Handler) http.Handler {
+//
+// From any other host the redirect gives way to pending, which answers and
+// reports true while the domain it is given, the redirect's own, is a free
+// name that does not serve this server: it resolves nowhere, or at someone
+// else's.
+func originRouter(origins func() Origins, servedInPlace func(*http.Request) bool, pending func(http.ResponseWriter, *http.Request, string) bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o := origins()
 		want, misrouted := o.Misrouted(r.URL.Path, r.Host)
@@ -305,6 +310,9 @@ func originRouter(origins func() Origins, servedInPlace func(*http.Request) bool
 		}
 		if within {
 			http.Redirect(w, r, "https://"+want+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		if pending != nil && pending(w, r, o.App) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

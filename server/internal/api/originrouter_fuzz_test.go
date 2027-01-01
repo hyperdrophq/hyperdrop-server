@@ -38,6 +38,7 @@ func FuzzOriginRouterOnAnyHost(f *testing.F) {
 			app, ok := ForwardedHost(fwd, guardApp, r.Host)
 			return ok && !app && strings.HasPrefix(r.URL.Path, "/download/") && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 		},
+		nil,
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served = true }))
 
 	for _, seed := range []struct {

@@ -28,6 +28,8 @@ type oldAddressRig struct {
 	dom *domain.Manager
 	upd *ddns.Updater
 	fwd *forward.Store
+	// ddnsPath is the updater's state file.
+	ddnsPath string
 }
 
 func newOldAddressRig(t *testing.T, b Backend) *oldAddressRig {
@@ -57,7 +59,7 @@ func newOldAddressRigWith(t *testing.T, b Backend, namesURL string, dep Deployme
 	upd.Forwards = fwd
 	dom.Leaving = upd.Leaving
 	dom.Moved = func(_, to string) { upd.Left(to) }
-	return &oldAddressRig{h: newHandler(b, "2.0.0", dom, upd, dep).routes(), dom: dom, upd: upd, fwd: fwd}
+	return &oldAddressRig{h: newHandler(b, "2.0.0", dom, upd, dep).routes(), dom: dom, upd: upd, fwd: fwd, ddnsPath: filepath.Join(dir, "ddns")}
 }
 
 // move adopts each domain in turn, so the one before the last is the old

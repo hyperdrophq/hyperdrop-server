@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -564,5 +567,33 @@ func TestStartingAClaimWakesTheSleepingLoop(t *testing.T) {
 	}
 	if n := claims.Load(); n < 3 {
 		t.Fatalf("claims after Choose = %d, want the loop to wake and poll quickly", n)
+	}
+}
+
+// The approval link reaches the operator through the log: once for each link,
+// however often the claim is asked again.
+func TestTheApprovalLinkIsLoggedOncePerLink(t *testing.T) {
+	code := "first"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		_, _ = w.Write([]byte(`{"code":"account-required","error":"Sign in to approve this free domain","approvalURL":"https://gethyperdrop.com/account/#code=` + code + `","challenge":"nonce","expiresAt":2000000600}`))
+	}))
+	defer srv.Close()
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	u, _ := emptyUpdaterFor(t, srv)
+	u.Now = func() time.Time { return time.Unix(2000000000, 0) }
+	for range 3 {
+		_ = u.Take(context.Background(), "myserver", "1111111111111111")
+	}
+	line := "ddns: myserver.hyperdrop.link waits for approval; open https://gethyperdrop.com/account/#code=first "
+	if got := strings.Count(out.String(), line); got != 1 {
+		t.Fatalf("the link is logged %d times:\n%s", got, out.String())
+	}
+	code = "second"
+	_ = u.Take(context.Background(), "myserver", "1111111111111111")
+	if !strings.Contains(out.String(), "#code=second ") {
+		t.Fatalf("a new link is not logged:\n%s", out.String())
 	}
 }

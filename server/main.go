@@ -59,7 +59,7 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-const version = "1.19.1"
+const version = "1.19.2"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
@@ -642,8 +642,10 @@ func seedAdmin(db *metadb.DB, autoUpdate, auditLog bool) (seeded bool, err error
 // the current file origin, and anything else, a bare IP or a domain the
 // server does not hold, to the current domain's page origin. fallback (the
 // boot domain) stands in only while no domain is current. Only those names
-// are ever a redirect target, so it is not an open redirect.
-func redirectToHTTPS(dom *domain.Manager, fwd *forward.Store, fallback string) http.Handler {
+// are ever a redirect target, so it is not an open redirect. pending answers
+// in place of a temporary redirect while the domain it is given, the one the
+// redirect would go to, is a free name that does not serve this server.
+func redirectToHTTPS(dom *domain.Manager, fwd *forward.Store, fallback string, pending func(http.ResponseWriter, *http.Request, string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
@@ -651,6 +653,7 @@ func redirectToHTTPS(dom *domain.Manager, fwd *forward.Store, fallback string) h
 		}
 		host = strings.ToLower(strings.TrimSuffix(host, "."))
 		target := dom.Current()
+		fileOrigin := false
 		status := http.StatusTemporaryRedirect
 		switch {
 		case target == "":
@@ -660,10 +663,16 @@ func redirectToHTTPS(dom *domain.Manager, fwd *forward.Store, fallback string) h
 			status = http.StatusPermanentRedirect
 		default:
 			if app, ok := api.ForwardedHost(fwd, target, host); ok && !app {
-				target = api.ShareHost(target)
+				fileOrigin = true
 			}
 		}
 		if status == http.StatusTemporaryRedirect {
+			if pending(w, r, target) {
+				return
+			}
+			if fileOrigin {
+				target = api.ShareHost(target)
+			}
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), status)

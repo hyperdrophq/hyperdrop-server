@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/forward"
@@ -109,6 +110,17 @@ type Updater struct {
 	// is where GET /api/ddns finds it instead. Cleared the moment a claim
 	// succeeds.
 	lastClaimError string
+	// loggedApproval is the approval link last written to the log, guarded
+	// by tickMu.
+	loggedApproval string
+	// claimAnswer holds NameUnreachable or NameWaiting once the names
+	// service has said that the account approved the name and why the claim
+	// is not finished, and "" until then (noteClaim).
+	claimAnswer atomic.Value
+	// parkedRefused is the parked token the names service last refused, kept
+	// beside the forwards file's own record so a write that fails does not
+	// hide the refusal.
+	parkedRefused atomic.Value
 
 	// approvalPollUntil ends the quick poll for an account approval
 	// (ApprovalPollWindow from the last Take, Choose or Replace), guarded
@@ -165,6 +177,7 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) error {
 	raw := make([]byte, 32)
 	_, _ = crand.Read(raw)
+	u.noteClaim("")
 	if err := u.store.BeginClaim(name, base64.RawURLEncoding.EncodeToString(raw), serverID); err != nil {
 		return err
 	}
@@ -175,19 +188,26 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 	if st.Cancelled {
 		return errors.New("the previous connection is being cancelled; retry after disconnect completes")
 	}
+	if returned, err := u.askParkedLocked(ctx, st); returned || err != nil {
+		return err
+	}
 	if !st.Approved {
 		_, err := u.names.Claim(ctx, st.Name, st.ServerID, st.Token)
 		if err != nil {
-			var approval *ServiceError
-			if errors.As(err, &approval) && approval.Code == "account-required" {
-				if saveErr := u.rememberEnrollment(approval); saveErr != nil {
-					return saveErr
+			var answer *ServiceError
+			if errors.As(err, &answer) {
+				u.noteClaim(answer.Code)
+				if answer.Code == "account-required" {
+					if saveErr := u.rememberEnrollment(answer); saveErr != nil {
+						return saveErr
+					}
 				}
 			}
 			u.lastClaimError = err.Error()
 			if errors.Is(err, ErrNameTaken) || errors.Is(err, ErrNameRefused) || errors.Is(err, ErrClaimRateLimited) {
 				_ = u.store.Clear()
 			}
+			u.logApprovalLocked()
 			return err
 		}
 		// Approval is durable, but the transition is still pending until the
@@ -195,6 +215,7 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 		if err := u.store.change(func(s *State) { s.Approved = true; s.Enrollment = nil }); err != nil {
 			return err
 		}
+		u.noteClaim("")
 		u.lastClaimError = ""
 		u.failStreak = 0
 		u.backoffUntil = time.Time{}
@@ -212,7 +233,15 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 			return err
 		}
 	}
-	return u.store.ConfirmClaim()
+	if err := u.store.ConfirmClaim(); err != nil {
+		return err
+	}
+	// The name's parked entry holds a token the claim revoked: it goes
+	// before a domain change can list the name with it.
+	if u.Domain != nil {
+		u.settleList(u.Domain())
+	}
+	return nil
 }
 
 // Choose starts or retries account approval for this server. Disconnect an

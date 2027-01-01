@@ -4,6 +4,13 @@ Every release of the HyperDrop server, newest first, with the notes it was publi
 [releases](https://github.com/hyperdrophq/hyperdrop-server/releases) hold the builds. Server Management
 has [its own release notes](https://gethyperdrop.com/downloads/server-management/).
 
+## 1.19.2 (2027-01-01)
+
+- A server set up with a free hyperdrop.link name, for example in Docker, now writes the link that approves the name to its log.
+- Until the name is approved, opening the server by its IP address shows a page that says what to do, instead of sending the browser to an address that does not work yet.
+- Security: a server set up with a free name it does not hold, because the name was taken, released or moved, no longer sends people who open a link at its IP address on to that name. Whoever held the name could have seen the link's path, not your files or passwords. Servers with a connected name or a domain of their own were never exposed. Details: https://gethyperdrop.com/docs/security/2027-01-01-server-free-name/
+- A server stopped in the middle of changing its free name keeps the working name when it starts again.
+
 ## 1.19.1 (2027-01-01)
 
 - HyperDrop now also comes as an official Docker image, ghcr.io/hyperdrophq/hyperdrop-server, for Intel and ARM computers. The guide and a ready compose file are in the public repository.

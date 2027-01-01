@@ -766,6 +766,11 @@ func openAddressing(ctx context.Context, bc bootConfig, vol api.Backend, status 
 	}
 	updater.PrivateRecipes = bc.DDNSAllowPrivate
 	updater.ServerID = store.ServerID
+	// A stop in the middle of a move can leave the name this server serves
+	// parked in the forwards file with its token and the slot empty. It goes
+	// back first: the claim below would otherwise ask for a new approval of a
+	// name that works.
+	updater.Settle()
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
@@ -1276,7 +1281,7 @@ func serveHTTPS(ctx context.Context, bc bootConfig, addr addressing, up upkeep, 
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
-	httpMux.Handle("/", redirectToHTTPS(dom, addr.forwards, subject))
+	httpMux.Handle("/", redirectToHTTPS(dom, addr.forwards, subject, mux.ServeAddressPending))
 	// CertMagic keeps every pending challenge in one process-wide table read
 	// through the shared config, so the domain issuer's handler answers the
 	// IP issuer's challenges as well.

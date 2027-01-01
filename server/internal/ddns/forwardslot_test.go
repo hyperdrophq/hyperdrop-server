@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/forward"
 )
@@ -375,6 +376,9 @@ func TestSettleCompletesAnInterruptedMove(t *testing.T) {
 			if got := r.store.Snapshot().Name; got != c.wantSlot {
 				t.Fatalf("slot holds %q, want %q", got, c.wantSlot)
 			}
+			if got := r.store.Snapshot().Token; c.wantSlot != "" && got != "tok-alice" {
+				t.Fatalf("slot holds the token %q, want the one the name works with", got)
+			}
 			if got := r.old(); !reflect.DeepEqual(got, c.wantOld) {
 				t.Fatalf("old addresses = %v, want %v", got, c.wantOld)
 			}
@@ -387,6 +391,163 @@ func TestSettleCompletesAnInterruptedMove(t *testing.T) {
 				t.Fatalf("released %v", got)
 			}
 		})
+	}
+}
+
+// twoTokensRig serves alice.hyperdrop.link with tok-alice parked in the
+// forwards file while the slot claims the name anew with tok-new.
+func twoTokensRig(t *testing.T) (*forwardRig, *fakeNames) {
+	t.Helper()
+	countLookups(t)
+	names, srv := newFakeNames(t)
+	dir := t.TempDir()
+	writeFile(t, dir, "domain", "alice.hyperdrop.link\n")
+	writeFile(t, dir, "ddns", `{"name":"alice","token":"tok-new","pending":true,"serverID":"server-1","enrollment":{"approvalURL":"https://gethyperdrop.com/account/#code=x","challenge":"n","expiresAt":99999999999}}`)
+	writeFile(t, dir, "forwards", `{"v":1,"names":[{"domain":"alice.hyperdrop.link","kind":"free","since":1,"state":"forwarding","name":"alice","token":"tok-alice","lastUpdate":5}]}`)
+	return wire(t, dir, srv), names
+}
+
+func twoTokensKept(t *testing.T, r *forwardRig) {
+	t.Helper()
+	if st := r.store.Snapshot(); st.Token != "tok-new" || !st.Pending {
+		t.Fatalf("slot = %+v, want the claim kept", st)
+	}
+	if e, ok := r.fwd.Get("alice.hyperdrop.link"); !ok || e.Token != "tok-alice" {
+		t.Fatalf("parked entry = %+v, %v", e, ok)
+	}
+	if s := r.u.NameStatus("alice.hyperdrop.link"); s != NameServes {
+		t.Fatalf("status = %q while the parked token may work", s)
+	}
+}
+
+// Neither file can tell which token works, so settling keeps both.
+func TestSettleKeepsBothTokensOfAName(t *testing.T) {
+	r, names := twoTokensRig(t)
+	r.u.Settle()
+	twoTokensKept(t, r)
+	if got := names.seen(); got != nil {
+		t.Fatalf("calls = %v", got)
+	}
+}
+
+func TestAParkedTokenThatWorksTakesTheNameBack(t *testing.T) {
+	r, names := twoTokensRig(t)
+	if err := r.u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.store.Snapshot(); !held(st) || st.Token != "tok-alice" || st.Enrollment != nil {
+		t.Fatalf("slot = %+v", st)
+	}
+	if len(r.fwd.Entries()) != 0 || names.claimed() != nil || names.released() != nil || r.ended != nil {
+		t.Fatalf("forwards %+v, calls %v, ended %v", r.fwd.Entries(), names.seen(), r.ended)
+	}
+}
+
+// The registry granted the claim and its answer was lost: the parked token
+// is revoked, and the claim's own is the one that works.
+func TestAGrantedClaimWhoseAnswerWasLostKeepsItsToken(t *testing.T) {
+	r, names := twoTokensRig(t)
+	names.refused["tok-alice"], names.approve["alice"] = true, true
+	if err := r.u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.store.Snapshot(); !held(st) || st.Token != "tok-new" || st.LastUpdate == 0 {
+		t.Fatalf("slot = %+v", st)
+	}
+	if len(r.fwd.Entries()) != 0 || r.ended != nil || r.dom.Current() != "alice.hyperdrop.link" {
+		t.Fatalf("forwards %+v, ended %v, domain %q", r.fwd.Entries(), r.ended, r.dom.Current())
+	}
+}
+
+func TestAnOutageKeepsBothTokens(t *testing.T) {
+	r, names := twoTokensRig(t)
+	names.down = true
+	_ = r.u.Tick(context.Background())
+	twoTokensKept(t, r)
+}
+
+// A refusal can be the names service's own failure, so it ends the redirect
+// to the name and not the token.
+func TestARefusedParkedTokenIsKeptAndNotCountedOn(t *testing.T) {
+	r, names := twoTokensRig(t)
+	now := time.Unix(1_800_000_000, 0)
+	r.u.Now = func() time.Time { return now }
+	names.refused["tok-alice"] = true
+	_ = r.u.Tick(context.Background())
+	_ = r.u.Tick(context.Background())
+	asked := 0
+	for _, c := range names.seen() {
+		if c == "/v1/update tok-alice" {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Fatalf("asked %d times at once: %v", asked, names.seen())
+	}
+	if e, ok := r.fwd.Get("alice.hyperdrop.link"); !ok || e.Token != "tok-alice" {
+		t.Fatalf("the parked token is gone: %+v, %v", e, ok)
+	}
+	if s := r.u.NameStatus("alice.hyperdrop.link"); s != NameNeedsApproval {
+		t.Fatalf("status = %q", s)
+	}
+	// An outage after the refusal does not bring the redirect back.
+	now = now.Add(time.Hour)
+	names.down = true
+	_ = r.u.Tick(context.Background())
+	if s := r.u.NameStatus("alice.hyperdrop.link"); s != NameNeedsApproval {
+		t.Fatalf("status after an outage = %q", s)
+	}
+	now = now.Add(24 * time.Hour)
+	names.down, names.refused["tok-alice"] = false, false
+	_ = r.u.Tick(context.Background())
+	if st := r.store.Snapshot(); !held(st) || st.Token != "tok-alice" || r.u.NameStatus("alice.hyperdrop.link") != NameServes {
+		t.Fatalf("slot = %+v", st)
+	}
+}
+
+func TestARefusalIsKnownWhenTheForwardsFileCannotBeWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	r, names := twoTokensRig(t)
+	names.refused["tok-alice"] = true
+	if err := os.Chmod(r.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(r.dir, 0o700) })
+	_ = r.u.Tick(context.Background())
+	if s := r.u.NameStatus("alice.hyperdrop.link"); s == NameServes {
+		t.Fatal("a refused name still counts as serving")
+	}
+}
+
+// Giving up the claim returns the refused token as a refused one.
+func TestGivingUpTheClaimKeepsTheRefusal(t *testing.T) {
+	r, names := twoTokensRig(t)
+	names.refused["tok-alice"] = true
+	_ = r.u.Tick(context.Background())
+	if err := r.u.CancelCandidate(context.Background(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.store.Snapshot(); st.Token != "tok-alice" || !st.tokenRefused() {
+		t.Fatalf("slot = %+v", st)
+	}
+	if s := r.u.NameStatus("alice.hyperdrop.link"); s != NameNotHeld {
+		t.Fatalf("status = %q", s)
+	}
+}
+
+// A claim already known to be granted never asks with the parked token.
+func TestAnApprovedClaimIsNotGivenUp(t *testing.T) {
+	r, names := twoTokensRig(t)
+	if err := r.store.change(func(s *State) { s.Approved = true; s.Enrollment = nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.store.Snapshot(); !held(st) || st.Token != "tok-new" || len(r.fwd.Entries()) != 0 {
+		t.Fatalf("slot = %+v, forwards %+v, calls %v", st, r.fwd.Entries(), names.seen())
 	}
 }
 

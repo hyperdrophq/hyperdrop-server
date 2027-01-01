@@ -74,7 +74,7 @@ func (u *Updater) settleList(current string) {
 	}
 	if e, ok := u.Forwards.Get(current); ok && current != "" {
 		st := u.store.Snapshot()
-		if !keepsRecipe(e, st) && (!e.Free() || (st.Name == e.Name && st.Token != "")) {
+		if !keepsRecipe(e, st) && (!e.Free() || (st.Name == e.Name && st.Token != "" && (!st.Pending || st.Token == e.Token))) {
 			if _, _, err := u.Forwards.Remove(current); err != nil {
 				log.Printf("forward: unlisting the current domain %s: %v", current, err)
 			}
@@ -109,7 +109,10 @@ func (u *Updater) Settle() {
 //   - a connected free name that is not the domain is an old address: it is
 //     listed with its token and the slot is emptied, with nothing released;
 //   - an empty slot beside the parked current free name takes the name back:
-//     the replacement it was set aside for was given up;
+//     the replacement it was set aside for was given up. A slot that asks
+//     for the same name anew with another token keeps its claim, and the
+//     list keeps the parked token: only the names service knows which of the
+//     two works (askParkedLocked);
 //   - a DDNS recipe moves between the slot and the list
 //     (settleRecipesLocked);
 //   - the list is settled for the current domain (settleList).
@@ -146,10 +149,77 @@ func (u *Updater) settleLocked() {
 				log.Printf("forward: returning %s to the free-name slot: %v", current, err)
 				return
 			}
+			if !u.parkedServes(e) {
+				if err := u.store.change(func(s *State) { s.Refused = true }); err != nil {
+					log.Printf("forward: recording that %s was refused: %v", current, err)
+				}
+			}
 		}
 	}
 	u.settleRecipesLocked(current)
 	u.settleList(current)
+}
+
+// askParkedLocked settles which token the current free name works with when
+// the forwards file parks one and st claims the name anew with another. A
+// granted claim revokes the parked token before its answer arrives, and that
+// answer can be lost, so neither file can tell. The names service is asked
+// with the parked token, and when it works the name returns to the slot with
+// it: returned is true and the claim is given up.
+//
+// Anything else leaves both tokens on file and the claim going on. A refusal
+// is recorded on the entry, so NameStatus stops counting on the name, but it
+// deletes nothing: the entry goes once the claim is confirmed (settleList).
+// Every failure backs off through the entry's retry time.
+func (u *Updater) askParkedLocked(ctx context.Context, st State) (returned bool, err error) {
+	if u.Forwards == nil || u.Domain == nil || st.Approved || FQDN(st.Name) != u.Domain() {
+		return false, nil
+	}
+	e, ok := u.Forwards.Get(FQDN(st.Name))
+	now := u.Now()
+	if !ok || !e.Free() || e.Token == st.Token || (e.LastError != "" && e.RetryAt > now.Unix()) {
+		return false, nil
+	}
+	res, err := u.names.Update(ctx, e.Token)
+	if err == nil {
+		err = checkUpdateIP(res.IP)
+	}
+	if err != nil {
+		reason := err.Error()
+		if refusal(e.LastError) {
+			// Only a successful update ends a refusal.
+			reason = e.LastError
+		}
+		if refusal(reason) {
+			u.parkedRefused.Store(e.Token)
+		}
+		if _, cerr := u.Forwards.Change(e.Domain, func(e *forward.Entry) {
+			e.Failures++
+			e.LastError, e.RetryAt = reason, now.Add(backoffFor(e.Failures)).Unix()
+		}); cerr != nil {
+			log.Printf("forward: recording the failed update of %s: %v", e.Domain, cerr)
+		}
+		return false, nil
+	}
+	if err := u.store.Restore(e.Name, e.Token, now.Unix(), res.IP, e.LastProbe); err != nil {
+		return false, err
+	}
+	u.parkedRefused.Store("")
+	u.noteClaim("")
+	u.lastClaimError = ""
+	u.failStreak = 0
+	u.backoffUntil = time.Time{}
+	log.Printf("forward: %s still works with the connection it had; the new claim is given up", e.Domain)
+	u.settleList(e.Domain)
+	return true, nil
+}
+
+// parkedServes reports whether e, the parked entry of the current free name,
+// may be counted on: the names service has not refused its token, on file or
+// since this start.
+func (u *Updater) parkedServes(e forward.Entry) bool {
+	refused, _ := u.parkedRefused.Load().(string)
+	return e.Free() && !refusal(e.LastError) && refused != e.Token
 }
 
 // forwardsHold reports whether the forwards file lists st's name with st's

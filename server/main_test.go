@@ -27,6 +27,7 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
+	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/forward"
@@ -745,7 +746,16 @@ func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := redirectToHTTPS(dom, fwd, "boot.example.com")
+	pending := false
+	h := redirectToHTTPS(dom, fwd, "boot.example.com", func(w http.ResponseWriter, _ *http.Request, domain string) bool {
+		if domain != dom.Current() && dom.Current() != "" {
+			t.Errorf("the page is asked about %q, and the domain is %q", domain, dom.Current())
+		}
+		if pending {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		return pending
+	})
 	redirect := func(host string, permanent bool) string {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/share/abc?x=1", nil)
@@ -794,6 +804,78 @@ func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
 		if got := redirect(host, true); got != want {
 			t.Errorf("Host %q: %q, want %q", host, got, want)
 		}
+	}
+	// A free name that is not connected yet resolves nowhere: another host
+	// gets its page, and the name's own hosts still go to https.
+	pending = true
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/app/", nil)
+	r.Host = "203.0.113.7"
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Location") != "" {
+		t.Errorf("a pending address: status %d, Location %q", w.Code, w.Header().Get("Location"))
+	}
+	if got := redirect("new.example.com", true); got != "https://new.example.com/share/abc?x=1" {
+		t.Errorf("the pending name itself: %q", got)
+	}
+}
+
+// Port 80 asks the real server: the page while the free name is claimed, and
+// the redirect once it is published.
+func TestPort80ShowsThePageOfAPendingFreeName(t *testing.T) {
+	approved := false
+	names := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/v1/claim":
+			_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7","state":"active"}`))
+		case approved:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		default:
+			w.WriteHeader(http.StatusPreconditionRequired)
+			_, _ = fmt.Fprintf(w, `{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=test","challenge":"nonce","expiresAt":%d}`, time.Now().Add(10*time.Minute).Unix())
+		}
+	}))
+	t.Cleanup(names.Close)
+	dir := t.TempDir()
+	db, store := openTestVolume(t, dir)
+	t.Cleanup(func() { _ = db.Close() })
+	dom, err := domain.Load(filepath.Join(dir, "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, err := forward.Load(filepath.Join(dir, "forwards"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstore, err := ddns.Load(filepath.Join(dir, "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd := ddns.NewUpdater(dstore, &ddns.Client{BaseURL: names.URL}, func(context.Context) (string, bool) { return "", false })
+	_ = upd.Take(context.Background(), "alice", "1111111111111111")
+	if err := dom.Adopt("alice.hyperdrop.link"); err != nil {
+		t.Fatal(err)
+	}
+	mux := api.NewServer(api.Backend{DB: db, FS: store}, version, dom, upd, api.Deployment{DataDir: dir})
+	t.Cleanup(mux.Drain)
+	h := redirectToHTTPS(dom, fwd, "", mux.ServeAddressPending)
+	open := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/app/", nil)
+		r.Host = "203.0.113.7"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := open(); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "the approval link is in its log") {
+		t.Errorf("before the approval: status %d, Location %q", w.Code, w.Header().Get("Location"))
+	}
+	approved = true
+	if err := upd.Choose(context.Background(), "alice", "1111111111111111"); err != nil {
+		t.Fatal(err)
+	}
+	if w := open(); w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "https://alice.hyperdrop.link/app/" {
+		t.Errorf("after the approval: status %d, Location %q", w.Code, w.Header().Get("Location"))
 	}
 }
 
