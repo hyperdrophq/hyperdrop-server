@@ -49,7 +49,19 @@ read only when the data is empty, so you can empty `admin_password.txt` afterwar
 Compose needs it to start.
 
 To use a free `<name>.hyperdrop.link` address, set `HYPERDROP_DDNS_NAME: <name>` in place of
-`HYPERDROP_DOMAIN`. Every other setting is in [configuration.md](configuration.md#environment-variables).
+`HYPERDROP_DOMAIN`. The name works only after you approve it in your
+[HyperDrop account](https://gethyperdrop.com/docs/address/#free-name). Until then the server answers
+at its IP address, and `/app` does not open in a browser. Start the server, connect to
+`https://203.0.113.10` (your server's IPv4) as `admin` in the desktop app, and choose **Open
+Account** on the server's **Domain** row. With the
+[command line](https://gethyperdrop.com/downloads/cli/), the second command prints the approval link:
+
+```sh
+hyperdrop connect https://203.0.113.10 --user admin
+hyperdrop ddns status
+```
+
+Every other setting is in [configuration.md](configuration.md#environment-variables).
 
 ## Share folders of this machine
 
