@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestTheListIsWellFormed(t *testing.T) {
 	if len(listText) > 131072 {
 		t.Fatalf("the list is %d bytes, over 131072", len(listText))
 	}
-	lines := strings.Split(strings.TrimSuffix(listText, "\n"), "\n")
+	lines := list()
 	if len(lines) != 10000 {
 		t.Fatalf("the list has %d lines, want 10000", len(lines))
 	}
@@ -28,6 +29,18 @@ func TestTheListIsWellFormed(t *testing.T) {
 		if i > 0 && lines[i-1] >= l {
 			t.Fatalf("line %d %q does not sort after %q", i+1, l, lines[i-1])
 		}
+	}
+}
+
+func TestTheListReadsTheSameWithWindowsLineEndings(t *testing.T) {
+	lf := strings.ReplaceAll(listText, "\r\n", "\n")
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	want := lines(lf)
+	if len(want) != 10000 {
+		t.Fatalf("the list has %d lines, want 10000", len(want))
+	}
+	if got := lines(crlf); !slices.Equal(got, want) {
+		t.Fatalf("a CRLF copy reads as %d lines starting %q, want %d starting %q", len(got), got[0], len(want), want[0])
 	}
 }
 

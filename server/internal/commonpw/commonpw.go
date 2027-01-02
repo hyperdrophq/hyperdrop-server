@@ -22,9 +22,14 @@ var listText string
 const maxInput = 1024
 
 // list is the embedded file split into its lines, sorted in byte order.
-var list = sync.OnceValue(func() []string {
-	return strings.Split(strings.TrimSuffix(listText, "\n"), "\n")
-})
+var list = sync.OnceValue(func() []string { return lines(listText) })
+
+// lines splits text into its lines, which end in LF or CRLF: a Windows checkout
+// may hold the file with CRLF, and a CR left on an entry would match no password.
+func lines(text string) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
 
 // Common reports whether pw, NFC-normalised and case-folded, is in the list.
 // Whitespace is not trimmed: " password1" is another password.
